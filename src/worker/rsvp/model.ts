@@ -410,7 +410,7 @@ export async function declineRsvp(
  * Idempotent: a cancelled RSVP is skipped, so a retry with the same key changes nothing.
  */
 export async function cancelMemberRsvps(
-  db: Db,
+  db: Db | Tx,
   clock: Clock,
   input: { memberId: string; at: Date; idempotencyKey: string },
 ): Promise<void> {

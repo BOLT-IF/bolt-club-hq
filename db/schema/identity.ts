@@ -65,7 +65,7 @@ export const idempotencyRecord = pgTable(
     key: text("key").notNull(),
     actorId: text("actor_id").notNull(),
     route: text("route").notNull(),
-    responseHash: text("response_hash"),
+    requestHash: text("request_hash"),
     responseBody: text("response_body"),
     responseStatus: integer("response_status"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

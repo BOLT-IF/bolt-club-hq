@@ -69,7 +69,7 @@ function buildCloseNotification(
  *
  * Returns true if this call closed the event, false if already closed, not due, or locked by another worker.
  */
-export async function closeEvent(db: Db, clock: Clock, eventId: string): Promise<boolean> {
+export async function closeEvent(db: Db | Tx, clock: Clock, eventId: string): Promise<boolean> {
   const now = clock.now();
   return db.transaction(async (tx) => {
     const [e] = await tx
@@ -345,7 +345,7 @@ async function notifyParticipants(
  * up to `limit` of them (default 5 for close-on-read; pass `limit: null` in the cron hook).
  */
 export async function closeDueEvents(
-  db: Db,
+  db: Db | Tx,
   clock: Clock,
   options: CloseDueOptions = {},
 ): Promise<number> {

@@ -1,5 +1,5 @@
 import type { Clock } from "../core/clock";
-import type { Db } from "../core/db/client";
+import type { Db, Tx } from "../core/db/client";
 import { realRsvpCancel } from "../rsvp/cancel";
 
 /**
@@ -13,7 +13,7 @@ export interface RsvpCancelPort {
    * partial failure calls it again with the same key.
    */
   cancelFutureRsvps(input: {
-    db: Db;
+    db: Db | Tx;
     clock: Clock;
     memberId: string;
     at: Date;

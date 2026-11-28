@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 
 import { idempotencyRecord } from "../../../db/schema";
 import type { AppEnv } from "../types";
+import { systemClock, type Clock } from "./clock";
 import type { Db } from "./db/client";
 import { requireActor } from "./permissions";
 
@@ -13,6 +14,7 @@ export function idempotent(
   return (c, next) =>
     idempotencyKeyMiddleware({
       db: c.var.db,
+      clock: c.var.clock,
       route: typeof route === "function" ? route(c) : route,
       actorOf: () => requireActor(c).id,
     })(c, next);
@@ -20,6 +22,8 @@ export function idempotent(
 
 export interface IdempotencyOptions {
   db: Db;
+  /** Clock used for claim `createdAt` timestamps (defaults to `systemClock`). */
+  clock?: Clock;
   /** Route label stored with the record, e.g. "POST /api/v1/ledger". */
   route: string;
   /** Resolves the acting member id from the request context. */
@@ -27,23 +31,30 @@ export interface IdempotencyOptions {
 }
 
 const HEADER = "Idempotency-Key";
+const MAX_KEY_LENGTH = 255;
 
 /**
  * Requires an `Idempotency-Key` header on money and RSVP POSTs (PLAN §5.2 invariant 2).
  *
- * Claim first, then run: the request inserts an empty record for (key, actor, route)
+ * Claim first, then run: the request inserts a claim for (key, actor, route, requestHash)
  * with ON CONFLICT DO NOTHING. Only the request whose insert lands runs the handler,
  * so concurrent duplicates (a double-tap) can never run it twice. The others replay
- * the stored response, or get 409 while the first is still running. A handler that
- * throws or returns 5xx releases the claim so a retry can run again.
+ * the stored response if `requestHash` matches, or get 409 on payload mismatch or
+ * while the first is still running. A handler that throws or returns 5xx releases the claim.
  */
 export function idempotencyKeyMiddleware(options: IdempotencyOptions): MiddlewareHandler {
+  const clock = options.clock ?? systemClock;
   return async (c, next) => {
     const key = c.req.header(HEADER);
     if (!key) {
       return c.json({ error: "idempotency_key_required", header: HEADER }, 400);
     }
+    if (key.trim().length === 0 || key.length > MAX_KEY_LENGTH) {
+      return c.json({ error: "invalid_idempotency_key", header: HEADER }, 400);
+    }
     const actorId = options.actorOf(c);
+    const rawBody = await c.req.raw.clone().text();
+    const requestHash = await sha256(`${c.req.method}\n${c.req.path}\n${rawBody}`);
     const match = and(
       eq(idempotencyRecord.key, key),
       eq(idempotencyRecord.actorId, actorId),
@@ -52,12 +63,21 @@ export function idempotencyKeyMiddleware(options: IdempotencyOptions): Middlewar
 
     const claimed = await options.db
       .insert(idempotencyRecord)
-      .values({ key, actorId, route: options.route })
+      .values({
+        key,
+        actorId,
+        route: options.route,
+        requestHash,
+        createdAt: clock.now(),
+      })
       .onConflictDoNothing()
       .returning({ key: idempotencyRecord.key });
 
     if (claimed.length === 0) {
       const [existing] = await options.db.select().from(idempotencyRecord).where(match).limit(1);
+      if (existing?.requestHash != null && existing.requestHash !== requestHash) {
+        return c.json({ error: "idempotency_key_payload_mismatch", header: HEADER }, 409);
+      }
       if (existing?.responseBody != null) {
         return new Response(existing.responseBody, {
           status: existing.responseStatus ?? 200,
@@ -84,7 +104,7 @@ export function idempotencyKeyMiddleware(options: IdempotencyOptions): Middlewar
     const body = await c.res.clone().text();
     await options.db
       .update(idempotencyRecord)
-      .set({ responseBody: body, responseStatus: c.res.status, responseHash: await sha256(body) })
+      .set({ responseBody: body, responseStatus: c.res.status })
       .where(match);
   };
 }

@@ -297,12 +297,17 @@ routes.patch("/members/:id/status", context, requireGuard("admin"), async (c) =>
   });
 
   if (result.ok && cancel.at) {
-    await getRsvpCancel().cancelFutureRsvps({
-      db: c.var.db,
-      clock: c.var.clock,
-      memberId: id,
-      at: cancel.at,
-      idempotencyKey: `member-deactivate:${id}:${cancel.at.toISOString()}`,
+    const cancelAt = cancel.at;
+    await c.var.db.transaction(async (tx) => {
+      const current = await lockMember(tx, id);
+      if (current.status !== "inactive") return;
+      await getRsvpCancel().cancelFutureRsvps({
+        db: tx,
+        clock: c.var.clock,
+        memberId: id,
+        at: cancelAt,
+        idempotencyKey: `member-deactivate:${id}:${cancelAt.toISOString()}`,
+      });
     });
   }
   return result;

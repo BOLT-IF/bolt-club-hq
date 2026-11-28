@@ -64,6 +64,13 @@
       "when": 1795893969558,
       "tag": "0008_guest_cancelled_at",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795898173800,
+      "tag": "0009_idempotency_request_hash",
+      "breakpoints": true
     }
   ]
 }

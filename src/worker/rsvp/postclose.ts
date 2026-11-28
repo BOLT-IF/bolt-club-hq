@@ -603,7 +603,7 @@ async function cancelGuestRow(
 }
 
 export async function lateCancelRsvp(
-  db: Db,
+  db: Db | Tx,
   clock: Clock,
   input: { eventId: string; memberId: string; guestId?: string },
 ): Promise<PostCloseResult> {

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Hono } from "hono";
 import { eq } from "drizzle-orm";
 
-import { ledgerEntry } from "../../../db/schema";
+import { idempotencyRecord, ledgerEntry } from "../../../db/schema";
+import { FixedClock } from "./clock";
 import { createTestDatabase, type TestDatabase } from "../test-support/database";
 import { makeMember } from "../test-support/factories";
 import { idempotencyKeyMiddleware } from "./idempotency";
@@ -146,5 +147,94 @@ describe("HTTP Idempotency-Key middleware", () => {
     );
     const res = await app.request("/api/v1/ledger", { method: "POST" });
     expect(res.status).toBe(400);
+  });
+
+  it("rejects empty/whitespace or oversized Idempotency-Key headers", async () => {
+    const app = new Hono();
+    app.post(
+      "/api/v1/ledger",
+      idempotencyKeyMiddleware({
+        db: t.db,
+        route: "POST /api/v1/ledger",
+        actorOf: () => "actor-1",
+      }),
+      (c) => c.json({ ok: true }, 201),
+    );
+    expect(
+      (
+        await app.request("/api/v1/ledger", {
+          method: "POST",
+          headers: { "Idempotency-Key": "   " },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await app.request("/api/v1/ledger", {
+          method: "POST",
+          headers: { "Idempotency-Key": "x".repeat(256) },
+        })
+      ).status,
+    ).toBe(400);
+  });
+
+  it("returns 409 on payload mismatch for a reused Idempotency-Key", async () => {
+    let handlerCalls = 0;
+    const app = new Hono();
+    app.post(
+      "/api/v1/rsvp",
+      idempotencyKeyMiddleware({ db: t.db, route: "POST /api/v1/rsvp", actorOf: () => "actor-1" }),
+      async (c) => {
+        handlerCalls += 1;
+        const body: unknown = await c.req.json();
+        return c.json({ received: body }, 201);
+      },
+    );
+
+    const first = await app.request("/api/v1/rsvp", {
+      method: "POST",
+      headers: { "Idempotency-Key": "same-key", "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "going" }),
+    });
+    expect(first.status).toBe(201);
+
+    const mismatch = await app.request("/api/v1/rsvp", {
+      method: "POST",
+      headers: { "Idempotency-Key": "same-key", "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "declined" }),
+    });
+    expect(mismatch.status).toBe(409);
+    expect(await mismatch.json()).toMatchObject({ error: "idempotency_key_payload_mismatch" });
+    expect(handlerCalls).toBe(1);
+  });
+
+  it("records createdAt using the injected clock rather than DB now()", async () => {
+    const fixed = new Date("2020-01-02T03:04:05.000Z");
+    const app = new Hono();
+    app.post(
+      "/api/v1/rsvp",
+      idempotencyKeyMiddleware({
+        db: t.db,
+        clock: new FixedClock(fixed),
+        route: "POST /api/v1/rsvp",
+        actorOf: () => "actor-1",
+      }),
+      (c) => c.json({ ok: true }, 201),
+    );
+
+    expect(
+      (
+        await app.request("/api/v1/rsvp", {
+          method: "POST",
+          headers: { "Idempotency-Key": "clock-key" },
+        })
+      ).status,
+    ).toBe(201);
+
+    const [row] = await t.db
+      .select()
+      .from(idempotencyRecord)
+      .where(eq(idempotencyRecord.key, "clock-key"));
+    expect(row?.createdAt.toISOString()).toBe(fixed.toISOString());
   });
 });

@@ -240,6 +240,24 @@ describe("members (S2.1)", () => {
       expect(rsvp.calls).toHaveLength(2);
     });
 
+    it("re-verifies status inside a member row lock before calling cancelFutureRsvps", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const target = await makeMember(t.db);
+      let observedStatusDuringCancel: string | undefined;
+      const origCancel = rsvp.cancelFutureRsvps.bind(rsvp);
+      rsvp.cancelFutureRsvps = async (input) => {
+        const [row] = await t.db.select().from(member).where(eq(member.id, target.id));
+        observedStatusDuringCancel = row?.status;
+        return origCancel(input);
+      };
+
+      const res = await call(admin, "PATCH", `/members/${target.id}/status`, {
+        status: "inactive",
+      });
+      expect(res.status).toBe(200);
+      expect(observedStatusDuringCancel).toBe("inactive");
+    });
+
     it("the last active admin can't be deactivated", async () => {
       const admin = await makeMember(t.db, { role: "admin" });
       const res = await call(admin, "PATCH", `/members/${admin.id}/status`, { status: "inactive" });

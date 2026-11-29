@@ -38,6 +38,35 @@ export async function getMyRsvp(eventId: string, signal?: AbortSignal): Promise<
   return (await apiFetch<{ rsvp: RsvpView | null }>(path(eventId), signal ? { signal } : {})).rsvp;
 }
 
+export interface EventAttendeeView {
+  readonly memberId: string;
+  readonly displayName: string;
+  readonly status: "confirmed" | "requested";
+  readonly guestCount: number;
+  readonly requestedAt: string;
+}
+
+export interface EventAttendeesView {
+  readonly eventId: string;
+  readonly capacity: number;
+  readonly attendees: readonly EventAttendeeView[];
+}
+
+export async function getEventAttendees(
+  eventId: string,
+  signal?: AbortSignal,
+): Promise<EventAttendeesView> {
+  const res = await apiFetch<Partial<EventAttendeesView>>(
+    `/events/${encodeURIComponent(eventId)}/attendees`,
+    signal ? { signal } : {},
+  );
+  return {
+    eventId: res.eventId ?? eventId,
+    capacity: res.capacity ?? 0,
+    attendees: Array.isArray(res.attendees) ? res.attendees : [],
+  };
+}
+
 /** `key` is created once per user action, so a retry of the same tap replays instead of repeating. */
 export async function putRsvp(
   eventId: string,
@@ -49,6 +78,7 @@ export async function putRsvp(
     body: { guests },
     idempotencyKey: key,
   });
+  notifyRsvpUpdated(eventId);
   return res.rsvp;
 }
 
@@ -60,6 +90,7 @@ export async function cancelRsvp(
     method: "DELETE",
     idempotencyKey: key,
   });
+  notifyRsvpUpdated(eventId);
   return res.rsvp;
 }
 
@@ -71,5 +102,6 @@ export async function declineRsvp(
     method: "POST",
     idempotencyKey: key,
   });
+  notifyRsvpUpdated(eventId);
   return res.rsvp;
 }

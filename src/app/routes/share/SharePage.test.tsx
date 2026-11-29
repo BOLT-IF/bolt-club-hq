@@ -121,6 +121,70 @@ describe("ShareEventPage (S7.1)", () => {
     expect(peekIntent()).toBeNull();
   });
 
+  it("waits for Clerk to finish loading before fetching so signed-in users do not see sign-in prompt", async () => {
+    window.history.replaceState(null, "", "/e/k3f9xq2m");
+    const fetchMock = vi.fn((url: string) => {
+      if (url.endsWith("/events/by-slug/k3f9xq2m")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              event: {
+                id: "evt_1",
+                slug: "k3f9xq2m",
+                seriesId: null,
+                kind: "admin_oneoff",
+                title: "Thu Mixed Doubles",
+                format: "Mixed Doubles",
+                startsAt: "2027-03-11T18:00:00.000Z",
+                endsAt: "2027-03-11T19:30:00.000Z",
+                location: "Hall X",
+                capacity: 16,
+                adhocFee: 50,
+                maxGuestsPerMember: 1,
+                rsvpCloseAt: "2027-03-11T17:00:00.000Z",
+                allocationMode: "tiered",
+                status: "scheduled",
+                readOnly: false,
+              },
+              viewer: { canManage: false, canSeeAttendees: true },
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ rsvp: null, attendees: [] }), { status: 200 }),
+      );
+    });
+    configureApiClient({ fetch: fetchMock });
+
+    const { AuthStateContext } = await import("../../auth/AuthProvider");
+    const { rerender } = render(
+      <ToastProvider>
+        <AuthStateContext.Provider value={{ enabled: true, isLoaded: false, isSignedIn: false }}>
+          <ShareEventPage />
+        </AuthStateContext.Provider>
+      </ToastProvider>,
+    );
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /sign in/i })).toBeNull();
+
+    rerender(
+      <ToastProvider>
+        <AuthStateContext.Provider value={{ enabled: true, isLoaded: true, isSignedIn: true }}>
+          <ShareEventPage />
+        </AuthStateContext.Provider>
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByRole("heading", { name: "Thu Mixed Doubles" })).toBeTruthy();
+    const slugCalls = fetchMock.mock.calls.filter(([url]) =>
+      url.endsWith("/events/by-slug/k3f9xq2m"),
+    );
+    expect(slugCalls).toHaveLength(1);
+  });
+
   it("offers Request to join to a signed-in non-member (403)", async () => {
     window.history.replaceState(null, "", "/e/k3f9xq2m");
     configureApiClient({

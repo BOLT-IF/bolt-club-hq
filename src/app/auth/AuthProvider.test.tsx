@@ -20,10 +20,16 @@ vi.mock("@clerk/react", () => ({
   useAuth: () => ({ isLoaded: true, isSignedIn: true, getToken: getTokenMock }),
 }));
 
-import { AuthProvider, useAuthEnabled } from "./AuthProvider";
+import { AuthProvider, useAuthEnabled, useAuthState } from "./AuthProvider";
 
 function Probe() {
-  return <p data-testid="enabled">{useAuthEnabled() ? "yes" : "no"}</p>;
+  const auth = useAuthState();
+  return (
+    <>
+      <p data-testid="enabled">{useAuthEnabled() ? "yes" : "no"}</p>
+      <p data-testid="state">{`${String(auth.enabled)}:${String(auth.isLoaded)}:${String(auth.isSignedIn)}`}</p>
+    </>
+  );
 }
 
 afterEach(() => {

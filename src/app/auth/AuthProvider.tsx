@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, type ReactNode } from "react";
 import { ClerkProvider, getToken as clerkGetToken, useAuth } from "@clerk/react";
 
 import { configureApiClient } from "../api/client";
@@ -51,22 +51,33 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
   });
 }
 
-function ClerkAuthBridge({ children }: { readonly children: ReactNode }) {
+function ClerkApiBridge() {
   const { isLoaded, isSignedIn, getToken } = useAuth();
+  const authRef = useRef({ isLoaded, isSignedIn, getToken });
+
+  useEffect(() => {
+    authRef.current = { isLoaded, isSignedIn, getToken };
+  }, [isLoaded, isSignedIn, getToken]);
 
   useEffect(() => {
     configureApiClient({
       getToken: () => {
-        if (isLoaded && !isSignedIn) return Promise.resolve(null);
-        const raw = isLoaded ? getToken() : clerkGetToken();
+        const current = authRef.current;
+        if (current.isLoaded && !current.isSignedIn) return Promise.resolve(null);
+        const raw = current.isLoaded ? current.getToken() : clerkGetToken();
         return withTimeout(raw, TOKEN_TIMEOUT_MS, null);
       },
     });
     return () => {
       configureApiClient({});
     };
-  }, [isLoaded, isSignedIn, getToken]);
+  }, []);
 
+  return null;
+}
+
+function ClerkStateProvider({ children }: { readonly children: ReactNode }) {
+  const { isLoaded, isSignedIn } = useAuth();
   return (
     <AuthStateContext.Provider value={{ enabled: true, isLoaded, isSignedIn: Boolean(isSignedIn) }}>
       {children}
@@ -96,7 +107,8 @@ export function AuthProvider({
   }
   return (
     <ClerkProvider publishableKey={key} afterSignOutUrl="/">
-      <ClerkAuthBridge>{children}</ClerkAuthBridge>
+      <ClerkApiBridge />
+      <ClerkStateProvider>{children}</ClerkStateProvider>
     </ClerkProvider>
   );
 }

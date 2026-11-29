@@ -1,9 +1,13 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { useEffect } from "react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { apiFetch, configureApiClient } from "../api/client";
 
 const getTokenMock = vi.hoisted(() => vi.fn(() => Promise.resolve("tok_clerk")));
+const useAuthMock = vi.hoisted(() =>
+  vi.fn(() => ({ isLoaded: true, isSignedIn: true, getToken: getTokenMock })),
+);
 vi.mock("@clerk/react", () => ({
   ClerkProvider: ({
     children,
@@ -17,7 +21,7 @@ vi.mock("@clerk/react", () => ({
     </div>
   ),
   getToken: getTokenMock,
-  useAuth: () => ({ isLoaded: true, isSignedIn: true, getToken: getTokenMock }),
+  useAuth: useAuthMock,
 }));
 
 import { AuthProvider, useAuthEnabled, useAuthState } from "./AuthProvider";
@@ -36,6 +40,8 @@ afterEach(() => {
   cleanup();
   configureApiClient({});
   getTokenMock.mockClear();
+  useAuthMock.mockReturnValue({ isLoaded: true, isSignedIn: true, getToken: getTokenMock });
+  vi.unstubAllGlobals();
 });
 
 describe("AuthProvider", () => {
@@ -76,6 +82,65 @@ describe("AuthProvider", () => {
       fetch: fetchMock,
     });
     await apiFetch("/me");
+    const init = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1];
+    expect(new Headers(init.headers).get("Authorization")).toBe("Bearer tok_clerk");
+  });
+
+  it("wires getToken before child mount effects call apiFetch (cold launch)", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response("{}", { status: 200 })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    function ChildOnMount() {
+      useEffect(() => {
+        void apiFetch("/me", { redirectOnUnauthorized: false });
+      }, []);
+      return null;
+    }
+
+    render(
+      <AuthProvider publishableKey="pk_test_abc">
+        <ChildOnMount />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+    const init = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1];
+    expect(new Headers(init.headers).get("Authorization")).toBe("Bearer tok_clerk");
+  });
+
+  it("keeps getToken wired when isLoaded transitions from false to true", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response("{}", { status: 200 })));
+    vi.stubGlobal("fetch", fetchMock);
+    useAuthMock.mockReturnValue({ isLoaded: false, isSignedIn: false, getToken: getTokenMock });
+
+    function ChildWaitingForLoaded() {
+      const auth = useAuthState();
+      useEffect(() => {
+        if (auth.enabled && !auth.isLoaded) return;
+        void apiFetch("/me", { redirectOnUnauthorized: false });
+      }, [auth.enabled, auth.isLoaded, auth.isSignedIn]);
+      return null;
+    }
+
+    const { rerender } = render(
+      <AuthProvider publishableKey="pk_test_abc">
+        <ChildWaitingForLoaded />
+      </AuthProvider>,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    useAuthMock.mockReturnValue({ isLoaded: true, isSignedIn: true, getToken: getTokenMock });
+    rerender(
+      <AuthProvider publishableKey="pk_test_abc">
+        <ChildWaitingForLoaded />
+      </AuthProvider>,
+    );
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
     const init = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1];
     expect(new Headers(init.headers).get("Authorization")).toBe("Bearer tok_clerk");
   });

@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, ne } from "drizzle-orm";
 
-import { event, guest, rsvp } from "../../../db/schema";
+import { event, guest, member, rsvp } from "../../../db/schema";
 import { fillFromWaitlist, type Candidate } from "../../domain/allocation";
 import type { Clock } from "../core/clock";
 import type { Db, Tx } from "../core/db/client";
@@ -431,4 +431,85 @@ export async function cancelMemberRsvps(
       if (row && isActive(row.status)) await cancelLocked(tx, clock, e, row, "member_exit");
     });
   }
+}
+
+export interface EventAttendeeView {
+  memberId: string;
+  displayName: string;
+  status: "confirmed" | "requested";
+  guestCount: number;
+  requestedAt: string;
+}
+
+export interface EventAttendeesView {
+  eventId: string;
+  capacity: number;
+  attendees: EventAttendeeView[];
+}
+
+/**
+ * Member-visible attendee list: confirmed members in order of when they said yes,
+ * followed by requested (not yet confirmed) members in order of when they said yes.
+ */
+export async function getEventAttendees(
+  db: Db,
+  eventId: string,
+): Promise<EventAttendeesView | null> {
+  const [e] = await db
+    .select({ id: event.id, capacity: event.capacity })
+    .from(event)
+    .where(eq(event.id, eventId));
+  if (!e) return null;
+
+  const rsvpRows = await db
+    .select({
+      rsvpId: rsvp.id,
+      memberId: rsvp.memberId,
+      displayName: member.displayName,
+      status: rsvp.status,
+      requestedAt: rsvp.requestedAt,
+    })
+    .from(rsvp)
+    .innerJoin(member, eq(member.id, rsvp.memberId))
+    .where(and(eq(rsvp.eventId, eventId), inArray(rsvp.status, ["confirmed", "requested"])))
+    .orderBy(asc(rsvp.requestedAt), asc(rsvp.id));
+
+  const rsvpIds = rsvpRows.map((r) => r.rsvpId);
+  const guestRows =
+    rsvpIds.length > 0
+      ? await db
+          .select({ rsvpId: guest.rsvpId, status: guest.status })
+          .from(guest)
+          .where(
+            and(inArray(guest.rsvpId, rsvpIds), inArray(guest.status, ["confirmed", "requested"])),
+          )
+      : [];
+
+  const guestCounts = new Map<string, number>();
+  for (const g of guestRows) {
+    guestCounts.set(g.rsvpId, (guestCounts.get(g.rsvpId) ?? 0) + 1);
+  }
+
+  const confirmed: EventAttendeeView[] = [];
+  const requested: EventAttendeeView[] = [];
+  for (const row of rsvpRows) {
+    const entry: EventAttendeeView = {
+      memberId: row.memberId,
+      displayName: row.displayName,
+      status: row.status === "confirmed" ? "confirmed" : "requested",
+      guestCount: guestCounts.get(row.rsvpId) ?? 0,
+      requestedAt: row.requestedAt.toISOString(),
+    };
+    if (entry.status === "confirmed") {
+      confirmed.push(entry);
+    } else {
+      requested.push(entry);
+    }
+  }
+
+  return {
+    eventId: e.id,
+    capacity: e.capacity,
+    attendees: [...confirmed, ...requested],
+  };
 }

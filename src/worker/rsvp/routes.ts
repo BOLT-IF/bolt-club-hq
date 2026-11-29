@@ -19,6 +19,7 @@ import {
   MAX_GUEST_NAME,
   cancelRsvp,
   declineRsvp,
+  getEventAttendees,
   getRsvp,
   putRsvp,
   type RsvpResult,
@@ -26,6 +27,7 @@ import {
 
 const PATH = "/events/:id/rsvp";
 const DECLINE_PATH = "/events/:id/rsvp/decline";
+const ATTENDEES_PATH = "/events/:id/attendees";
 
 /** `{ guests?: string[] }`, nothing else. Blank names become "Guest" (A4). Null when malformed. */
 export function parseGuests(body: unknown): string[] | null {
@@ -58,6 +60,18 @@ function reply(c: Context<AppEnv>, result: RsvpResult) {
 export default new Hono<AppEnv>()
   .use(PATH, contextMiddleware())
   .use(DECLINE_PATH, contextMiddleware())
+  .use(ATTENDEES_PATH, contextMiddleware())
+  .get(ATTENDEES_PATH, requireGuard("member"), async (c) => {
+    const eventId = c.req.param("id");
+    await closeDueEvents(c.var.db, c.var.clock, { targetEventId: eventId });
+    const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
+    if (!e) return c.json({ error: "not_found" }, 404);
+    if (!(await canAccessEvent(c.var.db, requireActor(c), e))) {
+      return c.json({ error: "not_eligible" }, 403);
+    }
+    const view = await getEventAttendees(c.var.db, eventId);
+    return view ? c.json(view) : c.json({ error: "not_found" }, 404);
+  })
   .get(PATH, requireGuard("member"), async (c) => {
     const eventId = c.req.param("id");
     await closeDueEvents(c.var.db, c.var.clock, { targetEventId: eventId });

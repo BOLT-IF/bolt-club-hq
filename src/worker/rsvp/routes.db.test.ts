@@ -515,5 +515,67 @@ describe("rsvp routes (S4.2)", () => {
       expect(seenTx).toBeDefined();
       expect((await json(res)).rsvp).toMatchObject({ tier: 1, status: "confirmed" });
     });
+
+    it("GET /events/:id/attendees lets any active member view confirmed then requested in order of saying yes", async () => {
+      const e = await addEvent({ capacity: 4, kind: "series", maxGuestsPerMember: 2 });
+      const m1 = await makeMember(t.db, { displayName: "First Requested" });
+      const m2 = await makeMember(t.db, { displayName: "First Confirmed" });
+      const m3 = await makeMember(t.db, { displayName: "Second Confirmed" });
+      const m4 = await makeMember(t.db, { displayName: "Second Requested" });
+      const pending = await makeMember(t.db, { displayName: "Pending User", status: "pending" });
+
+      // m1 requests (non-pass -> requested) at T0
+      clock.advance(1_000);
+      await put(e.id, m1.clerkUserId);
+
+      // m2 & m3 are prepaid pass holders -> confirmed at T+1, T+2
+      configureRsvpDeps({
+        prepaid: () => ({
+          isPrepaid: (input) =>
+            Promise.resolve(input.memberId === m2.id || input.memberId === m3.id),
+        }),
+      });
+      clock.advance(1_000);
+      await put(e.id, m2.clerkUserId, { guests: ["Guest One"] });
+      clock.advance(1_000);
+      await put(e.id, m3.clerkUserId);
+
+      // m4 requests at T+3
+      clock.advance(1_000);
+      await put(e.id, m4.clerkUserId);
+
+      // Pending member cannot access (403)
+      const pendingRes = await app().request(
+        `/events/${e.id}/attendees`,
+        { headers: { [TEST_IDENTITY_HEADER]: pending.clerkUserId } },
+        testEnv,
+      );
+      expect(pendingRes.status).toBe(403);
+
+      // Regular active member (m1) can view attendees without being captain/admin
+      const res = await app().request(
+        `/events/${e.id}/attendees`,
+        { headers: { [TEST_IDENTITY_HEADER]: m1.clerkUserId } },
+        testEnv,
+      );
+      expect(res.status).toBe(200);
+      const body = await res.json<{
+        eventId: string;
+        capacity: number;
+        attendees: Array<{
+          memberId: string;
+          displayName: string;
+          status: string;
+          guestCount: number;
+        }>;
+      }>();
+      expect(body.capacity).toBe(4);
+      expect(body.attendees.map((a) => [a.displayName, a.status, a.guestCount])).toEqual([
+        ["First Confirmed", "confirmed", 1],
+        ["Second Confirmed", "confirmed", 0],
+        ["First Requested", "requested", 0],
+        ["Second Requested", "requested", 0],
+      ]);
+    });
   });
 });

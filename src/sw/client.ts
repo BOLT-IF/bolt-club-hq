@@ -10,24 +10,38 @@ import { MSG, type ClientMessage, type WorkerMessage } from "./messages";
 const PROMPT_TEST_ID = "update-prompt";
 const BADGE_TEST_ID = "stale-badge";
 const APP_CACHE_PREFIX = "bolt-club-hq-";
+const CLEAR_CACHE_TIMEOUT_MS = 1500;
 
 /**
- * Deletes every cache this app created. Resolves once the worker confirms the purge.
- * Without a controlling worker, the page clears the caches itself.
+ * Deletes every cache this app created. Resolves once the worker confirms the purge,
+ * or falls back to direct Cache Storage deletion if there is no controlling worker
+ * or the worker does not reply within `CLEAR_CACHE_TIMEOUT_MS`.
  */
-export async function clearAppCaches(): Promise<void> {
-  const controller = navigator.serviceWorker.controller;
+export async function clearAppCaches(timeoutMs: number = CLEAR_CACHE_TIMEOUT_MS): Promise<void> {
+  const controller = "serviceWorker" in navigator ? navigator.serviceWorker.controller : null;
   if (controller) {
-    await new Promise<void>((resolve) => {
+    const confirmed = await new Promise<boolean>((resolve) => {
       const channel = new MessageChannel();
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        channel.port1.close();
+        resolve(false);
+      }, timeoutMs);
       channel.port1.onmessage = () => {
-        resolve();
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        channel.port1.close();
+        resolve(true);
       };
       const message: ClientMessage = { type: MSG.CLEAR_APP_CACHES };
       controller.postMessage(message, [channel.port2]);
     });
-    return;
+    if (confirmed) return;
   }
+  if (typeof caches === "undefined") return;
   const names = await caches.keys();
   await Promise.all(
     names.filter((name) => name.startsWith(APP_CACHE_PREFIX)).map((name) => caches.delete(name)),

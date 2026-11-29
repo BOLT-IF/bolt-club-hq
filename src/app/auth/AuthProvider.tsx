@@ -16,7 +16,7 @@ export const AuthStateContext = createContext<AuthState>({
 });
 
 /** Bound how long API calls wait for Clerk JS to load (e.g. slow/blocked iOS PWA). */
-const TOKEN_TIMEOUT_MS = 8000;
+const TOKEN_TIMEOUT_MS = 2500;
 
 /** Whether Clerk is configured. False in dev, CI and e2e builds without the key. */
 export function useAuthEnabled(): boolean {

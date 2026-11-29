@@ -27,7 +27,7 @@ function slugFromPath(kind: Kind, path: string): string {
   return matchPath(pattern, path)?.slug ?? "";
 }
 
-const AUTH_WAIT_TIMEOUT_MS = 8000;
+const AUTH_WAIT_TIMEOUT_MS = 2500;
 
 function ShareLanding({ kind }: { readonly kind: Kind }) {
   const path = useCurrentPath();

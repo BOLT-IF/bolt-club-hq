@@ -12,17 +12,37 @@ import {
   type OgMeta,
 } from "./og";
 
-export const SHARE_CSP = [
-  "default-src 'self'",
-  "script-src 'self' https://*.clerk.accounts.dev https://*.clerk.com",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: https://img.clerk.com https://*.clerk.com",
-  "connect-src 'self' https://*.clerk.accounts.dev https://*.clerk.com",
-  "frame-src 'self' https://*.clerk.accounts.dev https://*.clerk.com",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "frame-ancestors 'none'",
-].join("; ");
+function clerkCustomOrigin(rawUrl: string): string | null {
+  try {
+    const hostname = new URL(rawUrl).hostname.replace(/^www\./, "");
+    if (!hostname || hostname === "localhost" || /^\d+\.\d+\.\d+\.\d+$/.test(hostname)) {
+      return null;
+    }
+    return `https://clerk.${hostname}`;
+  } catch {
+    return null;
+  }
+}
+
+export function shareCspForUrl(rawUrl: string): string {
+  const customClerk = clerkCustomOrigin(rawUrl);
+  const clerkHosts = [customClerk, "https://*.clerk.accounts.dev", "https://*.clerk.com"]
+    .filter((v): v is string => Boolean(v))
+    .join(" ");
+  return [
+    "default-src 'self'",
+    `script-src 'self' ${clerkHosts} https://challenges.cloudflare.com`,
+    "style-src 'self' 'unsafe-inline'",
+    `img-src 'self' data: https://img.clerk.com ${clerkHosts}`,
+    `connect-src 'self' ${clerkHosts}`,
+    `frame-src 'self' ${clerkHosts} https://challenges.cloudflare.com`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+}
+
+export const SHARE_CSP = shareCspForUrl("");
 
 async function loadSpaHtml(c: Context<AppEnv>): Promise<string | null> {
   const assets = (c.env as { ASSETS?: Fetcher } | undefined)?.ASSETS;
@@ -70,7 +90,7 @@ function htmlResponse(
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "X-Robots-Tag": "noindex, nofollow",
-      "Content-Security-Policy": SHARE_CSP,
+      "Content-Security-Policy": shareCspForUrl(meta.url),
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "no-store",
     },

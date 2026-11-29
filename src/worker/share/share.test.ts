@@ -84,6 +84,7 @@ describe("share OG and edge routes (S7.1)", () => {
     expect(csp).toContain("default-src 'self'");
     expect(csp).toContain("script-src");
     expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+    expect(csp).toContain("https://clerk.club.example");
     const html = await res.text();
     expect(html).toContain('name="robots" content="noindex');
     expect(html).not.toContain("attendee");

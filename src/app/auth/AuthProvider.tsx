@@ -3,14 +3,29 @@ import { ClerkProvider, getToken as clerkGetToken, useAuth } from "@clerk/react"
 
 import { configureApiClient } from "../api/client";
 
-const AuthEnabledContext = createContext(false);
+export interface AuthState {
+  readonly enabled: boolean;
+  readonly isLoaded: boolean;
+  readonly isSignedIn: boolean;
+}
+
+export const AuthStateContext = createContext<AuthState>({
+  enabled: false,
+  isLoaded: true,
+  isSignedIn: false,
+});
 
 /** Bound how long API calls wait for Clerk JS to load (e.g. slow/blocked iOS PWA). */
-const TOKEN_TIMEOUT_MS = 2500;
+const TOKEN_TIMEOUT_MS = 8000;
 
 /** Whether Clerk is configured. False in dev, CI and e2e builds without the key. */
 export function useAuthEnabled(): boolean {
-  return useContext(AuthEnabledContext);
+  return useContext(AuthStateContext).enabled;
+}
+
+/** Exposes Clerk readiness and sign-in state without requiring ClerkProvider in tests/dev. */
+export function useAuthState(): AuthState {
+  return useContext(AuthStateContext);
 }
 
 /** The Clerk publishable key is `pk_test_…` or `pk_live_…`; anything else counts as unset. */
@@ -36,7 +51,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
   });
 }
 
-function ClerkApiBridge() {
+function ClerkAuthBridge({ children }: { readonly children: ReactNode }) {
   const { isLoaded, isSignedIn, getToken } = useAuth();
 
   useEffect(() => {
@@ -51,7 +66,12 @@ function ClerkApiBridge() {
       configureApiClient({});
     };
   }, [isLoaded, isSignedIn, getToken]);
-  return null;
+
+  return (
+    <AuthStateContext.Provider value={{ enabled: true, isLoaded, isSignedIn: Boolean(isSignedIn) }}>
+      {children}
+    </AuthStateContext.Provider>
+  );
 }
 
 /**
@@ -68,14 +88,15 @@ export function AuthProvider({
 }) {
   const key = validPublishableKey(publishableKey);
   if (!key) {
-    return <AuthEnabledContext.Provider value={false}>{children}</AuthEnabledContext.Provider>;
+    return (
+      <AuthStateContext.Provider value={{ enabled: false, isLoaded: true, isSignedIn: false }}>
+        {children}
+      </AuthStateContext.Provider>
+    );
   }
   return (
     <ClerkProvider publishableKey={key} afterSignOutUrl="/">
-      <AuthEnabledContext.Provider value={true}>
-        <ClerkApiBridge />
-        {children}
-      </AuthEnabledContext.Provider>
+      <ClerkAuthBridge>{children}</ClerkAuthBridge>
     </ClerkProvider>
   );
 }

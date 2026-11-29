@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import { apiFetch } from "../api/client";
 import { fetchNotifications, subscribeInboxUnread } from "../api/notifications";
+import { useAuthState } from "../auth/AuthProvider";
 import { resolveRoute } from "../routes/registry";
 import { completeJoinRsvpIntent, peekJoinRsvpIntent } from "../routes/join/joinIntent";
 import { EmptyState, Skeleton } from "../components/ui/States";
@@ -71,6 +72,7 @@ function useFlags(): { readonly flags: FeatureFlags; readonly loaded: boolean } 
 
 export function AppRoot() {
   const path = useCurrentPath();
+  const auth = useAuthState();
   const { flags, loaded: flagsLoaded } = useFlags();
   const [inboxUnread, setInboxUnread] = useState(0);
   const [viewer, setViewer] = useState<{
@@ -85,6 +87,7 @@ export function AppRoot() {
   const Page = resolveRoute(path)?.route.component;
 
   useEffect(() => {
+    if (auth.enabled && !auth.isLoaded) return;
     const controller = new AbortController();
     apiFetch<{ role?: string; status?: string }>("/me", {
       signal: controller.signal,
@@ -107,7 +110,7 @@ export function AppRoot() {
     return () => {
       controller.abort();
     };
-  }, [path]);
+  }, [path, auth.enabled, auth.isLoaded, auth.isSignedIn]);
 
   useEffect(() => {
     if (peekJoinRsvpIntent()) {

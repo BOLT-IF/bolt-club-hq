@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import { ApiError, apiFetch, newIdempotencyKey } from "../../api/client";
 import type { EventWithViewer } from "../../api/events";
+import { useAuthState } from "../../auth/AuthProvider";
 import { peekIntent, saveIntent, takeIntent } from "../../auth/intent";
 import { noteRsvpSaved } from "../../components/install";
 import { Button, ErrorState, Skeleton, StatusChip } from "../../components/ui";
@@ -26,12 +27,28 @@ function slugFromPath(kind: Kind, path: string): string {
   return matchPath(pattern, path)?.slug ?? "";
 }
 
+const AUTH_WAIT_TIMEOUT_MS = 8000;
+
 function ShareLanding({ kind }: { readonly kind: Kind }) {
   const path = useCurrentPath();
   const slug = slugFromPath(kind, path);
+  const auth = useAuthState();
+  const [authWaitTimedOut, setAuthWaitTimedOut] = useState(false);
   const [state, setState] = useState<State>({ kind: "loading" });
 
   useEffect(() => {
+    if (!auth.enabled || auth.isLoaded) return;
+    const timer = setTimeout(() => {
+      setAuthWaitTimedOut(true);
+    }, AUTH_WAIT_TIMEOUT_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [auth.enabled, auth.isLoaded]);
+
+  useEffect(() => {
+    if (auth.enabled && !auth.isLoaded && !authWaitTimedOut) return;
+
     const controller = new AbortController();
     const isAborted = () => controller.signal.aborted;
     const apiPath =
@@ -73,7 +90,7 @@ function ShareLanding({ kind }: { readonly kind: Kind }) {
     return () => {
       controller.abort();
     };
-  }, [kind, slug]);
+  }, [kind, slug, auth.enabled, auth.isLoaded, auth.isSignedIn, authWaitTimedOut]);
 
   if (state.kind === "loading") return <Skeleton label="Loading event" />;
 

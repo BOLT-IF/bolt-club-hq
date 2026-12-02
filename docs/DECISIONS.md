@@ -2,6 +2,12 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-02: QA harness test clock override (`X-Test-Now`)
+
+- **Decision:** Add a per-request clock override header `X-Test-Now` (ISO-8601 instant) to `contextMiddleware`, honoured only when `ENV=test`. A request that sends the header under any other `ENV` throws, mirroring `X-Test-Identity`; a non-ISO value also throws rather than silently falling back to real time. `docs/qa/WHITEBOX-PLAN-v2.md` (I0 harness) drives close/refill/24h-cancel/DST behaviour through it.
+- **Reason:** Workers code uses an injected `Clock` (`systemClock` in production), so time-dependent behaviour could only be tested by swapping deps in-process (`configureRequestDeps`), which cannot drive the *running* app or Playwright UI journeys. A header lets a QA browser context pin "now" per request (all requests from that context see the same instant, and advancing time means changing the header), with the same fail-loud guard as test identity so a misconfigured deploy can never have its time faked.
+- **Changes:** `src/worker/core/test-clock.ts` (new), `src/worker/core/context.ts`, `src/worker/core/test-clock.test.ts` (new), `src/worker/core/context.test.ts`. The cron/scheduled path still uses its own injected clock (`scheduler/run.ts`) and is covered by the scheduler db suites; only HTTP request context is affected.
+
 ## 2026-11-28: Remove 21-day pass revocation waiting period & block ledger reversal on pass charges
 
 - **Decision:** Drop `club_settings.pass_unpaid_revoke_days` (`0006_drop_pass_revoke_days.sql`) and remove the 21-day waiting period (`revoke_too_early`) from `revokePass` and `listAdminPasses`, block `POST /admin/adjustments` (`type: "reversal"`) and `reversible` on `reason === "pass"` entries (keeping `waiver` allowed when intentionally comping a pass), and expose **Revoke Pass** directly on active unpaid `Pass` rows in `AdminMemberLedger`.

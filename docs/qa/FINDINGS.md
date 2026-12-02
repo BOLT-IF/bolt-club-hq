@@ -111,7 +111,52 @@ Suggested fix if confirmed-or-not: add the unique index anyway (belt and braces;
 
 Other static leads pending execution probes: refill asymmetry between claim.ts:172/180 and postclose.ts:279/287 (possible wrong refund target); stored tier trusted after pass revocation (close.ts:106, claim.ts:82 — member not recharged); offer-phase silently demotes surplus offered rows to waitlisted (claim.ts:240-254) with no notification; canImmediateConfirm confirms past the promote cutoff when the waitlist is empty (postclose.ts:491 vs promote.ts:32); server/client DST disagreement for the repeated hour 2027-10-31 02:30 (recurrence.ts:97-106 gives 00:30Z, app stockholm.ts:21-27 gives 01:30Z); poll closesAt parsed in the browser zone (AdminPollsPage.tsx:74); five separate Stockholm-offset implementations.
 
-Product decisions to confirm with Ashok (not bugs until confirmed): captains see passholders' paymentRef (rendered in SeriesPage.tsx:305); admins see erased/pseudonymised rows in /admin/members; RSVP close wall time shifts by 1h on the day before DST transitions (recurrence.ts:144-145); "24h before" is absolute 24h, not same-wall-clock-time.
+**Money probes — 11 tests, 6 pass, 5 fail on purpose (tests/qa/money-probes.db.test.ts).**
+
+```
+### F-I1-009: Partly-paid pass revoke reverses the FULL charge — paid money becomes credit
+Sev: S1 · Lens: admin (treasurer) · Area: passes · Status: confirmed (failing probe M1)
+Where: src/worker/passes/model.ts:645 (gate checks outstandingSek <= 0 only), :650 + planReversal (full negation)
+Repro: tests/qa/money-probes.db.test.ts M1. Pass charge -1200, admin records a 600 payment, admin revokes → reversal/revocation -1200 written; balance -600 (credit). docs/areas/ledger.md promises revoke only when the charge is "still unpaid" (expected balance 0: reversal of the unpaid 600).
+Suggested fix: reverse only outstandingSek, or refuse revoke with 409 pass_partly_paid. · Effort S
+```
+
+```
+### F-I1-010: Waiver bypasses the pass-reversal guard — free pass, live seat, no audit
+Sev: S1/S2 · Lens: admin (treasurer) · Area: ledger · Status: confirmed (failing probe M2)
+Where: src/worker/ledger/admin-routes.ts:253 (guard covers type "reversal" only), :256 (waiver path skips it)
+Repro: tests/qa/money-probes.db.test.ts M2 (control M2b passes: reversal on a pass charge correctly 409s). POST /admin/adjustments {type:"waiver", entryId:<pass charge>} → 201, balance 0, pass still active with tier-1 RSVP rights; no revoke audit or notification.
+Suggested fix: extend the cannot_reverse_pass guard to waivers on reason "pass" (or auto-revoke the pass in the same transaction). · Effort S
+```
+
+```
+### F-I1-011: Payment claims have no balance cap and no duplicate detection — credit on confirm
+Sev: S2 · Lens: admin (treasurer) · Area: ledger/claims · Status: confirmed (failing probes M5b, M6b)
+Where: src/worker/ledger/claims.ts:94-101 (MAX_SEK = 2^31-1 only), :187-193 (confirm pays claim.amountSek verbatim, never compares to owed), :111-122 (no duplicate detection on member+amount+paidOn)
+Repro: tests/qa/money-probes.db.test.ts M5/M5b/M6. Claim 500 against 100 owed → confirm writes -500 payment, balance -400 (creditSek 400). Two claims with identical body under different Idempotency-Keys both confirm → double payment. The admin queue shows balanceSek beside the claim, but confirm gives no warning.
+Suggested fix: warn/refuse at confirm when amount > owed balance (with an explicit override), and reject near-duplicate open claims (same member, amount, paidOn). Member alone cannot move money (admin confirms), so severity S2 not S1. · Effort S–M
+```
+
+```
+### F-I1-012: Waiver can exceed the owed balance — typos silently mint credit
+Sev: S3 · Lens: admin (treasurer) · Area: ledger · Status: confirmed (failing probe M3)
+Where: src/worker/ledger/admin-routes.ts:283-295 (positive-integer validation only)
+Repro: tests/qa/money-probes.db.test.ts M3. Owed 100, waiver 300 → 201, balance -200. A 3000-for-300 typo becomes 2700 credit. Admin-only and audited, hence S3.
+Suggested fix: cap waiver at outstanding balance or require explicit confirmation of the credit. · Effort S
+```
+
+```
+### F-I1-013: Club-fee docs say "paid Fall" where the code means "charged Fall"
+Sev: S4 · Lens: engineer · Area: docs · Status: confirmed (probes M4/M4b pass; wording gap)
+Where: docs/areas/ledger.md vs src/worker/ledger/club-fees.ts:97-99 (skip on active charge, incl. unpaid) and :65-89 (a waived charge counts as exempt/active)
+Fix: reword ledger.md to "charged"; decide separately whether an unpaid Fall fee should really suppress the Spring charge (M4b says it does today). · Effort S
+```
+
+Product decisions — ANSWERED by Ashok 2026-12-02 (recorded for the fix PRs):
+1. Captains' paymentRef visibility: NO, not needed → fix removes paymentRef from the captain view of GET /series/:id passHolders (keep for admins; adjust SeriesPage.tsx rendering accordingly). Data minimization.
+2. Pass revoked after close: should charge retroactively → extends F-I1-005 beyond the pre-tick window: revoke must downgrade stale tier-1 RSVPs on not-yet-closed AND already-closed events and charge adhoc for the term's confirmed sessions. Needs a spec in the fix PR (charge per confirmed event vs per term).
+3. Offer-race demotion: NOTIFY → F-I1-006 becomes a required fix (notification on clearRemainingOffersIfFull demotion).
+4. Pre-close tier-1 "confirmed" overcommit: Ashok's instinct is right and the code agrees — series create sets passCap = capacity (terms/routes.ts:314), capacity reduction below passes-sold is refused with 409 cap_below_passes_sold (:488-495) unless an admin explicitly overrides, and even then tier-1 members are bumped last (capacity.ts:268). So tier-1 demotion only occurs through the admin override door. Action: keep the copy; add notification for demotions caused by the override (folds into the F-I1-006 notification fix); P1b's failing scenario (6 prepaid, capacity 2) is unreachable without that override — keep the probe as a lock-invariant guard.
 
 ### Executed probe results (tests/qa/, run via tests/qa/vitest.config.ts)
 
@@ -161,5 +206,14 @@ Sev: S4 (hardening) · Lens: engineer · Area: rsvp/db · Status: probe passed (
 Where: db/schema/club.ts (rsvp table), src/worker/rsvp/model.ts:183-194
 Suggested fix: add the unique index (migration) as belt-and-braces for the invariant the lock currently guarantees alone. · Effort S
 ```
+
+```
+### F-I1-008: CI e2e flakes on the Playwright browser-install step (twice today)
+Sev: S4 · Lens: engineer · Area: ci · Status: observed (2 occurrences on 2026-12-02, #178 runs 46885131422 and 46891157633)
+Where: .github/workflows/ci.yml "Install Playwright browsers" step (10-minute timeout; the comment at the step already documents a 25-minute stall once before)
+Repro: shard jobs failed after ~11 minutes with "The action 'Install Playwright browsers' has timed out after 10 minutes"; rerun passes.
+Suggested fix: retry the install step once or twice on timeout (actions retry or a shell loop around npx playwright install), and/or widen the cache key fallback. · Effort S
+```
+
 
 

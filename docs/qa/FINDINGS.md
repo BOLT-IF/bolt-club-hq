@@ -158,6 +158,50 @@ Product decisions — ANSWERED by Ashok 2026-12-02 (recorded for the fix PRs):
 3. Offer-race demotion: NOTIFY → F-I1-006 becomes a required fix (notification on clearRemainingOffersIfFull demotion).
 4. Pre-close tier-1 "confirmed" overcommit: Ashok's instinct is right and the code agrees — series create sets passCap = capacity (terms/routes.ts:314), capacity reduction below passes-sold is refused with 409 cap_below_passes_sold (:488-495) unless an admin explicitly overrides, and even then tier-1 members are bumped last (capacity.ts:268). So tier-1 demotion only occurs through the admin override door. Action: keep the copy; add notification for demotions caused by the override (folds into the F-I1-006 notification fix); P1b's failing scenario (6 prepaid, capacity 2) is unreachable without that override — keep the probe as a lock-invariant guard.
 
+### Council triage (2026-12-02, two independent max-effort reviewers: treasurer lens + staff-engineer lens)
+
+**Severity verdicts (both reviewers' final calls, applied):**
+
+| Finding | Verdict | Change |
+|---|---|---|
+| F-I1-001 scheduler wake-up drop | S2 AGREE | Note: deterministic, not a race — happens on EVERY due run (engineer) |
+| F-I1-002 no unique index (probe passed) | KILL as finding | Superseded by F-I1-007 hardening; race probe passed |
+| F-I1-003 post-cutoff double charge | S2 AGREE | Fix FIRST (member-facing money, common trigger, no admin involved) |
+| F-I1-004 claim-path wrong refund row | S3 (was S2) | Refund lands on the right member (guest charges sit on the host's ledger); wrong charge row + wrong refilled flags only |
+| F-I1-005 revoke window tier staleness | S2 per treasurer lens (per-term revenue loss), code S3 | Do NOT fix alone — bundle with F-I1-009 into the revoke spec (decision 2) |
+| F-I1-006 silent offer demotion | S3 AGREE | Required per decision 3; fold override-demotion notification into same PR |
+| F-I1-009 partly-paid revoke credit | S2 (was S1) | Rows are auditable, admin in loop. Fix = 409 pass_partly_paid now; final semantics come from the revoke spec (partial payment offsets retroactive charges) |
+| F-I1-010 waiver pass-guard bypass | S2 engineer / S3 treasurer | Treasurer: waived-active-pass is the legitimate comp path AND the waiver row IS audited — fix via confirm wording, not hard block; engineer: guard change is tiny. Fix PR: warn/confirm on waiver-on-pass, auto-revoke option |
+| F-I1-011 claims no cap/dupes | duplicates up to S1 (treasurer); overpayment S2 warn-only | Fix direction CHANGED: hard-reject near-duplicate open claims (member+amount+paidOn); over-limit claims WARN at confirm, do not cap — prepayment is legitimate |
+| F-I1-012 waiver over balance | S3 AGREE | Bundle with F-I1-011 (same files) |
+| F-I1-013 "paid" vs "charged" docs | S4 AGREE | Unpaid-Fall-suppresses-Spring is CORRECT behavior (Fall fee covers the year) — reword docs only |
+
+**New finding from council:**
+
+```
+### F-I1-014: Server and client disagree on the repeated fall-back hour; five drifting Stockholm-offset implementations
+Sev: S3 · Lens: engineer · Area: time · Status: open (static, both reviewers)
+Where: src/domain/recurrence.ts:97-106 (02:30 on 2027-10-31 -> 00:30Z, first CEST occurrence) vs src/app/routes/events/new/stockholm.ts:21-27 (-> 01:30Z, second CET occurrence); plus five separate offset implementations: recurrence.ts, notifications/policies/quiet-hours.ts, app stockholm.ts, AdminAudit.tsx, domain/reminders/evaluate.ts
+Effect: a one-off created via the form and a series-generated event at the same wall time land one hour apart; the drift class is the same as the refill duplication (copies that diverge).
+Suggested fix: one shared Stockholm time module used by server and client; assert both paths agree on both DST edges in tests. · Effort M
+```
+
+**Root cause (engineer) — the refill/reversal cluster:** `processRefills` exists twice (claim.ts:130, postclose.ts:235) and the copies have already drifted (timestamps = F-I1-004; refill count min(1,...) vs min(spotsFilled,...) = latent third divergence). F-I1-003 is the caller side: refills run only when a caller remembers. **Fix architecture:** a refill engine — pure `selectRefillTargets()` + transactional `applyRefills()` + one entry point `afterSeatsFilled()` called from every confirm path (auto-promote, offer claim, immediate confirm, capacity raise, late PUT); delete both copies; add the invariant "per event, active seat charges <= capacity + unrefilled late-cancels". Claim/refund paths (F-I1-011) are payments, not seat reversals — keep them OUT of the refill engine; they belong to two other cross-cutting fixes: (a) pass-charge lifecycle — every write that zeroes/reverses a reason="pass" charge goes through the passes service (covers 009/010/005); (b) credit-minting guard — one ledger helper `assertNoUnintendedCredit(memberId, delta, {override})` used by claim confirm, waiver, and revoke (covers 011/012, override explicit + audited).
+
+**Fix-PR sequence (each PR turns its failing probes green and promotes them into the regular suite):**
+1. `fix/refill-engine` — F-I1-003 + F-I1-004 (+ count divergence + invariant property test). Member-facing money; touches claim.ts so it goes first.
+2. `fix/scheduler-rearm` — F-I1-001. Clear served next_due_at before hooks; on hook failure restore the earlier of served/current. Independent.
+3. `fix/waiver-pass-guard` — F-I1-010. Tiny, independent. MUST precede PR 5.
+4. `fix/credit-guard` — F-I1-011 + F-I1-012: duplicate-claim hard reject + over-limit warn + waiver cap. Shared helper.
+5. `fix/pass-revoke-spec` — F-I1-009 + F-I1-005 + decision 2 (retroactive charging; partial payment offsets). Needs a short spec first (charge per confirmed event vs per term). Uses PR 4's helper.
+6. `fix/offer-demotion-notify` — F-I1-006 + override demotions. After PR 1 (claim.ts conflicts).
+7. `fix/rsvp-unique-index` — F-I1-007. Duplicate pre-check query, then migration.
+8. chores — F-I1-008 (CI install retry) + F-I1-013 (docs wording) + captain paymentRef removal (decision 1). Any time.
+
+**I2 additions adopted from council:** (1) a simulated week driven by X-Test-Now across BOTH DST weeks asserting every reminder/close/push arrives within expected delay — would have caught F-I1-001 and settles F-I1-014; (2) a ledger conservation fuzz test — random sequences of RSVP/cancel/claim/revoke/waive/capacity-change, asserting after every step: balance = sum(entries), seat charges <= capacity, no credit without override; (3) admin-vs-member races (revoke vs close tick, confirm vs cancel, idempotency-key replay with different body) + KV-write budget per simulated day vs the 1,000/day free cap. **Treasurer's product gaps for the roadmap:** bank-statement import/matching, a refund-to-bank entry type, undo-wrong-confirm with trail, annual export by period+reason (SIE for Fortnox/Visma), erasure-vs-7-year-ledger-retention check.
+
+**Treasurer's trust bar for annual accounting (recorded as the I5 exit criterion):** probes M1/M3/M6b/P8c/P4b green in CI as permanent regression tests; credit only from real payment or explicit labelled admin decision; a refund entry type + mistaken-payment reversal; a reconciliation export where per-reference payments equal the bank statement and closing balances equal ledger sums.
+
 ### Executed probe results (tests/qa/, run via tests/qa/vitest.config.ts)
 
 **Authz matrix — CLEAN.** 54 route variants x 8 personas, 0 mismatches (tests/qa/authz-matrix.db.test.ts, passing). originGuard verified live (403 bad_origin on foreign Origin); erased personas stop at every guard except a data-free /me stub; event-edit and attendance rights correctly follow canManageEvent (admin / one-off creator / own-series captain); paymentRef is admin-only on profile PATCH; no event-existence leak (404 uniformly for missing ids). This file is a permanent executable authz regression matrix.

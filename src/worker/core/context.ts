@@ -3,10 +3,11 @@ import { eq } from "drizzle-orm";
 
 import { member, seriesCaptain } from "../../../db/schema";
 import type { AppEnv } from "../types";
-import { systemClock, type Clock } from "./clock";
+import { FixedClock, systemClock, type Clock } from "./clock";
 import type { Db } from "./db/client";
 import type { CurrentMember, CurrentMemberPort } from "./ports";
 import { testIdentityFromRequest } from "./test-identity";
+import { testNowFromRequest } from "./test-clock";
 
 /**
  * Per-request context for /api/v1 feature routes (W2 contract, DECISIONS 2026-11-24).
@@ -93,7 +94,10 @@ export function contextMiddleware(): MiddlewareHandler<AppEnv> {
     const { release } = deps;
     const db = await deps.db(c.env);
     c.set("db", db);
-    c.set("clock", deps.clock);
+    // QA harness (WHITEBOX-PLAN-v2 §2): pin "now" for this request when ENV=test and
+    // X-Test-Now is sent; otherwise the injected clock. Throws under other ENVs.
+    const pinnedNow = testNowFromRequest(c.env, c.req.raw);
+    c.set("clock", pinnedNow ? new FixedClock(pinnedNow) : deps.clock);
     try {
       const clerkUserId =
         testIdentityFromRequest(c.env, c.req.raw) ?? (await deps.authenticate(c.req.raw, c.env));

@@ -9,6 +9,7 @@ import { FixedClock } from "./clock";
 import { configureRequestDeps, contextMiddleware } from "./context";
 import { requireGuard } from "./permissions";
 import { TEST_IDENTITY_HEADER } from "./test-identity";
+import { TEST_NOW_HEADER } from "./test-clock";
 
 const testEnv = { ENV: "test" } as unknown as Cloudflare.Env;
 
@@ -80,5 +81,28 @@ describe("request context (W2 contract)", () => {
     const as = (clerk: string) => ({ headers: { [TEST_IDENTITY_HEADER]: clerk } });
     expect((await app().request("/admin", as(admin.clerkUserId), testEnv)).status).toBe(200);
     expect((await app().request("/admin", as(plain.clerkUserId), testEnv)).status).toBe(403);
+  });
+
+  it("pins the request clock from X-Test-Now, together with the test identity", async () => {
+    const m = await makeMember(t.db);
+    const res = await app().request(
+      "/me",
+      {
+        headers: {
+          [TEST_IDENTITY_HEADER]: m.clerkUserId,
+          [TEST_NOW_HEADER]: "2027-03-28T01:30:00+02:00", // the DST night in Stockholm
+        },
+      },
+      testEnv,
+    );
+    const body = await res.json<{ actor: { id: string }; now: string }>();
+    expect(body.actor.id).toBe(m.id);
+    expect(body.now).toBe("2027-03-27T23:30:00.000Z"); // stored as UTC
+  });
+
+  it("keeps the injected clock when no X-Test-Now header is sent", async () => {
+    const res = await app().request("/me", {}, testEnv);
+    const body = await res.json<{ now: string }>();
+    expect(body.now).toBe("2027-01-01T10:00:00.000Z");
   });
 });

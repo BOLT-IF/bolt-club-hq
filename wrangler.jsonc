@@ -46,7 +46,7 @@
   ],
 
   "vars": {
-    "ENV": "dev",
+    "ENV": "prod",
     // Per-area feature flags, served at /api/v1/config (PLAN §11.5). "on", "true" or "1"
     // turns an area on; anything else is off. A story flips its area on when it ships.
     "FLAG_EVENTS": "on",
@@ -70,7 +70,7 @@
       "FLAG_PRIVACY": "off",
     },
     "kv_namespaces": [{ "binding": "KV", "id": "5ee394e1f7344bb2a60af20b848ba2a8" }],
-    "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "bolt-club-hq-media" }],
-    "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "24dd32c71522408ab20f3b51c6e65417" }],
+    "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "bolt-club-hq-media-dev" }],
+    "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "22c83fa884d049ba8c3bae316422502d" }],
   },
 }

@@ -276,7 +276,7 @@ describe.skipIf(!enabled)("qa seed dataset", () => {
           id: fillerIds[i] as string,
           clerkUserId: `qa_filler_${String(i + 1).padStart(2, "0")}`,
           displayName: name,
-          email: `qa-f${i + 1}@example.test`,
+          email: `qa-f${String(i + 1)}@example.test`,
           rosterName: name,
           status: "active" as const,
           paymentRef: `QA-2${String(i + 1).padStart(3, "0")}`,
@@ -303,23 +303,26 @@ describe.skipIf(!enabled)("qa seed dataset", () => {
       // Fixed block: March/April 2027 on the three series, spanning the
       // 2027-03-28 DST change. Stockholm 19:00 = 18:00Z before, 17:00Z after.
       // Mondays: 01,08,15,22 (18:00Z) and 29 Mar, 05,12,19,26 Apr (17:00Z).
-      const monday = (day: number, utcHour: number, id: string) => ({
-        id,
-        seriesId: "qa-series-full",
-        kind: "series" as const,
-        createdBy: "qa-p5-admin",
-        title: `Monday Open ${day} Mar`,
-        format: "Open" as const,
-        startsAt: at(`2027-03-${String(day).padStart(2, "0")}T${utcHour}:00:00Z`),
-        endsAt: at(`2027-03-${String(day).padStart(2, "0")}T${utcHour === 18 ? 20 : 19}:00:00Z`),
-        location: "Eriksdalshallen",
-        capacity: 12,
-        adhocFee: SEK(120),
-        rsvpCloseAt: at(`2027-03-${String(day).padStart(2, "0")}T${utcHour - 1}:00:00Z`),
-        allocationMode: "tiered" as const,
-        audienceKind: "all",
-        shareSlug: `qa-mon-${day}`,
-      });
+      const monday = (day: number, utcHour: number, id: string) => {
+        const dd = String(day).padStart(2, "0");
+        return {
+          id,
+          seriesId: "qa-series-full",
+          kind: "series" as const,
+          createdBy: "qa-p5-admin",
+          title: `Monday Open ${dd} Mar`,
+          format: "Open" as const,
+          startsAt: at(`2027-03-${dd}T${String(utcHour)}:00:00Z`),
+          endsAt: at(`2027-03-${dd}T${utcHour === 18 ? "20" : "19"}:00:00Z`),
+          location: "Eriksdalshallen",
+          capacity: 12,
+          adhocFee: SEK(120),
+          rsvpCloseAt: at(`2027-03-${dd}T${String(utcHour - 1)}:00:00Z`),
+          allocationMode: "tiered" as const,
+          audienceKind: "all",
+          shareSlug: `qa-mon-${dd}`,
+        };
+      };
       await db.insert(eventTable).values([
         monday(1, 18, "qa-mon-0301"),
         monday(8, 18, "qa-mon-0308"),
@@ -598,7 +601,7 @@ describe.skipIf(!enabled)("qa seed dataset", () => {
           grantedBy: "qa-p5-admin",
         },
         ...Array.from({ length: 7 }, (_, i) => ({
-          id: `qa-pass-f${i + 1}`,
+          id: `qa-pass-f${String(i + 1)}`,
           memberId: `qa-filler-${String(i + 1).padStart(2, "0")}`,
           seriesId: "qa-series-full",
           priceCharged: SEK(1200),
@@ -626,7 +629,7 @@ describe.skipIf(!enabled)("qa seed dataset", () => {
       ];
       await db.insert(rsvp).values([
         ...confirmed0322.map((memberId, i) => ({
-          id: `qa-rsvp-0322-c${i}`,
+          id: `qa-rsvp-0322-c${String(i)}`,
           eventId: "qa-mon-0322",
           memberId,
           status: "confirmed" as const,
@@ -656,7 +659,7 @@ describe.skipIf(!enabled)("qa seed dataset", () => {
       // one filler offered a freed spot after close (refill probe), one guest attached.
       await db.insert(rsvp).values([
         ...Array.from({ length: 8 }, (_, i) => ({
-          id: `qa-rsvp-0325-c${i}`,
+          id: `qa-rsvp-0325-c${String(i)}`,
           eventId: "qa-thu-0325",
           memberId: `qa-filler-${String(11 + i).padStart(2, "0")}`,
           status: "confirmed" as const,
@@ -734,7 +737,7 @@ describe.skipIf(!enabled)("qa seed dataset", () => {
       // qa-mon-0329 (the DST Monday): pass holders confirmed, still open for adhoc.
       await db.insert(rsvp).values(
         ["qa-p3-pass", "qa-filler-01", "qa-filler-02", "qa-filler-03"].map((memberId, i) => ({
-          id: `qa-rsvp-0329-${i}`,
+          id: `qa-rsvp-0329-${String(i)}`,
           eventId: "qa-mon-0329",
           memberId,
           status: "confirmed" as const,
@@ -1064,14 +1067,15 @@ describe.skipIf(!enabled)("qa seed dataset", () => {
         { memberId: "qa-p2-member", category: "broadcasts", muted: true },
         { memberId: "qa-p3-pass", category: "new_events", muted: true },
       ]);
+      const pushTargets: Array<[string, string]> = [
+        ["qa-p2-member", "https://push.example.test/qa-p2"],
+        ["qa-p3-pass", "https://push.example.test/qa-p3"],
+        ["qa-p4-captain", "https://push.example.test/qa-p4"],
+        ["qa-filler-01", "https://push.example.test/qa-f01"],
+        ["qa-filler-11", "https://push.example.test/qa-f11"],
+      ];
       await db.insert(pushSubscription).values(
-        [
-          ["qa-p2-member", "https://push.example.test/qa-p2"],
-          ["qa-p3-pass", "https://push.example.test/qa-p3"],
-          ["qa-p4-captain", "https://push.example.test/qa-p4"],
-          ["qa-filler-01", "https://push.example.test/qa-f01"],
-          ["qa-filler-11", "https://push.example.test/qa-f11"],
-        ].map(([memberId, endpoint]) => ({
+        pushTargets.map(([memberId, endpoint]) => ({
           id: `qa-pushsub-${memberId}`,
           memberId,
           endpoint,
@@ -1176,7 +1180,7 @@ describe.skipIf(!enabled)("qa seed dataset", () => {
 
       const counted = await pool.query<{ n: number }>("select count(*)::int as n from member");
       console.log(
-        `[qa-seed] done: 37 members, 19 events, 9 ledger rows, 4 claims, 2 polls, 5 push subs (members now: ${counted.rows[0]?.n})`,
+        `[qa-seed] done: 37 members, 19 events, 9 ledger rows, 4 claims, 2 polls, 5 push subs (members now: ${String(counted.rows[0]?.n ?? "?")})`,
       );
     } finally {
       await pool.end();

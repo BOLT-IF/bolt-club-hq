@@ -2,6 +2,13 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-03: One refill engine for all confirm paths (F-I1-003, F-I1-004)
+
+- **Decision:** Replace the two drifted `processRefills` copies (claim.ts, postclose.ts) with `src/worker/rsvp/refill.ts`: pure `selectRefillTargets` (earliest effective cancel first — member `cancelledAt ?? requestedAt`, guest `cancelledAt ?? hostCancelledAt ?? requestedAt` — then member-before-guest, then id) and one entry point `afterSeatsFilled(tx, clock, e, seatsFilled)` called from every confirm path (offer claims pass 1; late immediate-confirm and auto-promotion pass their seat counts, including the offer-phase branch that previously forgot). Refund count stays `min(seatsFilled, candidates - freeSpots)`.
+- **Reason:** Whitebox I1 probes (docs/qa/FINDINGS.md) proved the copies had diverged: the claim path ignored `guest.cancelledAt` and refunded the host's charge instead of the earlier-cancelled guest's (F-I1-004), and a post-cutoff late immediate-confirm never ran refills at all — one seat, two members charged (F-I1-003).
+- **Changes:** `src/worker/rsvp/refill.ts` (+ unit tests in CI), `claim.ts` (refill call now `afterSeatsFilled(tx, clock, e, 1)`), `postclose.ts` (findUnreversedCharge moved into refill.ts; offer-phase branch now refills). Probes P8c and P5-A2 in `tests/qa/rsvp-probes.db.test.ts` turn green.
+- **Open question (NOT changed here):** capacity raises do not trigger refills, and the S4.4b test "reducing capacity after late-cancel and later raising it does not falsely refill" encodes that a raise restoring reduced capacity must not refund the canceller (their seat was genuinely lost with the shrink). Whether a raise *above* the original capacity ever re-sells a cancelled seat — and then owes a refund — is a product question for the backlog, not this PR.
+
 ## 2026-12-03: Scheduler serves next_due_at before hooks run (F-I1-001)
 
 - **Decision:** A due run now deletes the served `scheduler:next_due_at` BEFORE hooks execute, instead of after. A failed run puts the served value back so the retry semantics ("a failed run stays due") are unchanged.

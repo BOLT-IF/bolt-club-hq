@@ -71,6 +71,13 @@
       "when": 1795898173800,
       "tag": "0009_idempotency_request_hash",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796303362472,
+      "tag": "0010_rsvp_unique_index",
+      "breakpoints": true
     }
   ]
 }

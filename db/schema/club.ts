@@ -8,6 +8,7 @@ import {
   text,
   timestamp,
   jsonb,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 
 import { member } from "./identity";
@@ -175,22 +176,26 @@ export const rsvpStatus = pgEnum("rsvp_status", [
 ]);
 export const attendance = pgEnum("attendance", ["unknown", "attended", "no_show"]);
 
-export const rsvp = pgTable("rsvp", {
-  id: text("id").primaryKey(),
-  eventId: text("event_id")
-    .notNull()
-    .references(() => event.id),
-  memberId: text("member_id")
-    .notNull()
-    .references(() => member.id),
-  status: rsvpStatus("status").notNull(),
-  tier: integer("tier").notNull(),
-  requestedAt: timestamp("requested_at", { withTimezone: true }).notNull(),
-  confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
-  cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
-  refilled: boolean("refilled").notNull().default(false),
-  attendance: attendance("attendance").notNull().default("unknown"),
-});
+export const rsvp = pgTable(
+  "rsvp",
+  {
+    id: text("id").primaryKey(),
+    eventId: text("event_id")
+      .notNull()
+      .references(() => event.id),
+    memberId: text("member_id")
+      .notNull()
+      .references(() => member.id),
+    status: rsvpStatus("status").notNull(),
+    tier: integer("tier").notNull(),
+    requestedAt: timestamp("requested_at", { withTimezone: true }).notNull(),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    refilled: boolean("refilled").notNull().default(false),
+    attendance: attendance("attendance").notNull().default("unknown"),
+  },
+  (t) => [uniqueIndex("rsvp_event_member_unique").on(t.eventId, t.memberId)],
+);
 
 export const guest = pgTable("guest", {
   id: text("id").primaryKey(),

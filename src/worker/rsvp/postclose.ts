@@ -1,8 +1,7 @@
-import { and, asc, eq, inArray, isNull, notExists } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { Hono, type Context } from "hono";
-import { alias } from "drizzle-orm/pg-core";
 
-import { clubSettings, event, guest, ledgerEntry, rsvp } from "../../../db/schema";
+import { clubSettings, event, guest, rsvp } from "../../../db/schema";
 import { promote, type Candidate, type Roster } from "../../domain/allocation";
 import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
@@ -28,6 +27,7 @@ import {
   type RsvpStatus,
   type RsvpView,
 } from "./model";
+import { afterSeatsFilled, findUnreversedCharge } from "./refill";
 
 const LATE_PATH = "/events/:id/rsvp/late";
 const CANCEL_PATH = "/events/:id/rsvp/late-cancel";
@@ -178,35 +178,6 @@ async function loadRoster(tx: Tx, e: EventRow) {
   };
 }
 
-async function findUnreversedCharge(
-  tx: Tx,
-  eventId: string,
-  memberId: string,
-  guestId: string | null,
-): Promise<{ id: string } | undefined> {
-  const reversal = alias(ledgerEntry, "reversal");
-  const [row] = await tx
-    .select({ id: ledgerEntry.id })
-    .from(ledgerEntry)
-    .where(
-      and(
-        eq(ledgerEntry.memberId, memberId),
-        eq(ledgerEntry.eventId, eventId),
-        eq(ledgerEntry.kind, "charge"),
-        guestId ? eq(ledgerEntry.guestId, guestId) : isNull(ledgerEntry.guestId),
-        notExists(
-          tx
-            .select({ id: reversal.id })
-            .from(reversal)
-            .where(eq(reversal.reversesEntryId, ledgerEntry.id)),
-        ),
-      ),
-    )
-    .orderBy(asc(ledgerEntry.createdAt), asc(ledgerEntry.id))
-    .limit(1);
-  return row;
-}
-
 async function chargeConfirmedCandidate(
   tx: Tx,
   clock: Clock,
@@ -230,102 +201,6 @@ async function chargeConfirmedCandidate(
     ...(guestId ? { guestId } : {}),
     idempotencyKey: `postclose:${e.id}:${keySuffix}`,
   });
-}
-
-async function processRefills(
-  tx: Tx,
-  clock: Clock,
-  e: EventRow,
-  spotsFilled: number,
-): Promise<void> {
-  if (spotsFilled <= 0) return;
-  const { roster } = await loadRoster(tx, e);
-  const freeSpots = Math.max(0, e.capacity - roster.confirmed.length);
-
-  const cancelledRsvps = await tx
-    .select()
-    .from(rsvp)
-    .where(
-      and(eq(rsvp.eventId, e.id), eq(rsvp.status, "late_cancelled"), eq(rsvp.refilled, false)),
-    );
-
-  const cancelledGuests = await tx
-    .select({
-      guest,
-      memberId: rsvp.memberId,
-      hostCancelledAt: rsvp.cancelledAt,
-    })
-    .from(guest)
-    .innerJoin(rsvp, eq(guest.rsvpId, rsvp.id))
-    .where(
-      and(eq(rsvp.eventId, e.id), eq(guest.status, "late_cancelled"), eq(guest.refilled, false)),
-    );
-
-  type RefillTarget =
-    | { kind: "member"; id: string; memberId: string; at: number }
-    | { kind: "guest"; id: string; memberId: string; at: number };
-
-  const targets: RefillTarget[] = [
-    ...cancelledRsvps.map((r) => ({
-      kind: "member" as const,
-      id: r.id,
-      memberId: r.memberId,
-      at: (r.cancelledAt ?? r.requestedAt).getTime(),
-    })),
-    ...cancelledGuests.map(({ guest: g, memberId, hostCancelledAt }) => ({
-      kind: "guest" as const,
-      id: g.id,
-      memberId,
-      at: (g.cancelledAt ?? hostCancelledAt ?? g.requestedAt).getTime(),
-    })),
-  ].sort((a, b) => {
-    if (a.at !== b.at) return a.at - b.at;
-    if (a.kind !== b.kind) return a.kind === "member" ? -1 : 1;
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-  });
-
-  const toRefill = Math.min(spotsFilled, Math.max(0, targets.length - freeSpots));
-  if (toRefill === 0) return;
-
-  const now = clock.now();
-  const ledger = createLedgerService({ db: tx, clock });
-  const notify = createNotifyPort({ db: tx, clock });
-
-  for (let i = 0; i < toRefill; i++) {
-    const target = targets[i];
-    if (!target) break;
-
-    if (target.kind === "member") {
-      await tx.update(rsvp).set({ refilled: true }).where(eq(rsvp.id, target.id));
-    } else {
-      await tx.update(guest).set({ refilled: true }).where(eq(guest.id, target.id));
-    }
-
-    const unreversedCharge = await findUnreversedCharge(
-      tx,
-      e.id,
-      target.memberId,
-      target.kind === "guest" ? target.id : null,
-    );
-
-    if (unreversedCharge) {
-      await ledger.reverse({
-        entryId: unreversedCharge.id,
-        idempotencyKey: `refill:${unreversedCharge.id}`,
-      });
-    }
-
-    await notify.notify({
-      memberId: target.memberId,
-      category: "rsvp_status",
-      title: "Spot refilled",
-      body: unreversedCharge
-        ? `Your cancelled spot for ${e.title} was refilled and your ${String(e.adhocFee)} kr charge was reversed.`
-        : `Your cancelled spot for ${e.title} was refilled.`,
-      link: `/events/${e.shareSlug}`,
-      idempotencyKey: `refill-notify:${e.id}:${target.kind}:${target.id}:${String(now.getTime())}`,
-    });
-  }
 }
 
 async function runPromotionAndRefill(
@@ -411,7 +286,7 @@ async function runPromotionAndRefill(
       }
     }
 
-    await processRefills(tx, clock, e, newlyConfirmed + result.promoted.length);
+    await afterSeatsFilled(tx, clock, e, newlyConfirmed + result.promoted.length);
     return;
   }
 
@@ -445,6 +320,11 @@ async function runPromotionAndRefill(
       });
     }
   }
+
+  // Offer phase fills no seats itself, but a late immediate-confirm that routed here
+  // (canImmediateConfirm, postclose.ts:~490) did — its refill must still run
+  // (F-I1-003: the canceller's charge was never reversed).
+  await afterSeatsFilled(tx, clock, e, newlyConfirmed);
 }
 
 type PostCloseError =

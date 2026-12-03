@@ -11,6 +11,7 @@ import { idempotent } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import { canAccessEvent } from "../events/audience";
 import { createLedgerService } from "../ledger/service";
+import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { closeDueEvents } from "./close";
 import type { EventRow, GuestRow, RsvpRow, RsvpStatus, RsvpView } from "./model";
@@ -128,19 +129,59 @@ async function chargeClaimed(
 
 async function clearRemainingOffersIfFull(
   tx: Tx,
-  eventId: string,
+  clock: Clock,
+  e: EventRow,
   rsvpIds: readonly string[],
 ): Promise<void> {
+  // Capture who is about to lose their offer BEFORE the update, so they can be
+  // told (F-I1-006): a losing claim race previously demoted them to waitlisted
+  // with no signal at all — they found out on their next app open.
+  const losingMembers = await tx
+    .select({ id: rsvp.id, memberId: rsvp.memberId })
+    .from(rsvp)
+    .where(and(eq(rsvp.eventId, e.id), eq(rsvp.status, "offered")));
+  const losingGuests =
+    rsvpIds.length > 0
+      ? await tx
+          .select({ id: guest.id, name: guest.name, memberId: rsvp.memberId })
+          .from(guest)
+          .innerJoin(rsvp, eq(guest.rsvpId, rsvp.id))
+          .where(and(inArray(guest.rsvpId, [...rsvpIds]), eq(guest.status, "offered")))
+      : [];
+
   await tx
     .update(rsvp)
     .set({ status: "waitlisted" })
-    .where(and(eq(rsvp.eventId, eventId), eq(rsvp.status, "offered")));
+    .where(and(eq(rsvp.eventId, e.id), eq(rsvp.status, "offered")));
 
   if (rsvpIds.length > 0) {
     await tx
       .update(guest)
       .set({ status: "waitlisted" })
       .where(and(inArray(guest.rsvpId, [...rsvpIds]), eq(guest.status, "offered")));
+  }
+
+  const notify = createNotifyPort({ db: tx, clock });
+  const atMs = String(clock.now().getTime());
+  for (const m of losingMembers) {
+    await notify.notify({
+      memberId: m.memberId,
+      category: "rsvp_status",
+      title: "Spot no longer available",
+      body: `The open spot for ${e.title} was claimed by someone else; you are back on the waitlist.`,
+      link: `/events/${e.shareSlug}`,
+      idempotencyKey: `offer-withdrawn:${e.id}:${m.id}:${atMs}`,
+    });
+  }
+  for (const g of losingGuests) {
+    await notify.notify({
+      memberId: g.memberId,
+      category: "rsvp_status",
+      title: "Guest spot no longer available",
+      body: `The open spot for your guest ${g.name} at ${e.title} was claimed by someone else; they are back on the waitlist.`,
+      link: `/events/${e.shareSlug}`,
+      idempotencyKey: `offer-withdrawn:${e.id}:guest:${g.id}:${atMs}`,
+    });
   }
 }
 
@@ -209,7 +250,7 @@ export async function claimSpot(
       const newConfirmedCount = decision.roster.confirmed.length;
       await afterSeatsFilled(tx, clock, e, 1);
       if (newConfirmedCount >= e.capacity) {
-        await clearRemainingOffersIfFull(tx, e.id, rsvpIds);
+        await clearRemainingOffersIfFull(tx, clock, e, rsvpIds);
       }
 
       const updatedGuests = await guestsOf(tx, row.id);
@@ -260,7 +301,7 @@ export async function claimSpot(
     const newConfirmedCount = decision.roster.confirmed.length;
     await afterSeatsFilled(tx, clock, e, 1);
     if (newConfirmedCount >= e.capacity) {
-      await clearRemainingOffersIfFull(tx, e.id, rsvpIds);
+      await clearRemainingOffersIfFull(tx, clock, e, rsvpIds);
     }
 
     const view = toView(updated, await guestsOf(tx, updated.id));

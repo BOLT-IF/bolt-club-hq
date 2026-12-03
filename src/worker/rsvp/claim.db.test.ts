@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { clubSettings, ledgerEntry, notification, rsvp, series, term } from "../../../db/schema";
@@ -190,6 +190,46 @@ describe("claim-a-spot (S4.4b)", () => {
       .from(notification)
       .where(eq(notification.memberId, host.id));
     expect(hostNotes.some((n) => n.title === "Spot refilled")).toBe(true);
+  });
+
+  it("a member who loses the claim race is told their offer was withdrawn (F-I1-006)", async () => {
+    const e = await addEvent({ capacity: 1 });
+    const host = await makeMember(t.db);
+    const w1 = await makeMember(t.db);
+    const w2 = await makeMember(t.db);
+
+    await send("PUT", `/events/${e.id}/rsvp`, host.clerkUserId, { body: { guests: [] } });
+    clock.advance(1000);
+    await send("PUT", `/events/${e.id}/rsvp`, w1.clerkUserId, { body: { guests: [] } });
+    clock.advance(1000);
+    await send("PUT", `/events/${e.id}/rsvp`, w2.clerkUserId, { body: { guests: [] } });
+
+    clock.set(at(25));
+    await closeEvent(t.db, clock, e.id);
+    clock.set(at(46));
+    await send("POST", `/events/${e.id}/rsvp/late-cancel`, host.clerkUserId, { body: {} });
+
+    const [res1, res2] = await Promise.all([
+      send("POST", `/events/${e.id}/claim`, w1.clerkUserId, { body: {} }),
+      send("POST", `/events/${e.id}/claim`, w2.clerkUserId, { body: {} }),
+    ]);
+    expect([res1.status, res2.status].sort((a, b) => a - b)).toEqual([200, 409]);
+
+    // The loser is back on the waitlist AND was notified — previously the
+    // demotion from "offered" to "waitlisted" was completely silent.
+    const loser = res1.status === 409 ? w1 : w2;
+    const loserRow = (
+      await t.db
+        .select()
+        .from(rsvp)
+        .where(and(eq(rsvp.eventId, e.id), eq(rsvp.memberId, loser.id)))
+    )[0];
+    expect(loserRow?.status).toBe("waitlisted");
+    const loserNotes = await t.db
+      .select()
+      .from(notification)
+      .where(eq(notification.memberId, loser.id));
+    expect(loserNotes.some((n) => n.title === "Spot no longer available")).toBe(true);
   });
 
   it("rejects claim when member is not offered", async () => {

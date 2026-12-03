@@ -12,6 +12,8 @@ const DB_SUITES = [
   // Feature areas: name a Postgres-backed suite *.db.test.ts and it runs here (W2 contract).
   "src/worker/**/*.db.test.ts",
   "tests/scenarios/**/*.db.test.ts",
+  // QA seed loader: only executes when QA_SEED=1; otherwise skipped (still compiled in CI).
+  "tests/qa/seed.db.test.ts",
 ];
 
 /**

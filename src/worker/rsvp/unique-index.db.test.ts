@@ -17,10 +17,7 @@ describe("rsvp unique (event_id, member_id) index (F-I1-007)", () => {
   beforeEach(async () => {
     t = await createTestDatabase();
     clock = new FixedClock(new Date(NOW));
-    await t.db
-      .insert(clubSettings)
-      .values({ id: 1, clubName: "BOLT" })
-      .onConflictDoNothing();
+    await t.db.insert(clubSettings).values({ id: 1, clubName: "BOLT" }).onConflictDoNothing();
     await t.db
       .insert(term)
       .values({
@@ -95,9 +92,7 @@ describe("rsvp unique (event_id, member_id) index (F-I1-007)", () => {
     // API path; this index is the belt-and-braces guarantee (F-I1-007). A raw
     // second row for the same (event, member) must be rejected by the database.
     await expect(
-      t.db
-        .insert(rsvp)
-        .values({ ...row, id: "rsv_unique_2", status: "declined" as const }),
+      t.db.insert(rsvp).values({ ...row, id: "rsv_unique_2", status: "declined" as const }),
     ).rejects.toThrow();
   });
 });

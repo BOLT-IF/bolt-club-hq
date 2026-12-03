@@ -1,4 +1,4 @@
-import { asc, desc, eq, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ne, sql } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
@@ -128,6 +128,25 @@ claimsRoutes.post("/me/payment-claims", context, member_, idempotent, async (c) 
     return c.json({ error: "invalid_note" }, 400);
   }
   const me = actorOf(c).id;
+  // A re-submitted "I paid" (double tap, lost first response, fresh key) must not
+  // create a second claim for the same payment (F-I1-011): an identical PENDING
+  // claim (same member, amount, paid-on) is refused and the admin queue already
+  // shows the first one.
+  const duplicate = await c.var.db
+    .select({ id: paymentClaim.id })
+    .from(paymentClaim)
+    .where(
+      and(
+        eq(paymentClaim.memberId, me),
+        eq(paymentClaim.amountSek, amount),
+        eq(paymentClaim.paidOn, new Date(`${paidOn}T00:00:00Z`)),
+        eq(paymentClaim.status, "pending"),
+      ),
+    )
+    .limit(1);
+  if (duplicate.length > 0) {
+    return c.json({ error: "duplicate_claim", claimId: duplicate[0]?.id }, 409);
+  }
   // Derived from the HTTP key, so a lost replay record still can't create a second claim.
   const id = `clm_${me}_${c.req.header("Idempotency-Key") ?? ""}`;
   await c.var.db
@@ -194,11 +213,23 @@ claimsRoutes.post("/admin/payment-claims/:id/confirm", context, admin, idempoten
     const actor = actorOf(c);
     const { clock } = c.var;
     const id = c.req.param("id");
-    const entryId = await c.var.db.transaction(async (tx) => {
+    const decided = await c.var.db.transaction(async (tx) => {
       const claim = await lockForDecision(tx, id, actor);
       if (claim.status === "rejected") throw new Refused(409, "claim_decided");
       // Already confirmed (double tap, second admin): the same payment, nothing new.
-      if (claim.status === "confirmed") return ledgerEntryIdFor(claimPaymentKey(id));
+      if (claim.status === "confirmed") {
+        return {
+          entryId: ledgerEntryIdFor(claimPaymentKey(id)),
+          exceedsBalance: false,
+          balanceBefore: 0,
+        };
+      }
+
+      // Over-limit claims are a legitimate prepayment, so the confirm proceeds —
+      // but the admin deciding gets an explicit warning in the response instead
+      // of silently minting credit (F-I1-011).
+      const balanceBefore = await createLedgerService({ db: tx, clock }).balance(claim.memberId);
+      const exceedsBalance = claim.amountSek > balanceBefore;
 
       const written = await createLedgerService({ db: tx, clock }).recordPayment({
         memberId: claim.memberId,
@@ -232,9 +263,23 @@ claimsRoutes.post("/admin/payment-claims/:id/confirm", context, admin, idempoten
         body: `Your payment of ${String(claim.amountSek)} kr has been confirmed.`,
         idempotencyKey: `claim-confirmed:${id}`,
       });
-      return written.entryId;
+      return { entryId: written.entryId, exceedsBalance, balanceBefore };
     });
-    return c.json({ claimId: id, status: "confirmed", entryId }, 200);
+    return c.json(
+      {
+        claimId: id,
+        status: "confirmed",
+        entryId: decided.entryId,
+        ...(decided.exceedsBalance
+          ? {
+              warning: "claim_exceeds_balance",
+              balanceBeforeSek: decided.balanceBefore,
+              note: "The claimed amount exceeds what the member owed — confirming creates prepayment credit.",
+            }
+          : {}),
+      },
+      200,
+    );
   }),
 );
 

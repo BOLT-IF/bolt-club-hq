@@ -292,6 +292,14 @@ adminRoutes.post(
       if (typeof amountSek !== "number" || !Number.isSafeInteger(amountSek) || amountSek <= 0) {
         return c.json({ error: "invalid_amount" }, 400);
       }
+      // A waiver forgives debt; it must never create credit (F-I1-012). A typo like
+      // 3000 for 300 would otherwise silently mint 2700 of spendable credit.
+      if (type === "waiver") {
+        const owed = await ledger.balance(memberId);
+        if (amountSek > owed) {
+          return c.json({ error: "waiver_exceeds_balance", balanceSek: owed }, 409);
+        }
+      }
       return write(c, async () =>
         done(
           type === "waiver"

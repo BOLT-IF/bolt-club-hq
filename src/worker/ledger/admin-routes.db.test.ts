@@ -441,6 +441,35 @@ describe("admin money routes", () => {
       );
     });
 
+    it("a balance waiver larger than what is owed is refused (F-I1-012)", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const m = await makeMember(t.db);
+      await charge(m.id, 100, "c1");
+
+      // Waiving 300 against 100 owed would mint 200 of credit; refused with the balance.
+      const refused = await post(
+        "/admin/adjustments",
+        { type: "waiver", memberId: m.id, amountSek: 300, note: "board discount" },
+        admin.clerkUserId,
+        "w-cap",
+      );
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({
+        error: "waiver_exceeds_balance",
+        balanceSek: 100,
+      });
+
+      // A waiver within the balance still works.
+      const ok = await post(
+        "/admin/adjustments",
+        { type: "waiver", memberId: m.id, amountSek: 100, note: "board discount" },
+        admin.clerkUserId,
+        "w-cap-2",
+      );
+      expect(ok.status).toBe(201);
+      expect(await ok.json<WriteBody>()).toMatchObject({ balanceSek: 0 });
+    });
+
     it("rejects an unknown adjustment type with 400", async () => {
       const admin = await makeMember(t.db, { role: "admin" });
       const m = await makeMember(t.db);

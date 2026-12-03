@@ -122,6 +122,45 @@ describe("payment claims", () => {
       expect(await t.db.select().from(paymentClaim)).toHaveLength(1);
     });
 
+    it("a re-submitted claim with a fresh key is refused as a duplicate (F-I1-011)", async () => {
+      const m = await makeMember(t.db);
+      const first = await post(
+        "/me/payment-claims",
+        { amountSek: 100, paidOn: "2027-02-27" },
+        m.clerkUserId,
+        "key-a",
+      );
+      expect(first.status).toBe(201);
+      const again = await post(
+        "/me/payment-claims",
+        { amountSek: 100, paidOn: "2027-02-27" },
+        m.clerkUserId,
+        "key-b",
+      );
+      expect(again.status).toBe(409);
+      expect(await again.json()).toMatchObject({ error: "duplicate_claim" });
+      expect(await t.db.select().from(paymentClaim)).toHaveLength(1);
+
+      // After the first claim is decided, an identical new claim is allowed again:
+      // the guard exists to stop double-submits of one payment, not re-claims.
+      const admin = await makeMember(t.db, { role: "admin" });
+      const decided = await post(
+        `/admin/payment-claims/${(await first.json<{ id: string }>()).id}/reject`,
+        { reason: "not in the bank statement" },
+        admin.clerkUserId,
+        "r1",
+      );
+      expect(decided.status).toBe(200);
+      const fresh = await post(
+        "/me/payment-claims",
+        { amountSek: 100, paidOn: "2027-02-27" },
+        m.clerkUserId,
+        "key-c",
+      );
+      expect(fresh.status).toBe(201);
+      expect(await t.db.select().from(paymentClaim)).toHaveLength(2);
+    });
+
     it("needs an Idempotency-Key, whole kronor above 0 and a paid-on date not in the future", async () => {
       const m = await makeMember(t.db);
       const at = (body: unknown, key: string | undefined = crypto.randomUUID()) =>
@@ -201,6 +240,23 @@ describe("payment claims", () => {
   });
 
   describe("confirm", () => {
+    it("confirming an over-limit claim proceeds with an explicit warning (F-I1-011)", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const m = await makeMember(t.db);
+      await owing(m.id, 100);
+      const c = await claim(m.clerkUserId, 500);
+
+      const res = await post(`/admin/payment-claims/${c.id}/confirm`, {}, admin.clerkUserId, "k");
+      // Decided behavior (2026-12-03): a 500 claim against 100 owed is a legitimate
+      // prepayment — confirm succeeds, but the warning makes the credit explicit.
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        warning: "claim_exceeds_balance",
+        balanceBeforeSek: 100,
+      });
+      expect(await createLedgerService({ db: t.db, clock }).balance(m.id)).toBe(-400);
+    });
+
     it("creates exactly one linked payment, even when double-tapped", async () => {
       const admin = await makeMember(t.db, { role: "admin" });
       const admin2 = await makeMember(t.db, { role: "admin" });

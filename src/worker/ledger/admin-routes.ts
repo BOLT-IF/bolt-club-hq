@@ -219,7 +219,8 @@ adminRoutes.post(
 
 /**
  * Adjustments, all with a required note:
- * - `{ type: "waiver", entryId }` reverses a charge (reason waiver);
+ * - `{ type: "waiver", entryId }` reverses a charge (reason waiver); on a pass
+ *   charge it needs `keepPassActive: true` so a comp is explicit (F-I1-010);
  * - `{ type: "waiver", memberId, amountSek }` waives part of the balance (negative adjustment);
  * - `{ type: "charge", memberId, amountSek }` is a manual charge;
  * - `{ type: "reversal", entryId }` undoes any entry, e.g. a payment on the wrong member.
@@ -260,6 +261,18 @@ adminRoutes.post(
       }
       if (type === "waiver" && !(entry.amountSek > 0 && entry.kind !== "reversal")) {
         return c.json({ error: "not_waivable" }, 409);
+      }
+      if (type === "waiver" && entry.reason === "pass" && input.keepPassActive !== true) {
+        // A waived pass charge while the pass stays active is a free pass with a
+        // live seat (F-I1-010). Comping a pass (coach, volunteer) is legitimate
+        // but must be explicit; anything else should go through revoke.
+        return c.json(
+          {
+            error: "pass_waiver_requires_confirm",
+            hint: "Set keepPassActive: true to comp this pass, or revoke the pass instead.",
+          },
+          409,
+        );
       }
       return write(c, async () =>
         done(

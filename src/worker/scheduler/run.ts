@@ -161,6 +161,13 @@ export async function runTick(
       return { outcome: "idle", failures: [] };
     }
 
+    // Serve the due value BEFORE hooks run (F-I1-001): while the stale past value
+    // sits in KV, markDue's earlier-wins rule rejects every future wake-up a hook
+    // schedules during this run, and the post-run cleanup then deletes the stale
+    // key — losing the wake-up entirely. Deleting up front lets hooks write
+    // cleanly; a failed run puts the served value back below so it stays due.
+    if (due) await env.KV.delete(NEXT_DUE_KEY);
+
     const scheduledAt = new Date(controller.scheduledTime);
     const named: Array<[string, () => Promise<void>]> = [
       ...cronHooksFor(controller.cron).map((hook, i): [string, () => Promise<void>] => [
@@ -207,11 +214,14 @@ export async function runTick(
 
     if (failures.length === 0) {
       await env.KV.put(LAST_RUN_KEY, String(startedAt.getTime()));
-      // Serve what was due. A hook may have scheduled later work; keep that.
-      const after = await readNextDue(env.KV);
-      if (after !== null && after <= startedAt.getTime()) await env.KV.delete(NEXT_DUE_KEY);
+      // The served next_due_at was cleared before hooks ran; whatever hooks
+      // scheduled with markDue during this run stays armed (F-I1-001).
     } else {
       log.error("scheduler.hooks_failed", { failures });
+      // A failed run stays due: put the served value back so the next tick
+      // retries. Hooks are idempotent (registry contract) and re-arm their own
+      // wake-ups on the retry, so overwriting any partial hook write is safe.
+      if (due) await env.KV.put(NEXT_DUE_KEY, String(nextDue));
     }
     await deps.ping(env, failures.length === 0 ? "success" : "fail");
     return { outcome: "ran", failures, firstError };

@@ -10,9 +10,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   clubFee,
   clubSettings,
+  event,
   ledgerEntry,
   paymentClaim,
   pass,
+  rsvp,
   series,
   term,
 } from "../../db/schema";
@@ -169,7 +171,11 @@ describe("I1 money probes", () => {
   // ---------------------------------------------------------------------------------------
   // 1. revoke of a PARTLY-PAID pass
   // ---------------------------------------------------------------------------------------
-  it("M1 revoking a partly-paid pass reverses only the UNPAID part (ledger.md Passes: 'charge is still unpaid')", async () => {
+  it("M1 revoke: full pass-charge reversal + retro charges for used sessions; payments offset (decision 2026-12-03, Option A)", async () => {
+    // (a) No sessions used: the 600 they paid becomes unused-value credit.
+    // Old docs said revoke only writes off the unpaid part (balance 0) — superseded:
+    // the decided semantics reverse the charge in full; the credit is backed by a
+    // real payment, and paying it out is the refund-path roadmap item.
     const m = await makeMember(t.db);
     await passWithCharge(m, "pas_m1");
     const pay = await api(admin, "POST", "/admin/payments", {
@@ -179,18 +185,64 @@ describe("I1 money probes", () => {
     expect(await balanceOf(m)).toBe(600);
 
     const rev = await api(admin, "POST", "/admin/passes/pas_m1/revoke", { body: {} });
-    // Record what the route did (either refusing or revoking), then assert the money invariant.
+    expect(rev.status).toBe(200);
+    expect(rev.body).toMatchObject({ retroChargedRsvps: 0, retroChargedSek: 0 });
+    expect(await balanceOf(m)).toBe(-600);
     const rows = await rowsOf(m);
-    const summary = rows.map((r) => `${r.kind}/${r.reason}:${String(r.amountSek)}`).sort();
-    const balance = await balanceOf(m);
+    expect(rows.map((r) => `${r.kind}/${r.reason}:${String(r.amountSek)}`).sort()).toEqual(
+      ["charge/pass:1200", "payment/payment:-600", "reversal/revocation:-1200"].sort(),
+    );
 
-    // Documented behavior: the 600 already paid stays paid; only the 600 unpaid is written off.
-    // So after revoke the member neither owes nor holds credit.
-    expect({ status: rev.status, balance, summary }).toEqual({
-      status: 200,
-      balance: 0,
-      summary: ["charge/pass:1200", "payment/payment:-600", "reversal/revocation:-600"].sort(),
+    // (b) Sessions used under the pass are charged at the drop-in rate, and the
+    // payment offsets them: paid 600, used 3 x 100 => 300 of credit remains.
+    const m2 = await makeMember(t.db);
+    await passWithCharge(m2, "pas_m1b");
+    for (const i of [0, 1, 2]) {
+      const evId = `evt_m1b_${String(i)}`;
+      await t.db.insert(event).values({
+        id: evId,
+        seriesId: "ser_1",
+        kind: "series",
+        createdBy: admin.id,
+        title: `Thursday ${String(i)}`,
+        format: "Mixed Doubles",
+        startsAt: new Date(T0.getTime() - (48 - i) * 3_600_000),
+        endsAt: new Date(T0.getTime() - (46 - i) * 3_600_000),
+        location: "Hall X",
+        capacity: 16,
+        adhocFee: 100,
+        rsvpCloseAt: new Date(T0.getTime() - (72 - i) * 3_600_000),
+        allocationMode: "tiered",
+        audienceKind: "all",
+        shareSlug: `m1b-${String(i)}`,
+        status: "closed",
+        closedProcessedAt: new Date(T0.getTime() - (70 - i) * 3_600_000),
+      });
+      await t.db.insert(rsvp).values({
+        id: `rsv_m1b_${String(i)}`,
+        eventId: evId,
+        memberId: m2.id,
+        status: "confirmed",
+        tier: 1,
+        requestedAt: new Date(T0.getTime() - 100 * 3_600_000),
+        confirmedAt: new Date(T0.getTime() - (70 - i) * 3_600_000),
+      });
+    }
+    const pay2 = await api(admin, "POST", "/admin/payments", {
+      body: { memberId: m2.id, amountSek: 600, note: "half" },
     });
+    expect(pay2.status).toBe(201);
+
+    const rev2 = await api(admin, "POST", "/admin/passes/pas_m1b/revoke", { body: {} });
+    expect(rev2.status).toBe(200);
+    expect(rev2.body).toMatchObject({ retroChargedRsvps: 3, retroChargedSek: 300 });
+    expect(await balanceOf(m2)).toBe(-300); // 600 paid, 300 of sessions used
+
+    const retroCharges = (await rowsOf(m2)).filter(
+      (r) => r.reason === "adhoc" && r.eventId !== null,
+    );
+    expect(retroCharges.map((r) => r.amountSek)).toEqual([100, 100, 100]);
+    expect(retroCharges.every((r) => r.idempotencyKey.startsWith("revoke:pas_m1b:"))).toBe(true);
   });
 
   // ---------------------------------------------------------------------------------------

@@ -321,14 +321,25 @@ describe("I1 money probes", () => {
     expect(itemized.creditSek).toBe(400);
   });
 
-  it("M5b the 400 credit was manufactured by the member alone (invariant: confirmed credit must not exceed what was owed)", async () => {
+  it("M5b over-limit claim confirm warns instead of silently minting credit (decision: prepayment is legitimate)", async () => {
     const m = await makeMember(t.db);
     await owe(m, 100, "m5b-owe");
     const claim = await fileClaim(m, 500);
-    await api(admin, "POST", `/admin/payment-claims/${String(claim.body.id)}/confirm`);
-    // Not promised by the docs (they promise the claimed amount is credited). Recorded as a
-    // product question: the admin queue shows balanceSek 100 next to a 500 claim but nothing blocks.
-    expect(await balanceOf(m)).toBeGreaterThanOrEqual(0);
+    const confirmed = await api(
+      admin,
+      "POST",
+      `/admin/payment-claims/${String(claim.body.id)}/confirm`,
+    );
+    // Decided behavior (council + Ashok, 2026-12-03): paying 500 against 100 owed is a
+    // legitimate prepayment, so the confirm proceeds — but the admin gets an explicit
+    // warning in the response rather than 400 credit appearing silently.
+    expect(confirmed.status).toBe(200);
+    expect(confirmed.body).toMatchObject({
+      warning: "claim_exceeds_balance",
+      balanceBeforeSek: 100,
+    });
+    // The credit exists, but it is a real payment the admin consciously confirmed.
+    expect(await balanceOf(m)).toBe(-400);
   });
 
   // ---------------------------------------------------------------------------------------
@@ -351,23 +362,22 @@ describe("I1 money probes", () => {
     expect(await balanceOf(m)).toBe(0);
   });
 
-  it("M6b different Idempotency-Keys, identical body -> duplicate claim must not become two payments", async () => {
+  it("M6b different Idempotency-Keys, identical body -> duplicate claim is rejected (decision: hard-reject)", async () => {
     const m = await makeMember(t.db);
     await owe(m, 100, "m6b-owe");
     const first = await fileClaim(m, 100, "claim-key-a");
     const second = await fileClaim(m, 100, "claim-key-b");
+    // Decided behavior (council + Ashok, 2026-12-03): a re-submitted "I paid" with a
+    // fresh key must not create a second pending claim for the same payment — the
+    // double-confirm leak was rated the most likely real one by the treasurer.
+    expect([first.status, second.status]).toEqual([201, 409]);
+    expect(second.body).toMatchObject({ error: "duplicate_claim" });
     const claims = await t.db.select().from(paymentClaim).where(eq(paymentClaim.memberId, m.id));
-    // Record what happens at submit.
-    expect({ ids: new Set([first.body.id, second.body.id]).size, rows: claims.length }).toEqual({
-      ids: 2,
-      rows: 2,
-    });
+    expect(claims).toHaveLength(1);
 
     const c1 = await api(admin, "POST", `/admin/payment-claims/${String(first.body.id)}/confirm`);
-    const c2 = await api(admin, "POST", `/admin/payment-claims/${String(second.body.id)}/confirm`);
-    expect([c1.status, c2.status]).toEqual([200, 200]);
-    // Invariant: the member paid 100 once and owed 100 once: a duplicate claim for the same
-    // payment must not leave the ledger at -100 credit (owes nothing, holds credit).
+    expect(c1.status).toBe(200);
+    // One payment, one claim, balance 0: the member paid 100 once and owed 100 once.
     expect(await balanceOf(m)).toBe(0);
   });
 

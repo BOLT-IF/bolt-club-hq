@@ -2,6 +2,12 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-03: Scheduler serves next_due_at before hooks run (F-I1-001)
+
+- **Decision:** A due run now deletes the served `scheduler:next_due_at` BEFORE hooks execute, instead of after. A failed run puts the served value back so the retry semantics ("a failed run stays due") are unchanged.
+- **Reason:** While the stale past value sits in KV, `markDue`'s earlier-wins rule rejects every future wake-up a hook schedules during the run; the old post-run cleanup then deleted the stale key — deterministically dropping reminder, rsvp-close and push-retry wake-ups until the next request-path markDue or the 24h maintenance run (whitebox probe F-I1-001, docs/qa/FINDINGS.md).
+- **Changes:** `src/worker/scheduler/run.ts` (delete-before-hooks; restore-on-failure; post-run read/delete removed), `run.test.ts` (+3 tests: a markDue-scheduled wake-up survives a due run — the existing "hook sets future" test wrote KV directly and bypassed markDue, which is how the bug hid; a failed run stays due; `tests/qa/scheduler-probes.db.test.ts` now fully green).
+
 ## 2026-12-02: QA harness test clock override (`X-Test-Now`)
 
 - **Decision:** Add a per-request clock override header `X-Test-Now` (ISO-8601 instant) to `contextMiddleware`, honoured only when `ENV=test`. A request that sends the header under any other `ENV` throws, mirroring `X-Test-Identity`; a non-ISO value also throws rather than silently falling back to real time. `docs/qa/WHITEBOX-PLAN-v2.md` (I0 harness) drives close/refill/24h-cancel/DST behaviour through it.

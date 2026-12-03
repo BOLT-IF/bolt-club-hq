@@ -138,7 +138,8 @@ export interface SeriesRow {
     id: string;
     memberId: string;
     displayName: string;
-    paymentRef: string;
+    /** Admins only — captains do not receive payment references. */
+    paymentRef?: string;
     priceCharged: number;
     purchasedAt: string;
   }>;

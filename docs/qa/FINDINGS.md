@@ -83,7 +83,9 @@ Fix (I5 proposal): docs/INDEX.md < 5 KB; archive DECISIONS entries older than 60
 
 Open questions queued for I1: exact CI-vs-local axe divergence mechanism (F-I0-002); endpoint x persona authz matrix (generated); RSVP state-machine property tests; the token-vs-rendered color divergence (F-I0-001).
 
-## I1 — Correctness core: RSVP, money, authz, time (2026-12-02, running)
+## I1 — Correctness core: RSVP, money, authz, time (2026-12-02; fix wave merged 2026-12-03)
+
+**Fix ledger (2026-12-03, all merged to main):** F-I1-001 → #181 (scheduler re-arm). F-I1-003 + F-I1-004 → #180 (refill engine). F-I1-005 + F-I1-009 → #184 (revoke spec: lag-window downgrade, retro-charge confirmed sessions, payments offset). F-I1-006 → #185 (offer-race demotion notification). F-I1-007 → #186 (rsvp unique index). F-I1-010 → #182 (waiver keepPassActive confirm). F-I1-011 + F-I1-012 → #183 (duplicate-claim reject, over-limit warn, waiver cap). F-I1-008 + F-I1-013 → chore/qa-followups. Re-verification on merged main: full QA probe suite green except P7 pre-#185; after #185, rsvp-probes 19/19 and money-probes green.
 
 Method: 4 read-only collector agents produced fact sheets (/tmp/i1-facts/{rsvp,money,authz,time}.md), coordinator closed the static UNKNOWNs, then probe tests under `tests/qa/` execute the leads (run: `DATABASE_URL=… npx vitest run --config tests/qa/vitest.config.ts`). Probes are NOT in CI: a probe may fail on purpose while proving a bug.
 

@@ -16,7 +16,7 @@ import { audit } from "../core/audit";
 import { contextMiddleware } from "../core/context";
 import type { Db, Tx } from "../core/db/client";
 import { idempotent } from "../core/idempotency";
-import { requireGuard } from "../core/permissions";
+import { requireActor, requireGuard } from "../core/permissions";
 import { randomSlug } from "../events/slugs";
 import type { AppEnv } from "../types";
 import recurrenceRoutes from "./recurrence-routes";
@@ -431,12 +431,16 @@ export default new Hono<AppEnv>()
     async (c) => {
       const found = await oneSeries(c.var.db, c.req.param("id"));
       if (!found) return c.json({ error: "not_found" }, 404);
+      // paymentRef is treasurer data: captains see pass holders, but not their
+      // payment references (Ashok decision 2026-12-02 — not needed).
+      const actor = requireActor(c);
+      const includeRef = actor.role === "admin";
       const passHolders = await c.var.db
         .select({
           id: pass.id,
           memberId: member.id,
           displayName: member.displayName,
-          paymentRef: member.paymentRef,
+          ...(includeRef ? { paymentRef: member.paymentRef } : {}),
           priceCharged: pass.priceCharged,
           purchasedAt: pass.purchasedAt,
         })

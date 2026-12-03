@@ -119,8 +119,19 @@ jobs:
       - name: Install Playwright browsers
         # Capped at 10 minutes. A stalled CDN download once hung this step for 25+ minutes.
         # webkit is needed: playwright.config.ts's iPhone project runs on WebKit.
+        # The download stalls now and then (twice on 2026-12-02/03, docs/qa/FINDINGS.md
+        # F-I1-008) — retry up to 3 times before giving up.
         timeout-minutes: 10
-        run: npx playwright install --with-deps chromium webkit
+        run: |
+          for i in 1 2 3; do
+            echo "playwright install attempt $i"
+            if npx playwright install --with-deps chromium webkit; then
+              exit 0
+            fi
+            sleep $((i * 20))
+          done
+          echo "playwright install failed after 3 attempts"
+          exit 1
 
       - name: Run Playwright suite (shard ${{ matrix.shard }}/4)
         run: npx playwright test --shard=${{ matrix.shard }}/4

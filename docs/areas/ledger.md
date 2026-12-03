@@ -49,7 +49,7 @@ Money in (payments, waivers, reversals of charges) is matched against money owed
 | `POST /api/v1/admin/payment-claims/:id/confirm` | admin, `Idempotency-Key` | Records one payment keyed `claim:<id>`, confirms claim, audits, notifies (`payment_status`). Refuses `own_claim` (403). |
 | `POST /api/v1/admin/payment-claims/:id/reject` | admin, `Idempotency-Key` | `{ reason }` (non-blank, ≤ 500). Rejects claim, audits, notifies with reason and link `/money/claims`. Refuses `own_claim` (403). |
 | `GET /api/v1/admin/club-fees?clubYear=` | admin | Returns `{ clubYear, label, fallFeeSek, springFeeSek, availableYears, summary, members }` for the annual Fall/Spring membership fee (`#86`). |
-| `POST /api/v1/admin/club-fees/charge` | admin, `Idempotency-Key` | `{ clubYear, season ("fall"\|"spring"), memberIds? }`. Charges active members via ledger (`reason: "club_fee"`); Spring automatically skips Fall payers and already-covered members (`#86`). |
+| `POST /api/v1/admin/club-fees/charge` | admin, `Idempotency-Key` | `{ clubYear, season ("fall"\|"spring"), memberIds? }`. Charges active members via ledger (`reason: "club_fee"`); Spring automatically skips members already charged for Fall (in-app or `external_fall_paid`) and already-covered members (`#86`). |
 | `POST /api/v1/admin/club-fees/mark-external-fall` | admin, `Idempotency-Key` | `{ clubYear, memberIds, note? }`. Marks selected members as paid in Fall outside BOLT HQ without writing a ledger entry (`#86`). |
 | `POST /api/v1/admin/club-fees/:id/clear` | admin, `Idempotency-Key` | Clears an `external_fall_paid` or `exempt` club-fee mark (in-app ledger charges must be reversed in the member's ledger; returns `409 reverse_in_ledger`, `#86`). |
 
@@ -69,7 +69,7 @@ Admin routes live in `src/worker/ledger/admin-routes.ts` (S5.4), claims in `clai
 ## Club fees (`#86`, `0004_club_fees.sql`)
 
 - Annual membership year runs Fall–Spring (e.g. `2026/27`). Default fees (`club_settings`): **160 kr** Fall, **85 kr** Spring.
-- Members who paid Fall (in-app or marked `external_fall_paid`) are skipped automatically when batch-charging Spring.
+- Members who were charged for Fall (in-app or marked `external_fall_paid`) are skipped automatically when batch-charging Spring — the fee is annual, so a charged-but-unpaid Fall fee still counts as covered (the debt remains).
 - Admin UI at `/admin/money/club-fees` (`AdminClubFees.tsx`): year switcher, summary tiles, search & pill filters, batch charge (with `ConfirmDialog`), per-member actions, and `Mark Paid in Fall (Outside App)`.
 
 ## Passes (S5.3, `#82`, `#85`, `src/worker/passes/`)

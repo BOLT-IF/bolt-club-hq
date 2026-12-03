@@ -6,7 +6,7 @@ import { FixedClock } from "../core/clock";
 import { registerCronHook, resetCronHooks } from "../core/cron";
 import { LAST_TICK_KEY } from "../ops/health";
 import { resetTickHooks, registerTickHook } from "./registry";
-import { CRON_FREQUENT, LAST_RUN_KEY, LOCK_KEY, NEXT_DUE_KEY } from "./schedule";
+import { CRON_FREQUENT, LAST_RUN_KEY, LOCK_KEY, markDue, NEXT_DUE_KEY } from "./schedule";
 import { runScheduled, runTick, type SchedulerDeps } from "./run";
 
 const MINUTE = 60_000;
@@ -135,6 +135,41 @@ describe("scheduled(): next_due_at gate", () => {
     await tick(h);
 
     expect(await env.KV.get(NEXT_DUE_KEY)).toBe(String(future));
+  });
+
+  it("keeps a future wake-up that a hook schedules via markDue during a due run (F-I1-001)", async () => {
+    const h = harness();
+    await seedIdle(h);
+    const future = NOON.getTime() + 2 * HOUR;
+    // Real hooks (reminders, rsvp-close, push retries) go through markDue, whose
+    // earlier-wins rule rejected future writes while the served past value sat
+    // in KV — the run then deleted the stale key and the wake-up was lost.
+    registerTickHook("arms-next", async () => {
+      await markDue(env.KV, new Date(future));
+    });
+    await env.KV.put(NEXT_DUE_KEY, String(NOON.getTime() - MINUTE));
+
+    const summary = await tick(h);
+
+    expect(summary.outcome).toBe("ran");
+    expect(summary.failures).toEqual([]);
+    expect(await env.KV.get(NEXT_DUE_KEY)).toBe(String(future));
+  });
+
+  it("a failed due run puts the served value back, so the next tick retries (F-I1-001)", async () => {
+    const h = harness();
+    await seedIdle(h);
+    const served = NOON.getTime() - MINUTE;
+    registerTickHook("boom", () => {
+      return Promise.reject(new Error("hook failed"));
+    });
+    await env.KV.put(NEXT_DUE_KEY, String(served));
+
+    const summary = await tick(h);
+
+    expect(summary.outcome).toBe("ran");
+    expect(summary.failures.length).toBe(1);
+    expect(await env.KV.get(NEXT_DUE_KEY)).toBe(String(served));
   });
 
   it("still runs maintenance hooks once a day when nothing is ever due (stale idempotency claims)", async () => {

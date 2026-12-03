@@ -336,6 +336,45 @@ describe("admin money routes", () => {
       expect(await again.json()).toMatchObject({ error: "already_reversed" });
     });
 
+    it("a waiver on a pass charge requires keepPassActive (F-I1-010)", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const m = await makeMember(t.db);
+      await createLedgerService({ db: t.db, clock }).charge({
+        memberId: m.id,
+        amountSek: 1200,
+        reason: "pass",
+        idempotencyKey: "pass-c",
+      });
+      const [passCharge] = await entriesOf(m.id);
+      if (!passCharge) throw new Error("no pass charge");
+
+      // Without the explicit confirm, waiving a pass charge is refused: the pass
+      // would stay active with a live seat while costing nothing (F-I1-010).
+      const refused = await post(
+        "/admin/adjustments",
+        { type: "waiver", entryId: passCharge.id, note: "comp?" },
+        admin.clerkUserId,
+        "w1",
+      );
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ error: "pass_waiver_requires_confirm" });
+
+      // With the explicit confirm (a deliberate comp), the waiver proceeds.
+      const comped = await post(
+        "/admin/adjustments",
+        {
+          type: "waiver",
+          entryId: passCharge.id,
+          note: "Coach comp, board decision 2027-04",
+          keepPassActive: true,
+        },
+        admin.clerkUserId,
+        "w2",
+      );
+      expect(comped.status).toBe(201);
+      expect(await comped.json<WriteBody>()).toMatchObject({ balanceSek: 0 });
+    });
+
     it("a payment can't be waived (409), only reversed", async () => {
       const admin = await makeMember(t.db, { role: "admin" });
       const m = await makeMember(t.db);

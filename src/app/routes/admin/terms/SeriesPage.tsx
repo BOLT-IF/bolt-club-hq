@@ -302,7 +302,12 @@ function SeriesDetail() {
                           <span className="bcq-pass-holders-row__main">
                             <span className="bcq-pass-holders-row__name">{holder.displayName}</span>
                             <span className="bcq-pass-holders-row__meta">
-                              Ref <span className="bcq-mono-code">{holder.paymentRef}</span> ·{" "}
+                              {holder.paymentRef ? (
+                                <>
+                                  Ref <span className="bcq-mono-code">{holder.paymentRef}</span>{" "}
+                                  ·{" "}
+                                </>
+                              ) : null}
                               <span className="bcq-tabular-nums">{holder.priceCharged} kr</span>
                             </span>
                           </span>

@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gt, inArray, notInArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNull, notInArray } from "drizzle-orm";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
 import {
@@ -175,6 +175,15 @@ async function transitionOpenSeriesRsvps(
     direction: "upgrade" | "downgrade";
   },
 ): Promise<number> {
+  // Upgrade (pass purchase) only touches events whose RSVP close is still ahead.
+  // Downgrade (revocation) must also cover events whose close deadline already
+  // passed but whose close processing has not run yet (F-I1-005: close is lazy —
+  // cron or read — so between rsvpCloseAt and the close tick the stored tier 1
+  // would otherwise survive and the member would never be charged).
+  const closeFilter =
+    input.direction === "upgrade"
+      ? gt(event.rsvpCloseAt, input.now)
+      : isNull(event.closedProcessedAt);
   const openEvents = await tx
     .select()
     .from(event)
@@ -183,7 +192,7 @@ async function transitionOpenSeriesRsvps(
         eq(event.seriesId, input.seriesId),
         eq(event.kind, "series"),
         eq(event.status, "scheduled"),
-        gt(event.rsvpCloseAt, input.now),
+        closeFilter,
         gt(event.endsAt, input.now),
       ),
     )
@@ -612,6 +621,57 @@ export async function listAdminPasses(db: Db, clock: Clock): Promise<{ passes: A
   return { passes };
 }
 
+/**
+ * Retro-charges sessions the member already used under a revoked pass (decision
+ * 2026-12-03, "Option A"): every CONFIRMED tier-1 RSVP on an already-closed or
+ * completed event of the pass's series is charged that event's ad-hoc fee —
+ * exactly what a non-pass-holder would have paid for the same session. The pass
+ * charge itself is reversed in full, so any money the member already paid offsets
+ * these charges arithmetically: their balance lands at usedSessions x fee minus
+ * what they paid, and any remaining credit is backed by real payments.
+ * Late-cancelled (refilled) seats are not charged: the seat went to someone else.
+ * Confirmed-but-not-attended sessions count, consistent with ad-hoc charging.
+ */
+async function chargeConfirmedSessions(
+  tx: Tx,
+  clock: Clock,
+  input: { passId: string; seriesId: string; memberId: string; actor: CurrentMember },
+): Promise<{ chargedRsvps: number; chargedSek: number }> {
+  const used = await tx
+    .select({ eventId: rsvp.eventId, adhocFee: event.adhocFee })
+    .from(rsvp)
+    .innerJoin(event, eq(event.id, rsvp.eventId))
+    .where(
+      and(
+        eq(rsvp.memberId, input.memberId),
+        eq(rsvp.tier, 1),
+        eq(rsvp.status, "confirmed"),
+        eq(event.seriesId, input.seriesId),
+        eq(event.kind, "series"),
+        inArray(event.status, ["closed", "completed"]),
+      ),
+    );
+
+  const ledger = createLedgerService({ db: tx, clock });
+  let chargedRsvps = 0;
+  let chargedSek = 0;
+  for (const row of used) {
+    if (row.adhocFee <= 0) continue;
+    await ledger.charge({
+      memberId: input.memberId,
+      amountSek: row.adhocFee,
+      reason: "adhoc",
+      eventId: row.eventId,
+      note: "Session used under a later-revoked pass",
+      actor: input.actor,
+      idempotencyKey: `revoke:${input.passId}:${row.eventId}`,
+    });
+    chargedRsvps += 1;
+    chargedSek += row.adhocFee;
+  }
+  return { chargedRsvps, chargedSek };
+}
+
 export async function revokePass(
   db: Db,
   clock: Clock,
@@ -621,6 +681,8 @@ export async function revokePass(
     pass: { id: string; status: "revoked"; revokedAt: string };
     reversalEntryId: string;
     downgradedRsvps: number;
+    retroChargedRsvps: number;
+    retroChargedSek: number;
   }>
 > {
   const now = clock.now();
@@ -669,11 +731,24 @@ export async function revokePass(
       direction: "downgrade",
     });
 
+    // Sessions already used under the pass are charged retroactively (Option A);
+    // the reversed pass charge lets any payments offset them in the balance.
+    const retro = await chargeConfirmedSessions(tx, clock, {
+      passId: p.id,
+      seriesId: p.seriesId,
+      memberId: p.memberId,
+      actor: input.actor,
+    });
+
     await createNotifyPort({ db: tx, clock }).notify({
       memberId: p.memberId,
       category: "payment_status",
       title: "Pass revoked",
-      body: `Your ${s.name} pass was revoked because it remained unpaid. Any open RSVPs were moved to requested.`,
+      body:
+        `Your ${s.name} pass was revoked. Open RSVPs were moved to requested` +
+        (retro.chargedRsvps > 0
+          ? `, and ${String(retro.chargedRsvps)} played session(s) were charged at the drop-in rate (${String(retro.chargedSek)} kr total).`
+          : "."),
       link: "/money/passes",
       idempotencyKey: `pass-revoke:${p.id}`,
     });
@@ -687,7 +762,14 @@ export async function revokePass(
         entity: "pass",
         entityId: p.id,
         before: { status: p.status, memberId: p.memberId, seriesId: p.seriesId },
-        after: { status: "revoked", revokedAt: now, reversalEntryId, downgradedRsvps },
+        after: {
+          status: "revoked",
+          revokedAt: now,
+          reversalEntryId,
+          downgradedRsvps,
+          retroChargedRsvps: retro.chargedRsvps,
+          retroChargedSek: retro.chargedSek,
+        },
       },
       crypto.randomUUID(),
     );
@@ -696,6 +778,8 @@ export async function revokePass(
       pass: { id: updated.id, status: "revoked", revokedAt: updated.revokedAt.toISOString() },
       reversalEntryId,
       downgradedRsvps,
+      retroChargedRsvps: retro.chargedRsvps,
+      retroChargedSek: retro.chargedSek,
     });
   });
 }

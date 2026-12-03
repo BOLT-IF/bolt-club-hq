@@ -422,7 +422,13 @@ describe("passes routes (S5.3)", () => {
       });
       expect(revoked.status).toBe(200);
       expect(revoked.body.pass.status).toBe("revoked");
-      expect(revoked.body.downgradedRsvps).toBe(1);
+      // F-I1-005: event 0's close deadline has passed but its close processing has
+      // not run (lazy close). Its tier-1 RSVP is downgraded too — previously it was
+      // silently kept at tier 1 and the member was never charged at close.
+      expect(revoked.body.downgradedRsvps).toBe(2);
+      const buyerRows = await t.db.select().from(rsvp).where(eq(rsvp.memberId, buyer.id));
+      expect(buyerRows.filter((row) => row.tier === 1)).toHaveLength(0);
+      expect(buyerRows.every((row) => row.status === "requested")).toBe(true);
 
       // Replayed idempotent request returns 200 without duplicating effects.
       const replay = await call(admin, "POST", `/admin/passes/${passId}/revoke`, {
@@ -450,7 +456,8 @@ describe("passes routes (S5.3)", () => {
       const nextBuy = await call(otherBuyer, "POST", "/passes", { body: { seriesId: "ser_1" } });
       expect(nextBuy.status).toBe(201);
 
-      // Open future RSVP (event 1) downgraded to requested tier 2; closed event 0 untouched.
+      // Both future RSVPs downgraded to requested tier 2 — including event 0, whose
+      // close deadline passed but whose close processing has not run (F-I1-005).
       const [r0] = await t.db
         .select()
         .from(rsvp)
@@ -459,7 +466,7 @@ describe("passes routes (S5.3)", () => {
         .select()
         .from(rsvp)
         .where(and(eq(rsvp.eventId, events[1]!.id), eq(rsvp.memberId, buyer.id)));
-      expect(r0!.status).toBe("confirmed");
+      expect(r0).toMatchObject({ status: "requested", tier: 2, confirmedAt: null });
       expect(r1).toMatchObject({ status: "requested", tier: 2, confirmedAt: null });
 
       // New RSVP by revoked member is tier 2 requested.

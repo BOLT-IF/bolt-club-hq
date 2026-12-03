@@ -396,20 +396,21 @@ describe("I1 RSVP probes", () => {
     clock.set(at(24));
     const rev = await api(admin, "POST", `/admin/passes/${passId}/revoke`);
     expect(rev.status).toBe(200);
-    // transitionOpenSeriesRsvps filters rsvpCloseAt > now, so nothing is downgraded.
-    expect(rev.body.downgradedRsvps).toBe(0);
+    // F-I1-005 fixed: the downgrade now also covers events in the lag window
+    // (scheduled, close due but not processed), so the tier-1 seat is downgraded.
+    expect(rev.body.downgradedRsvps).toBe(1);
 
     await closeEvent(t.db, clock, e.id);
     const row = (await rowOf(e.id, holder))[0]!;
     const charges = (await ledgerOf(e.id)).filter(
       (l) => l.memberId === holder.id && l.kind === "charge",
     );
-    // Pass was revoked (its 400 kr charge reversed) yet the stale tier 1 seat is free.
+    // Downgraded to tier 2, the revoked-pass member is charged adhoc at close.
     expect(row.tier).toBe(2);
     expect(charges).toHaveLength(1);
   });
 
-  it("P4c revoke AFTER close: seat stays tier 1 / uncharged (product question, recorded)", async () => {
+  it("P4c revoke AFTER close: session used under the pass is retro-charged (decision 2026-12-03, Option A)", async () => {
     const e = await addEvent({ capacity: 5 });
     const { admin, holder, passId } = await passHolder();
     clock.set(at(1));
@@ -418,10 +419,19 @@ describe("I1 RSVP probes", () => {
     await closeEvent(t.db, clock, e.id);
     const rev = await api(admin, "POST", `/admin/passes/${passId}/revoke`);
     expect(rev.status).toBe(200);
+    // The closed event's seat is untouched by the downgrade; the session was USED
+    // under the pass, so it is charged retroactively at the drop-in rate instead.
+    expect(rev.body.retroChargedRsvps).toBe(1);
     const row = (await rowOf(e.id, holder))[0]!;
-    // Current behavior (docs only say "downgrades open RSVPs"): closed event untouched, no charge.
     expect(row).toMatchObject({ status: "confirmed", tier: 1 });
-    expect((await ledgerOf(e.id)).filter((l) => l.memberId === holder.id)).toHaveLength(0);
+    const charges = (await ledgerOf(e.id)).filter(
+      (l) => l.memberId === holder.id && l.kind === "charge" && l.reason === "adhoc",
+    );
+    expect(charges).toHaveLength(1);
+    expect(charges[0]).toMatchObject({
+      idempotencyKey: `revoke:${passId}:${e.id}`,
+      amountSek: 100, // the series drop-in fee (FEE), not the pass price
+    });
   });
 
   // ---------------------------------------------------------------------------------------

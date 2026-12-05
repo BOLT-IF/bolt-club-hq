@@ -290,3 +290,27 @@ Suggested fix: retry the install step once or twice on timeout (actions retry or
 
 
 
+
+**Simulated weeks — verdicts (2026-12-05, tests/qa/simulated-week.db.test.ts, 3 weeks at real cron cadence):**
+
+- **Timeliness: PASS.** Every event_unrsvped reminder (publish + pre-close), every close, and every quiet-hours deferral landed within one cadence of its due instant across all three weeks (worst 5 min off-grid; pushes deferred to window end exactly). The pre-#181 wake-up-drop class does not reappear. The ONLY timeliness gap is payment_due (F-I2-005 below).
+- **DST: PASS.** Spring-forward: the Sunday event starts 17:00Z (19:00 CEST) with its close Saturday 18:00 CET — the documented wall-time shift; the Monday event starts 17:00Z and closes Sunday 17:00Z (19:00 CEST). (Note: this corrects the I1 expectation that the *Monday's* close shifts to Saturday CET — the 24h-absolute close shifts only for the event nearest the transition.) Fall-back 2026-10-25 — previously untested anywhere — confirmed: 2026-10-26 event = 18:00Z (19:00 CET), and the 2026-10-25 event's close is Saturday 18:00Z = 20:00 CEST (+1h wall shift). Quiet-window end resolves to 08:00 local across both changes.
+- **KV write budget: ~343 writes/day idle, worst ~368 busy (~37% of the 1,000/day free tier; under the docs/ops/budgets.md 500/day alert level).** The 10-minute cadence is affordable. 94% of idle-day writes are the 3 writes per tick (lock put + delete + last_tick_at) even when nothing is due — see F-I2-006. markDue fan-out is only 10-19 writes on busy days; push deferral costs no KV of its own.
+
+```
+### F-I2-005: payment_due reminders have no wake-up — up to 24h late
+Sev: S3 · Lens: member | engineer · Area: reminders/scheduler · Status: confirmed (failing week-probe assertions, one per week; issue #199)
+Where: src/worker/reminders/service.ts:155 (wakeUp: null for payment rules), reminders/tick.ts:9-10 (only event wake-ups markDue)
+Repro: tests/qa/simulated-week.db.test.ts — an off-grid manual charge at 12:03 is reminded at 18:10 (6h); a promotion charge at 23:00 is reminded at 07:00 next morning (9h, the promotion notification itself deferred the next wake-up); worst case ~24h (maintenance).
+Suggested fix: money writes that push a member over the payment threshold should markDue at (now + a short grace) or at the rule's next eligible instant; alternatively the payment hook schedules its own next scan. · Effort S
+```
+
+```
+### F-I2-006: idle scheduler ticks cost 3 KV writes each (~94% of daily writes)
+Sev: S3 · Lens: engineer · Area: scheduler/cost · Status: measured (counting fake KV across 3 simulated weeks; issue #200)
+Where: src/worker/scheduler/run.ts:127 (lock put), :230 (lock delete), :145 (recordTick -> ops/health.ts:59) — all before the idle return
+Numbers: 114 ticks/day x 3 writes = ~342/day even with nothing due; the busy-day fan-out adds only ~25.
+Suggested fix: the idle path (nothing due, maintenance fresh) can read the two epoch keys and skip the lock entirely when nothing is due — ~1 write/day instead of ~342. Headroom today is fine (~37% used), so this is optimization, not urgency. · Effort S-M
+```
+
+I2 summary: 1 money bug (F-I2-001 -> issue #198), 2 S3 findings above (F-I2-005, F-I2-006), 4 race-pass S3 notes (F-I2-002..004), races clean, conservation invariants otherwise clean across 5 fuzz seeds, simulated weeks pass timeliness/DST/budget.

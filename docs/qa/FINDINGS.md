@@ -3,6 +3,18 @@
 Working log for [`WHITEBOX-PLAN-v2.md`](./WHITEBOX-PLAN-v2.md). One file, appended per iteration.
 Format per plan §7. Fixes land as `fix/<slug>` PRs after triage; findings are recorded, not fixed, in-iteration.
 
+## Executive summary (2026-12-05 — program closed)
+
+Five iterations (I0–I5), 2026-12-02 → 2026-12-05, against `main` 67290be → f061355. **15 PRs merged** (#177–#180, #181–#186, #201, #203, #204 + the #178-family harness). **Every confirmed money and correctness bug is fixed and re-verified**; everything unfixed is a tracked GitHub issue (#188–#207) with evidence, repro and owner path.
+
+- **Bugs fixed (11):** scheduler wake-up drop (S2, #181); RSVP double-charge on late join + wrong refund target (S2, #180, single refill engine); pass-revoke free-rides — lag-window downgrade + Option A retro-charging with payments offsetting (S2, #184); waiver/revoke double-forgive — unbacked credit, both legs (S2, #203, partial-reversal primitive + waiver-cover domain function); duplicate claims + waiver-over-balance + silent over-limit credit (S2, #183); offer-race silent demotion (S3, #185); missing rsvp unique index (hardening, #186); a11y CI flake root-caused + gate fix (tests-only); pre-existing full-lint breakage on main (tsconfig side-effect, fixed in #204).
+- **Verified clean:** authz matrix (54 routes × 8 personas, 0 mismatches); 20-way concurrent duplicate RSVP race; admin-vs-member races (4 races × 5–8 iterations, all consistent); ledger conservation fuzz (5 seeds × ~330 ops, all invariants hold); notification timeliness across simulated weeks including both DST changes (worst 5 min); journey performance (7/7 journeys < 200 ms at 4× CPU, CLS 0 on mobile); KV budget 34% of the free tier.
+- **Final suite state on merged main (f061355): 81/84 QA probes green; the only reds are the 3 intentional payment_due evidence tests for #199.** Production suites: 912 tests green across all four projects.
+- **Open items (all filed):** #188/#189 (small a11y fixes, root-caused), #190 (shared Stockholm time module), #191 (route splitting — prototype patch measured at −27% first-load, attached), #192 (INDEX.md ready; needs the AGENTS.md pointer edit + 40 KB DECISIONS cap), #193 (vitest pool migration), #194–#196 (treasurer roadmap), #197 (capacity-raise refund question), #199 (payment_due wake-up — the 3 red probes), #200 (idle KV writes), #202 (orphan seat charge, trajectory-dependent), #205 (captain links), #206 (**offline data contract — needs Ashok's product decision**), #207 (S3 batch).
+- **Stop-rule verdict:** I5 produced zero S1/S2 findings; I3/I4's S2s are all filed with small-fix paths. The plan's discovery loop is retired; the remaining work is normal backlog. Re-run the QA probe suite after each fix PR lands (each fix turns its own evidence test green).
+
+How to rerun everything: `bash scripts/qa/reset-and-seed.sh`, then `DATABASE_URL=… npx vitest run --config tests/qa/vitest.config.ts` (db probes), `E2E_BASE_URL=http://localhost:8788 npx playwright test tests/qa/<spec> --config tests/qa/playwright.local.config.ts` (UI probes), `node scripts/qa/bundle-report.ts` (bundle), `bash scripts/qa/baseline.sh` (full gates).
+
 ## I0 — Baseline & harness (2026-12-02, `main` @ `67290be`)
 
 ### Baseline

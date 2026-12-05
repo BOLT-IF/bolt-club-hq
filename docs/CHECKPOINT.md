@@ -1,10 +1,14 @@
 # BOLT HQ — Project Checkpoint & Future Roadmap
 
-**Date:** 2026-11-27
-**Baseline commit:** `6545eb7` (`main`, through PR `#93`)
+**Date:** 2026-12-05
+**Baseline commit:** `f061355` (`main`, through PR `#204`)
 **Scope:** Single source of truth for where **BOLT HQ** (`BOLT-IF/bolt-club-hq`) stands today, what is still missing or human-blocked, which product decisions need confirmation, and what technical hardening to tackle next.
 
 ---
+
+## 0. Whitebox QA program (2026-12-02 → 05) — closed, backlog live
+
+The five-iteration deep-dive ([`docs/qa/FINDINGS.md`](./qa/FINDINGS.md) executive summary) fixed 11 bugs across 9 merged PRs (`#177`–`#186`, `#201`, `#203`, `#204`) and left the QA harness as permanent infrastructure (persona identities, `X-Test-Now` clock, deterministic seed, on-demand probe suite, bundle report). **All remaining work is the tracked issue backlog; the QA-relevant items are #188–#207**, of which the two product decisions are **#206 (offline data contract)** and **#197 (capacity-raise refund rule)**; the highest-leverage engineering items are **#191 (route splitting, prototype patch ready, −27% first-load)** and **#192 (INDEX.md + DECISIONS 40 KB cap, −39% context cost)**. The Ponytail audit issues **#130–#137 remain open** (re-validated 2026-12-03; per-item status in their comments).
 
 ## 1. Current State Snapshot
 

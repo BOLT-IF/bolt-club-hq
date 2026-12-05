@@ -314,3 +314,46 @@ Suggested fix: the idle path (nothing due, maintenance fresh) can read the two e
 ```
 
 I2 summary: 1 money bug (F-I2-001 -> issue #198), 2 S3 findings above (F-I2-005, F-I2-006), 4 race-pass S3 notes (F-I2-002..004), races clean, conservation invariants otherwise clean across 5 fuzz seeds, simulated weeks pass timeliness/DST/budget.
+
+## I3 — Journeys, pixels, a11y (2026-12-05, complete)
+
+Probes: tests/qa/journeys.spec.ts (7 weekly journeys, 4x CPU throttle via CDP, real app + personas via X-Test-Identity route injection), tests/qa/a11y-sweep.spec.ts + a11y-flake.spec.ts (39 routes x personas x 3 devices, 159 runs, node-level axe detail), playwright.local.config.ts (local-only; CI's tests/e2e untouched). Screenshots baseline: test-results/qa-a11y-baseline/ (159 PNGs, gitignored).
+
+**Journey timings (Android, 4x CPU, 3 runs):** all 7 journeys meet the < 200 ms interaction target — taps paint in 38-83 ms, cold loads 214-323 ms, CLS 0 on mobile. At 8x CPU taps stay < 105 ms; on 3g, taps 39-206 ms (J2/J6/J7 touch 200-206 ms) and J6 CLS rises to 0.041 (attendance panel late pop-in, S3). Variance tight (~5 ms taps).
+
+```
+### F-I3-001: Captain pass-holder rows link to an admin-only page → error (S2)
+Where: src/app/routes/admin/terms/SeriesPage.tsx:295-299 (row link to /admin/money/members/:id); worker admin guard returns 403 for captains. Same page also fires /series/captain-candidates and /terms/:id which 403 for captains.
+Fix: non-admins get non-link rows or a read-only ledger view. · Effort S
+```
+
+```
+### F-I3-002 (S3): J2 RSVP buttons arrive 25-300 ms after the event title — RsvpPanel refetches on mount (getEventBySlug could carry the viewer RSVP); AppRoot re-runs /me + /notifications on every path change (AppRoot.tsx:113,136).
+### F-I3-003 (S3): tab-bar badge causes small first-load CLS (0.005-0.007) — reserve the slot or seed from cache.
+### F-I3-004 (S3): admin claim confirm removes the row only after full queue reload (~83 ms local, 350 ms on 3g) — optimistic removal would be instant.
+### F-I3-005 (S3, test-support): a single 2027 X-Test-Now request lazily closes the seed's near-term events for everyone on that DB — reseed between journey runs (guard added in spec).
+```
+
+**A11y verdicts (159 runs):** after animations settle, exactly ONE real contrast defect remains — the New Event date/time pickers: `.bcq-picker-placeholder` #94a3b8 on #ffffff = **2.56:1** (new.css:42-49, hardcoded hex; `--bcq-muted` is 6.39:1) and empty inputs use `color: transparent` → axe reads 1:1 (new.css:54-56). Ghost button "Not now" does NOT violate when settled (#b45309 on white = 5.02:1) — **#188's measured #bb6421 was a transient blend during the 180-220 ms entrance animation** (bcq-rise animates opacity 0→1; shell.css:133, ui.css:645; Playwright counts opacity-0 as visible, so axe races the fade). At 0 ms delay 66% of runs fail with up to 33 nodes; at 180 ms zero; with `reducedMotion: "reduce"` zero at any delay. **#189 root-caused: the gate races the fade, not the install prompt** (prompt mounts in the same React commit, 23-63 ms after nav, stable across repeats). Deterministic gate: `settle()` helper (await all `document.getAnimations()` + 2 rAF) or `test.use({reducedMotion:'reduce'})`; specs should also print node HTML + fg/bg/ratio.
+
+```
+### F-I3-006 (S2, a11y): New Event pickers fail contrast — placeholder 2.56:1 + transparent empty inputs (new.css:42-56). Only real violation suite-wide, all devices.
+### F-I3-007 (S2, test infra): e2e a11y gate races the 180-220 ms fade — flaky by construction; fix with settle()/reducedMotion + node output (tests/e2e/shell.spec.ts:52-61, s6.5b-reminders.spec.ts:151-164). Closes #189's mechanism.
+### F-I3-008 (S3): /inbox as admin renders an error state ("Nothing here yet"/"Something went wrong") — cause not yet investigated.
+```
+
+## I4 — Offline, failure UX, ops (2026-12-05, complete)
+
+Probe: tests/qa/offline-ops.spec.ts (20 pass/7 skip WebKit-route-limitation, desktop+Android). SW registers and precaches via wrangler dev; update flow verified with a real SW byte change.
+
+```
+### F-I4-001 (S2): every authenticated route is unusable offline. The SW caches /api/v1/config ONLY (src/sw/routes.ts:18, sw.ts:81-103) — a deliberate privacy trade-off, but the "Offline: showing saved data" badge is misleading (no data is shown), and a member at a venue without signal cannot see roster, RSVP, pass or balance. Fix: decide the offline data contract (cache read-only GETs of own data behind the badge, or honest "You're offline" copy) — a product decision, not a quick patch.
+### F-I4-002 (S2): /healthz/ready cannot detect DB failure — probeDb defaults "unknown" (ops/app.ts:35, mounted without probes at app.ts:16); evidence for #132. A Postgres outage can never show db.error.
+### F-I4-003 (S3): no request timeout anywhere — a hung API = infinite spinner (api client.ts:96; SW's 3 s timeout covers /config only).
+### F-I4-004 (S3): event detail, profile, poll detail have no retry button on error (EventDetailPage.tsx:90, Profile.tsx:32, PollDetailPage.tsx:92) — dead ends offline.
+### F-I4-005 (S3): stale badge persists after reconnect until full reload (client.ts:105-111; in-app nav never refetches /config).
+### F-I4-006 (S3): update check never polled (no registration.update() timer/visibility handler — long-open installed PWA may not learn of deploys for hours); second tab force-reloads without consent on controllerchange (client.ts:116-121).
+### F-I4-007 (S3): offline error copy is inconsistent ("Something Went Wrong" vs "You're offline"/"Check your connection").
+```
+
+I3+I4 summary: 4 S2 (captain links, picker contrast, offline data UX, healthz/ready) — the offline-data one is a product decision; the other three are small fixes. 10 S3s. Journey performance is GREEN across the board at the 4x baseline.

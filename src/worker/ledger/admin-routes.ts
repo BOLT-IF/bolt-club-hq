@@ -244,6 +244,9 @@ adminRoutes.post(
     // Admin-side note rule: every adjustment says why (PLAN §9). Checked before any write.
     if (note === "") return c.json({ error: "note_required" }, 400);
 
+    /** For an entry waiver: the charge's outstanding part (F-I2-001 leg 2). */
+    let waiverAmountSek: number | null = null;
+
     if ((type === "waiver" || type === "reversal") && typeof entryId === "string") {
       const [entry] = await c.var.db
         .select({
@@ -274,10 +277,25 @@ adminRoutes.post(
           409,
         );
       }
+      if (type === "waiver") {
+        // F-I2-001 leg 2 (#198): waiving a charge that other credit already covers
+        // would mint surplus credit — the waiver is capped at the charge's
+        // OUTSTANDING part (a partial reversal), and a fully covered charge is
+        // not waivable at all.
+        const itemized = await ledger.itemize(entry.memberId);
+        const item = itemized.items.find((i) => i.entry.id === entryId);
+        if (!item || item.outstandingSek <= 0) {
+          return c.json({ error: "not_waivable", hint: "charge already covered" }, 409);
+        }
+        waiverAmountSek = item.outstandingSek;
+      }
       return write(c, async () =>
         done(
           await ledger.reverse({
             entryId,
+            ...(waiverAmountSek !== null && waiverAmountSek < entry.amountSek
+              ? { amountSek: waiverAmountSek }
+              : {}),
             note,
             actor,
             idempotencyKey,

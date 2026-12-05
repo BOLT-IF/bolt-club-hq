@@ -5,6 +5,7 @@ import {
   entryAmount,
   itemize as itemizeRows,
   LedgerError,
+  planPartialReversal,
   planReversal,
   selfLedgerGuard,
   type ItemizeResult,
@@ -86,6 +87,12 @@ export interface ReverseInput {
   reason?: string;
   /** Required for an admin reversal and for reason "waiver". */
   note?: string;
+  /**
+   * Partial reversal, whole kronor, 1..original.amountSek (F-I2-001 / #198). Omitted
+   * means the full entry. A partial reversal does not cancel its target in the FIFO
+   * itemization (amounts differ), so it behaves as ordinary credit there.
+   */
+  amountSek?: number;
 }
 
 export interface LedgerService {
@@ -382,10 +389,17 @@ export function createLedgerService(deps: LedgerDeps): LedgerService {
           .select({ id: ledgerEntry.id })
           .from(ledgerEntry)
           .where(eq(ledgerEntry.reversesEntryId, original.id));
-        const amount = planReversal(
-          original,
-          reversedBy.map((row) => row.id),
-        );
+        const amount =
+          input.amountSek === undefined
+            ? planReversal(
+                original,
+                reversedBy.map((row) => row.id),
+              )
+            : planPartialReversal(
+                original,
+                reversedBy.map((row) => row.id),
+                input.amountSek,
+              );
 
         return append(
           tx,

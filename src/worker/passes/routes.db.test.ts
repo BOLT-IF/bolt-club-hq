@@ -559,6 +559,84 @@ describe("passes routes (S5.3)", () => {
       expect(await ledger.balance(buyer.id)).toBe(-215);
     });
 
+    it("a waiver-covered part of the pass charge is NOT reversed on revoke (F-I2-001 / #198)", async () => {
+      const buyer = await makeMember(t.db);
+      await seedSeriesWithDates({
+        passPrice: 400,
+        startsOn: "2027-03-04",
+        endsOn: "2027-04-08",
+        eventDates: [{ date: "2027-04-01" }, { date: "2027-04-08" }],
+      });
+      const buy = await call(buyer, "POST", "/passes", { body: { seriesId: "ser_1" } });
+      const passId = buy.body.pass.id as string;
+
+      // The admin waives 300 of the 400 kr pass charge (within the balance cap).
+      const ledger = createLedgerService({ db: t.db, clock });
+      await ledger.adjust({
+        memberId: buyer.id,
+        amountSek: -300,
+        reason: "waiver",
+        note: "injury, board decision",
+        actor: { ...admin, seriesIds: [] },
+        idempotencyKey: "w-f198",
+      });
+      expect(await ledger.balance(buyer.id)).toBe(185); // 400 pass + 85 Spring club fee - 300 waived
+
+      clock.set(new Date(new Date(NOW).getTime() + 25 * DAY_MS));
+      const rev = await call(admin, "POST", `/admin/passes/${passId}/revoke`, { body: {} });
+      expect(rev.status).toBe(200);
+
+      // FIFO: the waiver first covers the older 85 kr club fee, then 215 kr of the
+      // pass charge — so the reversal returns only the un-waived 185 kr. The waived
+      // 300 stays forgiven; balance 0 — no credit minted from a waiver (pre-fix: a
+      // full -400 reversal leaving -300 of unbacked credit).
+      expect(await ledger.balance(buyer.id)).toBe(0);
+      const reversal = (await t.db.select().from(ledgerEntry))
+        .filter((row) => row.kind === "reversal" && row.reason === "revocation")
+        .find((row) => row.reversesEntryId !== null);
+      expect(reversal).toMatchObject({ amountSek: -185 });
+    });
+
+    it("payments still become credit on revoke when a waiver also covered part (mixed case)", async () => {
+      const buyer = await makeMember(t.db);
+      await seedSeriesWithDates({
+        passPrice: 600,
+        startsOn: "2027-03-04",
+        endsOn: "2027-04-08",
+        eventDates: [{ date: "2027-04-01" }, { date: "2027-04-08" }],
+      });
+      const buy = await call(buyer, "POST", "/passes", { body: { seriesId: "ser_1" } });
+      const passId = buy.body.pass.id as string;
+
+      const ledger = createLedgerService({ db: t.db, clock });
+      await ledger.recordPayment({
+        memberId: buyer.id,
+        amountSek: 250,
+        actor: { ...admin, seriesIds: [] },
+        idempotencyKey: "pay-mix",
+      });
+      await ledger.adjust({
+        memberId: buyer.id,
+        amountSek: -14,
+        reason: "waiver",
+        note: "board goodwill",
+        actor: { ...admin, seriesIds: [] },
+        idempotencyKey: "w-mix",
+      });
+
+      clock.set(new Date(new Date(NOW).getTime() + 25 * DAY_MS));
+      const rev = await call(admin, "POST", `/admin/passes/${passId}/revoke`, { body: {} });
+      expect(rev.status).toBe(200);
+      // The 250 kr payment minus the 85 kr club fee it covered (165) is reversed
+      // back as credit (it offsets the Option A retro charges); the 14 kr waiver
+      // stays forgiven. Reversal = 600 - 14 = 586; balance = 600 + 85 - 250 - 14 - 586 = -165.
+      expect(await ledger.balance(buyer.id)).toBe(-165);
+      const reversal = (await t.db.select().from(ledgerEntry))
+        .filter((row) => row.kind === "reversal" && row.reason === "revocation")
+        .find((row) => row.reversesEntryId !== null);
+      expect(reversal).toMatchObject({ amountSek: -586 });
+    });
+
     it("applies the self-ledger guard on revocation when another active admin exists", async () => {
       const secondAdmin = await makeMember(t.db, { role: "admin" });
       await seedSeriesWithDates({

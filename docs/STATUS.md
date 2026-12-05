@@ -1,8 +1,18 @@
 # BOLT HQ: current status & handoff
 
-Last updated **2026-11-27** (head `main` at `#93`). **46 of 48 planned stories are merged on `main` (2 human-blocked: `S0.6` real-device spike, `S5.6` manager.io export), plus 18 post-story feature, bug-fix, and mobile PWA UI/UX upgrade PRs (`#76`–`#93`).**
+Last updated **2026-12-05** (head `main` at `f061355`, through PR `#204`). **46 of 48 planned stories are merged on `main` (2 human-blocked: `S0.6` real-device spike, `S5.6` manager.io export), plus 18 post-story PRs (`#76`–`#93`) and a complete whitebox QA program (2026-12-02 → 05: `#177`–`#186`, `#201`, `#203`, `#204`).**
 
 For the complete forward-looking tracker of what is missing, operational blockers, and future work, see **[`docs/CHECKPOINT.md`](./CHECKPOINT.md)**. Update this file and `docs/DECISIONS.md` after major milestones.
+
+## Whitebox QA program (2026-12-02 → 2026-12-05) — CLOSED
+
+A five-iteration whitebox deep-dive ([`docs/qa/WHITEBOX-PLAN-v2.md`](./qa/WHITEBOX-PLAN-v2.md), findings in [`docs/qa/FINDINGS.md`](./qa/FINDINGS.md)) ran against the full app: correctness core, conservation fuzz, admin-vs-member races, simulated weeks across both DST changes, journey timings, a11y sweep, offline matrix, and cost measurements.
+
+- **11 bugs fixed and re-verified**, most notably: the scheduler dropping reminder wake-ups for up to 24h; two RSVP double-charge/wrong-refund bugs (now one refill engine); pass revocation leaving sessions uncharged (now retro-charges per confirmed session with payments offsetting — the "Option A" decision); the waiver/revoke double-forgive that minted unbacked credit; duplicate payment claims; the missing rsvp unique index.
+- **Verified clean:** authz (54 routes × 8 personas), concurrency (20-way races, 4 admin-vs-member race scenarios), ledger conservation (5-seed fuzz, all invariants), DST correctness, journey performance (7/7 < 200 ms at 4× CPU), KV budget (34% of free tier).
+- **QA harness now permanent:** `X-Test-Now` clock override, persona identities, deterministic seed (`scripts/qa/reset-and-seed.sh`), on-demand probe suite (`tests/qa/` — never in CI; failing probes are bug evidence), local Playwright config, bundle report.
+- **Every unfixed item is a tracked issue (#188–#207)** with evidence and owner path. The two needing product decisions: **#206 offline data contract** and #197 capacity-raise refund rule.
+- Rerun the suite after any fix PR: each fix turns its own evidence test green (see the FINDINGS executive summary for commands).
 
 ## What is built (all on `main`)
 

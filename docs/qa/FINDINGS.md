@@ -85,7 +85,34 @@ Open questions queued for I1: exact CI-vs-local axe divergence mechanism (F-I0-0
 
 ## I1 — Correctness core: RSVP, money, authz, time (2026-12-02; fix wave merged 2026-12-03)
 
-**Fix ledger (2026-12-03, all merged to main):** F-I1-001 → #181 (scheduler re-arm). F-I1-003 + F-I1-004 → #180 (refill engine). F-I1-005 + F-I1-009 → #184 (revoke spec: lag-window downgrade, retro-charge confirmed sessions, payments offset). F-I1-006 → #185 (offer-race demotion notification). F-I1-007 → #186 (rsvp unique index). F-I1-010 → #182 (waiver keepPassActive confirm). F-I1-011 + F-I1-012 → #183 (duplicate-claim reject, over-limit warn, waiver cap). F-I1-008 + F-I1-013 → chore/qa-followups. Re-verification on merged main: full QA probe suite green except P7 pre-#185; after #185, rsvp-probes 19/19 and money-probes green.
+**Fix ledger (2026-12-03, all merged to main):** F-I1-001 → #181 (scheduler re-arm). F-I1-003 + F-I1-004 → #180 (refill engine). F-I1-005 + F-I1-009 → #184 (revoke spec: lag-window downgrade, retro-charge confirmed sessions, payments offset). F-I1-006 → #185 (offer-race demotion notification). F-I1-007 → #186 (rsvp unique index). F-I1-010 → #182 (waiver keepPassActive confirm). F-I1-011 + F-I1-012 → #183 (duplicate-claim reject, over-limit warn, waiver cap). F-I1-008 + F-I1-013 → #187 (CI retry + docs wording). **Final re-verification after #185/#186/#187 merged (2026-12-03, main @ f83785a): full QA probe suite 35/35 green — every probe including P7 passes; db + worker projects 788/788. I1 is closed.**
+
+**Unfixed findings filed as GitHub issues (2026-12-03):** #188 ghost-button contrast (F-I0-001), #189 a11y gate flakiness (F-I0-002), #190 Stockholm time module + DST repeated-hour disagreement (F-I1-014), #191 bundle headroom/splitting (F-I0-004), #192 agent context cost (F-I0-005), #193 deprecated vitest pool (F-I0-003), #194 refund entry type + undo-confirm (treasurer), #195 bank import + SIE export (treasurer), #196 erasure vs 7-year retention, #197 capacity-raise-above-original refund question. The pre-existing Ponytail audit issues #130-#137 were re-validated the same day — all remain open; per-item status is refreshed in issue comments.
+
+## I2 — Conservation fuzz, simulated weeks, races (2026-12-03, running)
+
+Probes: `tests/qa/conservation-fuzz.db.test.ts` (5 seeded runs x ~330 ops, invariants after every step), `tests/qa/races.db.test.ts` (4 admin-vs-member races x 5-8 iterations), `tests/qa/simulated-week.db.test.ts` (3 weeks incl. both DST changes + KV budget — in flight).
+
+**Results so far:**
+
+- **Races: CLEAN.** All four admin-vs-member races are consistent under concurrency (revoke-vs-close: exactly one adhoc charge in every interleaving, tier always paired with the right charge key; claim-confirm-vs-cancel: one payment, refill engine consistent; different-body idempotency replay: 409 `idempotency_key_payload_mismatch` exactly per the core/idempotency.ts contract; capacity-vs-claim: never both succeed, no capacity violation). Four S3 notes recorded below.
+- **Fuzz: ONE MONEY BUG FOUND (breached invariant 'credit <= confirmed payments' on 4 of 5 seeds).** See F-I2-001.
+
+```
+### F-I2-001: waiver followed by revoke mints unbacked credit — the waived part is forgiven twice
+Sev: S2 (money, admin sequence) · Lens: admin (treasurer) · Area: passes/ledger · Status: confirmed by fuzz (deterministic repro in conservation-fuzz.db.test.ts "repro: partial waiver, then revoke")
+Where: src/worker/passes/model.ts (revokePass reverses the FULL pass charge — the only guard is outstandingSek <= 0; a waiver counts as FIFO cover so a waived-down charge passes it)
+Repro: grant a 400 kr pass, admin waives 300 of it (within the #183 balance cap — accepted), admin revokes the pass: the reversal negates the whole 400, so the waived 300 is forgiven once by the waiver and again by the reversal. Member ends with credit never paid in (fuzz repro: credit 215 with zero payments; seeds 1/2/3/42 breached at various steps).
+Fix direction: revoke must reverse only the outstanding (uncovered) part of the pass charge, or reverse in full and re-charge the waived amount. Interacts with F-I1-009 semantics (#184) — needs the same care as the payments-offset rule. · Effort S
+```
+
+```
+### F-I2-002..004: race-pass S3 notes (all correct-as-implemented, recorded for the backlog)
+- Raw-body idempotency hash (core/idempotency.ts:61): a harmless retry with different JSON key order/whitespace gets a spurious 409; query string is not hashed (safe for current routes).
+- Close tick skipped under lock contention (close.ts SKIP LOCKED) delays an event close by one cadence — not a money bug.
+- The second admin's confirm of an already-confirmed over-limit claim returns 200 without the claim_exceeds_balance warning (claims.ts already-confirmed branch hardcodes exceedsBalance:false).
+- Capacity override after a won claim bumps the claimant and reverses their charge — the club collects one fee fewer than seats used; deliberate admin action, invariant holds.
+```
 
 Method: 4 read-only collector agents produced fact sheets (/tmp/i1-facts/{rsvp,money,authz,time}.md), coordinator closed the static UNKNOWNs, then probe tests under `tests/qa/` execute the leads (run: `DATABASE_URL=… npx vitest run --config tests/qa/vitest.config.ts`). Probes are NOT in CI: a probe may fail on purpose while proving a bug.
 
@@ -263,3 +290,27 @@ Suggested fix: retry the install step once or twice on timeout (actions retry or
 
 
 
+
+**Simulated weeks — verdicts (2026-12-05, tests/qa/simulated-week.db.test.ts, 3 weeks at real cron cadence):**
+
+- **Timeliness: PASS.** Every event_unrsvped reminder (publish + pre-close), every close, and every quiet-hours deferral landed within one cadence of its due instant across all three weeks (worst 5 min off-grid; pushes deferred to window end exactly). The pre-#181 wake-up-drop class does not reappear. The ONLY timeliness gap is payment_due (F-I2-005 below).
+- **DST: PASS.** Spring-forward: the Sunday event starts 17:00Z (19:00 CEST) with its close Saturday 18:00 CET — the documented wall-time shift; the Monday event starts 17:00Z and closes Sunday 17:00Z (19:00 CEST). (Note: this corrects the I1 expectation that the *Monday's* close shifts to Saturday CET — the 24h-absolute close shifts only for the event nearest the transition.) Fall-back 2026-10-25 — previously untested anywhere — confirmed: 2026-10-26 event = 18:00Z (19:00 CET), and the 2026-10-25 event's close is Saturday 18:00Z = 20:00 CEST (+1h wall shift). Quiet-window end resolves to 08:00 local across both changes.
+- **KV write budget: ~343 writes/day idle, worst ~368 busy (~37% of the 1,000/day free tier; under the docs/ops/budgets.md 500/day alert level).** The 10-minute cadence is affordable. 94% of idle-day writes are the 3 writes per tick (lock put + delete + last_tick_at) even when nothing is due — see F-I2-006. markDue fan-out is only 10-19 writes on busy days; push deferral costs no KV of its own.
+
+```
+### F-I2-005: payment_due reminders have no wake-up — up to 24h late
+Sev: S3 · Lens: member | engineer · Area: reminders/scheduler · Status: confirmed (failing week-probe assertions, one per week; issue #199)
+Where: src/worker/reminders/service.ts:155 (wakeUp: null for payment rules), reminders/tick.ts:9-10 (only event wake-ups markDue)
+Repro: tests/qa/simulated-week.db.test.ts — an off-grid manual charge at 12:03 is reminded at 18:10 (6h); a promotion charge at 23:00 is reminded at 07:00 next morning (9h, the promotion notification itself deferred the next wake-up); worst case ~24h (maintenance).
+Suggested fix: money writes that push a member over the payment threshold should markDue at (now + a short grace) or at the rule's next eligible instant; alternatively the payment hook schedules its own next scan. · Effort S
+```
+
+```
+### F-I2-006: idle scheduler ticks cost 3 KV writes each (~94% of daily writes)
+Sev: S3 · Lens: engineer · Area: scheduler/cost · Status: measured (counting fake KV across 3 simulated weeks; issue #200)
+Where: src/worker/scheduler/run.ts:127 (lock put), :230 (lock delete), :145 (recordTick -> ops/health.ts:59) — all before the idle return
+Numbers: 114 ticks/day x 3 writes = ~342/day even with nothing due; the busy-day fan-out adds only ~25.
+Suggested fix: the idle path (nothing due, maintenance fresh) can read the two epoch keys and skip the lock entirely when nothing is due — ~1 write/day instead of ~342. Headroom today is fine (~37% used), so this is optimization, not urgency. · Effort S-M
+```
+
+I2 summary: 1 money bug (F-I2-001 -> issue #198), 2 S3 findings above (F-I2-005, F-I2-006), 4 race-pass S3 notes (F-I2-002..004), races clean, conservation invariants otherwise clean across 5 fuzz seeds, simulated weeks pass timeliness/DST/budget.

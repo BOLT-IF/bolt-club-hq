@@ -314,3 +314,158 @@ Suggested fix: the idle path (nothing due, maintenance fresh) can read the two e
 ```
 
 I2 summary: 1 money bug (F-I2-001 -> issue #198), 2 S3 findings above (F-I2-005, F-I2-006), 4 race-pass S3 notes (F-I2-002..004), races clean, conservation invariants otherwise clean across 5 fuzz seeds, simulated weeks pass timeliness/DST/budget.
+
+## I3 — Journeys, pixels, a11y (2026-12-05, complete)
+
+Probes: tests/qa/journeys.spec.ts (7 weekly journeys, 4x CPU throttle via CDP, real app + personas via X-Test-Identity route injection), tests/qa/a11y-sweep.spec.ts + a11y-flake.spec.ts (39 routes x personas x 3 devices, 159 runs, node-level axe detail), playwright.local.config.ts (local-only; CI's tests/e2e untouched). Screenshots baseline: test-results/qa-a11y-baseline/ (159 PNGs, gitignored).
+
+**Journey timings (Android, 4x CPU, 3 runs):** all 7 journeys meet the < 200 ms interaction target — taps paint in 38-83 ms, cold loads 214-323 ms, CLS 0 on mobile. At 8x CPU taps stay < 105 ms; on 3g, taps 39-206 ms (J2/J6/J7 touch 200-206 ms) and J6 CLS rises to 0.041 (attendance panel late pop-in, S3). Variance tight (~5 ms taps).
+
+```
+### F-I3-001: Captain pass-holder rows link to an admin-only page → error (S2)
+Where: src/app/routes/admin/terms/SeriesPage.tsx:295-299 (row link to /admin/money/members/:id); worker admin guard returns 403 for captains. Same page also fires /series/captain-candidates and /terms/:id which 403 for captains.
+Fix: non-admins get non-link rows or a read-only ledger view. · Effort S
+```
+
+```
+### F-I3-002 (S3): J2 RSVP buttons arrive 25-300 ms after the event title — RsvpPanel refetches on mount (getEventBySlug could carry the viewer RSVP); AppRoot re-runs /me + /notifications on every path change (AppRoot.tsx:113,136).
+### F-I3-003 (S3): tab-bar badge causes small first-load CLS (0.005-0.007) — reserve the slot or seed from cache.
+### F-I3-004 (S3): admin claim confirm removes the row only after full queue reload (~83 ms local, 350 ms on 3g) — optimistic removal would be instant.
+### F-I3-005 (S3, test-support): a single 2027 X-Test-Now request lazily closes the seed's near-term events for everyone on that DB — reseed between journey runs (guard added in spec).
+```
+
+**A11y verdicts (159 runs):** after animations settle, exactly ONE real contrast defect remains — the New Event date/time pickers: `.bcq-picker-placeholder` #94a3b8 on #ffffff = **2.56:1** (new.css:42-49, hardcoded hex; `--bcq-muted` is 6.39:1) and empty inputs use `color: transparent` → axe reads 1:1 (new.css:54-56). Ghost button "Not now" does NOT violate when settled (#b45309 on white = 5.02:1) — **#188's measured #bb6421 was a transient blend during the 180-220 ms entrance animation** (bcq-rise animates opacity 0→1; shell.css:133, ui.css:645; Playwright counts opacity-0 as visible, so axe races the fade). At 0 ms delay 66% of runs fail with up to 33 nodes; at 180 ms zero; with `reducedMotion: "reduce"` zero at any delay. **#189 root-caused: the gate races the fade, not the install prompt** (prompt mounts in the same React commit, 23-63 ms after nav, stable across repeats). Deterministic gate: `settle()` helper (await all `document.getAnimations()` + 2 rAF) or `test.use({reducedMotion:'reduce'})`; specs should also print node HTML + fg/bg/ratio.
+
+```
+### F-I3-006 (S2, a11y): New Event pickers fail contrast — placeholder 2.56:1 + transparent empty inputs (new.css:42-56). Only real violation suite-wide, all devices.
+### F-I3-007 (S2, test infra): e2e a11y gate races the 180-220 ms fade — flaky by construction; fix with settle()/reducedMotion + node output (tests/e2e/shell.spec.ts:52-61, s6.5b-reminders.spec.ts:151-164). Closes #189's mechanism.
+### F-I3-008 (S3): /inbox as admin renders an error state ("Nothing here yet"/"Something went wrong") — cause not yet investigated.
+```
+
+## I4 — Offline, failure UX, ops (2026-12-05, complete)
+
+Probe: tests/qa/offline-ops.spec.ts (20 pass/7 skip WebKit-route-limitation, desktop+Android). SW registers and precaches via wrangler dev; update flow verified with a real SW byte change.
+
+```
+### F-I4-001 (S2): every authenticated route is unusable offline. The SW caches /api/v1/config ONLY (src/sw/routes.ts:18, sw.ts:81-103) — a deliberate privacy trade-off, but the "Offline: showing saved data" badge is misleading (no data is shown), and a member at a venue without signal cannot see roster, RSVP, pass or balance. Fix: decide the offline data contract (cache read-only GETs of own data behind the badge, or honest "You're offline" copy) — a product decision, not a quick patch.
+### F-I4-002 (S2): /healthz/ready cannot detect DB failure — probeDb defaults "unknown" (ops/app.ts:35, mounted without probes at app.ts:16); evidence for #132. A Postgres outage can never show db.error.
+### F-I4-003 (S3): no request timeout anywhere — a hung API = infinite spinner (api client.ts:96; SW's 3 s timeout covers /config only).
+### F-I4-004 (S3): event detail, profile, poll detail have no retry button on error (EventDetailPage.tsx:90, Profile.tsx:32, PollDetailPage.tsx:92) — dead ends offline.
+### F-I4-005 (S3): stale badge persists after reconnect until full reload (client.ts:105-111; in-app nav never refetches /config).
+### F-I4-006 (S3): update check never polled (no registration.update() timer/visibility handler — long-open installed PWA may not learn of deploys for hours); second tab force-reloads without consent on controllerchange (client.ts:116-121).
+### F-I4-007 (S3): offline error copy is inconsistent ("Something Went Wrong" vs "You're offline"/"Check your connection").
+```
+
+I3+I4 summary: 4 S2 (captain links, picker contrast, offline data UX, healthz/ready) — the offline-data one is a product decision; the other three are small fixes. 10 S3s. Journey performance is GREEN across the board at the 4x baseline.
+
+## I5 — Bundle, context and ops cost (2026-12-05, complete)
+
+Probes (no `src/` or `package.json` changes): `scripts/qa/bundle-report.ts` (new; `npx vite build --sourcemap true && node scripts/qa/bundle-report.ts [--files]`; decodes each map, attributes minified bytes to modules, gzips per group, scales to the real chunk gzip; typecheck/eslint/prettier clean; one include line added to `tsconfig.node.json`), `docs/INDEX.md` (new draft), `docs/qa/i5-route-splitting.patch` (the measured splitting prototype, `git apply`-clean, NOT applied). The prototype was built and measured in a throwaway copy outside the repo.
+
+### Bundle composition (#191) — `main` @ `c381c83`, `index-*.js` = 182.4 KB gz (one chunk; 4 JS chunks total, 184 KB)
+
+| Group | gz KB | Note |
+|---|---:|---|
+| react + react-dom + scheduler | 60.2 | floor for any React SPA |
+| Clerk (`@clerk/react` + `shared`) | 21.6 | |
+| `@tanstack/query-core` + `dequal` | 8.7 | Clerk transitive dependency; the app never imports it |
+| app routes, admin (money 10.3, terms 8.7, reminders 4.5, audit 3.6, members 3.0, approvals 3.0, settings 2.6, broadcast 1.6) | 37.3 | |
+| app routes, member (money 6.1, polls 5.8 incl. admin polls 3.8, events 4.0, home 3.6, inbox 3.2, me 1.7, join 1.7, privacy 1.4, share 1.3, settings 1.3, auth 1.2, profile 0.9, other 0.9) | 33.1 | |
+| app components (rsvp, organizer, ui, install, ImagePicker) | 12.7 | |
+| app shell/lib/api/auth/ops | 7.8 | |
+| domain + glue | 1.0 | |
+| **Total** | **182.4** | CSS 15.4 gz (single file), `sw.js` 2.0 gz |
+
+Brotli (what Cloudflare serves to modern browsers): JS 152.8 KB, CSS 13.4 KB. Every cold path (`/install`, `/e/:slug`, `/s/:slug`, `/join/*`) loads the same single chunk: **183.6 KB JS + 15.4 KB CSS = 199 KB gz** before first paint. Those are the anonymous entry points for new members, usually on a phone, and they pay for all admin and member screens.
+
+**Splitting plan (measured, not estimated).** All route modules are pulled in eagerly by `import.meta.glob(..., { eager: true })` in `routes/registry.ts`, so nothing splits. Prototype (see patch): `React.lazy` in the area `routes.tsx` files plus one `<Suspense>` around `<Page />` in `AppRoot.tsx`. `/install`, share and join stay eager (cold paths).
+
+| Stage | Lazy boundaries | First-load JS gz | First-load CSS gz | JS+CSS | Saved |
+|---|---|---:|---:|---:|---:|
+| baseline | none | 183.6 | 15.4 | 199.0 | n/a |
+| 1 | admin/* (money, claims, terms+series+schedule, reminders, audit, members, approvals, settings) + `/admin/polls` | 149.3 | 11.0 | 160.3 | -38.7 |
+| 2 | stage 1 + member `/money`, `/money/passes`, `/money/claims`, `/history`, `/privacy`, `/events/new` | **138.2** | **8.0** | **146.2** | **-52.8 (-27%)** |
+| 3 (estimate, not built) | defer Clerk + query-core off the anonymous `/install` and share cold paths | ~108 | 8.0 | ~116 | ~-30 more |
+
+Target ~150 KB: met at stage 1 (149.3, barely) and comfortably at stage 2 (138.2 JS, 146 with CSS). Brotli first-load 163.4 -> 124.8 KB. Stage 2 produces 36 JS chunks of 0.5-5 KB gz (largest lazy: AdminReminders 5.2, AdminPolls 4.9, AdminClubFees 4.2, AdminAudit 4.2). `PollDetailPage` is only 1.2 KB gz, so it is NOT worth a boundary. Money admin is 4 chunks, ~14 KB gz together.
+
+Caveats found while prototyping: (1) 2 UI tests fail under lazy (`MemberClaimsPage` and `AdminClaimsPage` "gated on the money feature flag" use a sync `getByText` right after render; they need `findByText`); the other 358 pass and typecheck is clean. (2) The patch touches 16 `routes.tsx` files plus `AppRoot.tsx`, which crosses story Owns paths: do it as one contract-change PR, ideally by adding an optional `load: () => Promise<{ default: ComponentType }>` to `AppRoute` instead of per-file `lazy()`. (3) The SW precaches every emitted chunk (`globPatterns`): precache goes 16 -> 62 entries, 1,082 -> 1,094 KiB. Install-time bytes do not shrink; the win is first paint, parse CPU, and cheaper deploys (an admin-only edit no longer invalidates the member chunk). (4) The first visit to an admin route costs one extra 3-5 KB request; the SW makes repeats instant.
+
+```
+### F-I5-001: No route-level code splitting — every cold path loads all screens (199 KB gz JS+CSS)
+Sev: S3 · Lens: engineer / member on mid-range Android · Area: perf/bundle · Status: measured with a working prototype (supersedes F-I0-004; #191)
+Where: src/app/routes/registry.ts:16-19 (import.meta.glob eager: true), src/app/shell/AppRoot.tsx:87,148 (no Suspense)
+Numbers: 183.6 -> 138.2 KB JS and 15.4 -> 8.0 KB CSS gz with stage-2 lazy boundaries (-52.8 KB, -27%); admin screens + admin polls alone are ~41 KB gz of JS. Patch: docs/qa/i5-route-splitting.patch.
+Fix: AppRoute.load (contract change) + Suspense in AppRoot; keep /install, /e, /s, /join eager; fix the 2 sync-getByText tests. · Effort S-M
+```
+
+```
+### F-I5-005 (S4): Clerk + @tanstack/query-core cost ~30 KB gz on every cold path, including anonymous /install and share
+Where: src/app/auth/AuthProvider.tsx:105-111 (ClerkProvider wraps the whole app); query-core (8.5 KB gz) is only a Clerk transitive dependency.
+Fix (stage 3, optional): lazy-mount ClerkProvider only for signed-in or auth routes. Needs a signed-out default AuthState and care with the iOS PWA sign-in fixes (#78-#89), so only after stage 2 and with the e2e auth specs. · Effort M
+```
+
+```
+### F-I5-006 (S4): SW precache includes every lazy chunk — admin code is still downloaded to every member's phone at install
+Where: vite.config.ts:75 (globPatterns **/*.js), src/sw/sw.ts. Today's single chunk already does this; splitting alone does not change install bytes (+12 KiB over 62 entries).
+Fix: if install weight matters, name admin chunks (`admin-*`) and add them to `globIgnores` (admin offline use is already broken, F-I4-001) or runtime-cache them. · Effort S
+```
+
+### Context cost (#192)
+
+AGENTS.md required-reading set (chars/4 token estimate): AGENTS.md 1.4 KB / 0.4k tok, CHECKPOINT 11.8 KB / 3.0k, STATUS 8.0 KB / 2.0k, **DECISIONS 134.8 KB / 34.5k (654 lines, 75 entries)**, PLAN 32.5 KB / 8.3k, STORIES 37.3 KB / 9.5k, PWA_UI_Rules 12.9 KB / 3.3k. **Total 238.7 KB, ~61.0k tokens**; DECISIONS alone is 57% of it. Entries are dated 2026-11-23..12-03 and the file grew ~11 KB/day (130 KB from 70 entries in November).
+
+DECISIONS archive simulation (entries counted by date header; nothing moved):
+
+| Policy | Entries kept | DECISIONS KB | Required set |
+|---|---:|---:|---|
+| today (no archive) | 75 | 134.8 | 238.7 KB / ~61.0k tok |
+| **60-day rule (plan I5 as written)** | 75 (0 archived) | 134.8 | unchanged: oldest entry is 12 days old, so the first archive happens 2027-01-22 |
+| 14 / 30 days | 75 | 134.8 | unchanged |
+| 10 days | 23 | 34.6 | 142.5 KB / ~36k (-41%) |
+| 7 days | 7 | 10.6 | 118.5 KB / ~30k |
+| **size cap 40 KB (proposed)** | 26 (49 archived) | 39.9 | 143.9 KB / ~37k (-39%) |
+| **INDEX route (typical task: AGENTS + INDEX + STATUS + one 5 KB area doc)** | n/a | n/a | **18.9 KB / ~5k (-92%)** |
+
+`docs/INDEX.md` is drafted (4.6 KB, under the 5 KB cap): start-here guidance, core-doc table with sizes, an area -> doc / worker / app map for 12 areas, ops/qa/history pointers, and the archive policy (60 days OR 40 KB cap, never archive entries still cited, docs-only PR at iteration close). It is ready to merge, but it only cuts cost if `AGENTS.md` changes from the 6-file list to "read INDEX.md, then only what the task needs". `AGENTS.md` is outside this iteration's write scope, so the coordinator must make that edit.
+
+```
+### F-I5-002: The proposed "archive DECISIONS older than 60 days" rule archives nothing today
+Sev: S3 · Lens: engineer · Area: maintainability/context cost · Status: simulated (#192)
+Where: docs/DECISIONS.md (134.8 KB, 75 entries dated 2026-11-23..12-03; none older than 12 days)
+Numbers: see table; a pure age rule first bites on 2027-01-22, by which time the file would be several hundred KB at ~11 KB/day. A 40 KB size cap bites immediately (-95 KB, ~-24k tokens).
+Fix: archive by size cap (INDEX.md encodes "60 days OR 40 KB"), create docs/history/decisions-2026.md, and shorten entries (avg 1.8 KB; the 8 longest are 3.1-3.8 KB "resolutions" entries). · Effort S
+```
+
+```
+### F-I5-003: The agent-required docs are stale relative to main
+Sev: S3 · Lens: engineer · Area: maintainability/context cost · Status: confirmed
+Where: docs/STATUS.md:3 ("Last updated 2026-11-27, head main at #93, 46 of 48 stories"), docs/CHECKPOINT.md ("Date 2026-11-27, baseline 6545eb7"), STORIES.md status banner. main is past #204 and the F-I1 fixes, test clock and scheduler fix are absent from STATUS/CHECKPOINT.
+Impact: ~14k tokens spent reading two documents that describe an older state; DECISIONS partly compensates, which is one reason it is so large.
+Fix: refresh STATUS/CHECKPOINT at each iteration close and add an "as of <sha>" line. · Effort S
+```
+
+### Ops quick measures
+
+**(a) Statements per handler** (static grep of `.select/.insert/.update/.delete` between route registrations; counts in-handler statements, not callees). Top 5: (1) `DELETE /series/:id` terms/routes.ts, 7; (2) `DELETE /polls/:id` polls/routes.ts, 6; (3) `PUT /series/:id/captains`, 5, and (4) `PUT /series/:id/discount-eligible`, 5 (terms/routes.ts); (5) four-way tie at 4: `POST /terms/:id/clone`, `DELETE /terms/:id`, `POST /series`, `PATCH /series/:id`. Heaviest files overall: terms/routes.ts 45 statements in 651 lines (14 handlers, no model layer), ledger/club-fees.ts 15, terms/recurrence-routes.ts 12, members/join.ts 12, polls/routes.ts 11, reminders/routes.ts 9, members/routes.ts 9, ledger/claims.ts 9. Heaviest through callees: `eraseMember` 20, `exportMemberData` 17 (rare admin/privacy paths), `changeEventCapacity` 9, `issuePass` 8, `cancelEvent` 7, then `putLateRsvp`/`putRsvp`/`claimSpot` at 5. Member read handlers are <= 2 statements. At 45 members nothing is alarming except the notify fan-out below.
+
+```
+### F-I5-004: notify() costs 4+ statements and 1 KV read per recipient, serially — a 45-member broadcast is ~180 statements and ~45 KV gets in one request
+Sev: S3 (S2 if KV ops count against the free-plan 50-subrequest cap) · Lens: engineer · Area: notifications/cost · Status: static analysis only, NOT measured; needs a counting-KV probe
+Where: src/worker/notifications/notify.ts:35-97 (select recipient, insert notification, savepoint + policy chain >= 1 query, insert outbound_push, then markPushDue -> markDue -> kv.get, scheduler/schedule.ts:62), called from a `for ... await` loop at src/worker/broadcasts/send.ts:55-63 (also polls/routes.ts:100, rsvp/capacity.ts:470 per promoted member).
+Why it matters: docs/ops/budgets.md:19 lists "Subrequests per invocation: 50". One all-members broadcast issues ~45 KV gets (+1 put) plus auth/config calls, which is at the limit if KV counts toward it on the deployed plan. Latency is also serial (~180 round trips through Hyperdrive).
+Suggested fix: call markDue once per batch (earliest `at`) or pass a batch-scoped memo; bulk-insert notifications for broadcasts. First, probe KV ops during a 45-recipient broadcast in tests/qa. · Effort S-M
+```
+
+```
+### F-I5-007 (S4): terms/routes.ts is 651 lines with 45 inline statements and no model layer
+Where: src/worker/terms/routes.ts (DELETE /series does 4 deletes in one tx; PUT captains and discount-eligible delete-then-reinsert). Not unit-testable without HTTP; the best server-side split target for plan I5's large-file item. Client-side large files: AdminPollsPage 1,018 lines, AdminClubFees 846, AdminMemberLedger 730, AdminBalances 577. · Effort M
+```
+
+**(b) Worker bundle:** `wrangler deploy --dry-run` reports **356.99 KiB raw across 3 modules** vs the 356.91 KiB baseline: **+0.08 KiB (+0.02%)** across the whole I1-I4 fix train. Total upload 871.58 KiB / **208.48 KiB gzip**. Doc note: docs/ops/budgets.md:18 says "Worker size 64 MiB uncompressed" for the Free plan; to my recollection Cloudflare's Free-plan limit is 3 MiB compressed — worth re-verifying that row, though at 0.2 MiB gz we are far below either (S4, doc accuracy).
+
+**(c) KV budget conclusion (I2) stands.** Scheduler KV code is unchanged since #181 (`scheduler/run.ts:127` lock put, `:230` lock delete, `ops/health.ts:59` recordTick put = 3 writes per tick). Cron `*/10 5-22` (108 ticks) + `0 0-4,23` (6 ticks) = 114 ticks/day x 3 = **342/day, 34% of the 1,000 cap** (I2: ~343, ~37% with fan-out). F-I2-006 stays an optimization, not urgency. Not re-measured, as instructed.
+
+### I5 summary
+
+0 S1/S2. F-I5-001 (route splitting, S3, **-52.8 KB measured, prototype patch**), F-I5-002 (60-day archive rule is a no-op today, S3), F-I5-003 (stale required docs, S3), F-I5-004 (notify fan-out vs subrequest cap, S3, unmeasured), F-I5-005/006/007 (S4). Worker bundle flat, KV budget unchanged, `docs/INDEX.md` ready (needs an `AGENTS.md` edit to take effect). Left uncommitted: scripts/qa/bundle-report.ts, docs/INDEX.md, docs/qa/i5-route-splitting.patch, tsconfig.node.json (+1 include line), this section.

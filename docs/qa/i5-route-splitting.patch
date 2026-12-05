@@ -1,0 +1,208 @@
+diff --git a/src/app/routes/admin/approvals/routes.tsx b/src/app/routes/admin/approvals/routes.tsx
+--- a/src/app/routes/admin/approvals/routes.tsx
++++ b/src/app/routes/admin/approvals/routes.tsx
+@@ -1,5 +1,6 @@
++import { lazy } from "react";
+ import type { AppRoute } from "../../registry";
+-import { AdminApprovals } from "./AdminApprovals";
++const AdminApprovals = lazy(() => import("./AdminApprovals").then((m) => ({ default: m.AdminApprovals })));
+ 
+ const route: AppRoute = { path: "/admin/approvals", component: AdminApprovals };
+ export default route;
+diff --git a/src/app/routes/admin/audit/routes.tsx b/src/app/routes/admin/audit/routes.tsx
+--- a/src/app/routes/admin/audit/routes.tsx
++++ b/src/app/routes/admin/audit/routes.tsx
+@@ -1,5 +1,6 @@
++import { lazy } from "react";
+ import type { AppRoute } from "../../registry";
+-import { AdminAudit } from "./AdminAudit";
++const AdminAudit = lazy(() => import("./AdminAudit").then((m) => ({ default: m.AdminAudit })));
+ 
+ const route: AppRoute = { path: "/admin/audit", component: AdminAudit };
+ export default route;
+diff --git a/src/app/routes/admin/members/routes.tsx b/src/app/routes/admin/members/routes.tsx
+--- a/src/app/routes/admin/members/routes.tsx
++++ b/src/app/routes/admin/members/routes.tsx
+@@ -1,5 +1,6 @@
++import { lazy } from "react";
+ import type { AppRoute } from "../../registry";
+-import { AdminMembers } from "./AdminMembers";
++const AdminMembers = lazy(() => import("./AdminMembers").then((m) => ({ default: m.AdminMembers })));
+ 
+ const route: AppRoute = { path: "/admin/members", component: AdminMembers };
+ export default route;
+diff --git a/src/app/routes/admin/money/claims/routes.tsx b/src/app/routes/admin/money/claims/routes.tsx
+--- a/src/app/routes/admin/money/claims/routes.tsx
++++ b/src/app/routes/admin/money/claims/routes.tsx
+@@ -1,5 +1,6 @@
++import { lazy } from "react";
+ import type { AppRoute } from "../../../registry";
+-import { AdminClaimsPage } from "./AdminClaimsPage";
++const AdminClaimsPage = lazy(() => import("./AdminClaimsPage").then((m) => ({ default: m.AdminClaimsPage })));
+ 
+ const route: AppRoute = { path: "/admin/money/claims", component: AdminClaimsPage };
+ export default route;
+diff --git a/src/app/routes/admin/money/routes.tsx b/src/app/routes/admin/money/routes.tsx
+--- a/src/app/routes/admin/money/routes.tsx
++++ b/src/app/routes/admin/money/routes.tsx
+@@ -1,7 +1,8 @@
++import { lazy } from "react";
+ import type { AppRoute } from "../../registry";
+-import { AdminBalances } from "./AdminBalances";
+-import { AdminClubFees } from "./AdminClubFees";
+-import { AdminMemberLedger } from "./AdminMemberLedger";
++const AdminBalances = lazy(() => import("./AdminBalances").then((m) => ({ default: m.AdminBalances })));
++const AdminClubFees = lazy(() => import("./AdminClubFees").then((m) => ({ default: m.AdminClubFees })));
++const AdminMemberLedger = lazy(() => import("./AdminMemberLedger").then((m) => ({ default: m.AdminMemberLedger })));
+ 
+ const routes: readonly AppRoute[] = [
+   { path: "/admin/money", component: AdminBalances },
+diff --git a/src/app/routes/admin/reminders/routes.tsx b/src/app/routes/admin/reminders/routes.tsx
+--- a/src/app/routes/admin/reminders/routes.tsx
++++ b/src/app/routes/admin/reminders/routes.tsx
+@@ -1,5 +1,6 @@
++import { lazy } from "react";
+ import type { AppRoute } from "../../registry";
+-import { AdminReminders } from "./AdminReminders";
++const AdminReminders = lazy(() => import("./AdminReminders").then((m) => ({ default: m.AdminReminders })));
+ 
+ const route: AppRoute = { path: "/admin/reminders", component: AdminReminders };
+ export default route;
+diff --git a/src/app/routes/admin/settings/routes.tsx b/src/app/routes/admin/settings/routes.tsx
+--- a/src/app/routes/admin/settings/routes.tsx
++++ b/src/app/routes/admin/settings/routes.tsx
+@@ -1,5 +1,6 @@
++import { lazy } from "react";
+ import type { AppRoute } from "../../registry";
+-import SettingsPage from "./SettingsPage";
++const SettingsPage = lazy(() => import("./SettingsPage"));
+ 
+ const route: AppRoute = { path: "/admin/settings", component: SettingsPage };
+ export default route;
+diff --git a/src/app/routes/admin/terms/routes.tsx b/src/app/routes/admin/terms/routes.tsx
+--- a/src/app/routes/admin/terms/routes.tsx
++++ b/src/app/routes/admin/terms/routes.tsx
+@@ -1,7 +1,8 @@
++import { lazy } from "react";
+ import type { AppRoute } from "../../registry";
+-import { SeriesPage } from "./SeriesPage";
+-import { TermPage } from "./TermPage";
+-import { TermsPage } from "./TermsPage";
++const SeriesPage = lazy(() => import("./SeriesPage").then((m) => ({ default: m.SeriesPage })));
++const TermPage = lazy(() => import("./TermPage").then((m) => ({ default: m.TermPage })));
++const TermsPage = lazy(() => import("./TermsPage").then((m) => ({ default: m.TermsPage })));
+ 
+ const routes: AppRoute[] = [
+   { path: "/admin/terms", component: TermsPage },
+diff --git a/src/app/routes/admin/terms/schedule/routes.tsx b/src/app/routes/admin/terms/schedule/routes.tsx
+--- a/src/app/routes/admin/terms/schedule/routes.tsx
++++ b/src/app/routes/admin/terms/schedule/routes.tsx
+@@ -1,5 +1,6 @@
++import { lazy } from "react";
+ import type { AppRoute } from "../../../registry";
+-import { SchedulePage } from "./SchedulePage";
++const SchedulePage = lazy(() => import("./SchedulePage").then((m) => ({ default: m.SchedulePage })));
+ 
+ const route: AppRoute = { path: "/admin/terms/series/:id/schedule", component: SchedulePage };
+ export default route;
+diff --git a/src/app/routes/events/new/routes.tsx b/src/app/routes/events/new/routes.tsx
+--- a/src/app/routes/events/new/routes.tsx
++++ b/src/app/routes/events/new/routes.tsx
+@@ -1,5 +1,6 @@
++import { lazy } from "react";
+ import type { AppRoute } from "../../registry";
+-import { NewEventPage } from "./NewEventPage";
++const NewEventPage = lazy(() => import("./NewEventPage").then((m) => ({ default: m.NewEventPage })));
+ 
+ const route: AppRoute = { path: "/events/new", component: NewEventPage };
+ export default route;
+diff --git a/src/app/routes/me/attendance/routes.tsx b/src/app/routes/me/attendance/routes.tsx
+--- a/src/app/routes/me/attendance/routes.tsx
++++ b/src/app/routes/me/attendance/routes.tsx
+@@ -1,5 +1,6 @@
++import { lazy } from "react";
+ import type { AppRoute } from "../../registry";
+-import { AttendanceHistoryPage } from "./AttendanceHistoryPage";
++const AttendanceHistoryPage = lazy(() => import("./AttendanceHistoryPage").then((m) => ({ default: m.AttendanceHistoryPage })));
+ 
+ const route: AppRoute = { path: "/history", component: AttendanceHistoryPage };
+ export default route;
+diff --git a/src/app/routes/money/claims/routes.tsx b/src/app/routes/money/claims/routes.tsx
+--- a/src/app/routes/money/claims/routes.tsx
++++ b/src/app/routes/money/claims/routes.tsx
+@@ -1,5 +1,6 @@
++import { lazy } from "react";
+ import type { AppRoute } from "../../registry";
+-import { MemberClaimsPage } from "./MemberClaimsPage";
++const MemberClaimsPage = lazy(() => import("./MemberClaimsPage").then((m) => ({ default: m.MemberClaimsPage })));
+ 
+ const route: AppRoute = { path: "/money/claims", component: MemberClaimsPage };
+ export default route;
+diff --git a/src/app/routes/money/passes/routes.tsx b/src/app/routes/money/passes/routes.tsx
+--- a/src/app/routes/money/passes/routes.tsx
++++ b/src/app/routes/money/passes/routes.tsx
+@@ -1,5 +1,6 @@
++import { lazy } from "react";
+ import type { AppRoute } from "../../registry";
+-import { PassesPage } from "./PassesPage";
++const PassesPage = lazy(() => import("./PassesPage").then((m) => ({ default: m.PassesPage })));
+ 
+ const routes: readonly AppRoute[] = [
+   { path: "/money/passes", component: PassesPage },
+diff --git a/src/app/routes/money/routes.tsx b/src/app/routes/money/routes.tsx
+--- a/src/app/routes/money/routes.tsx
++++ b/src/app/routes/money/routes.tsx
+@@ -1,5 +1,6 @@
++import { lazy } from "react";
+ import type { AppRoute } from "../registry";
+-import { MoneyPage } from "./MoneyPage";
++const MoneyPage = lazy(() => import("./MoneyPage").then((m) => ({ default: m.MoneyPage })));
+ 
+ const route: AppRoute = { path: "/money", component: MoneyPage };
+ export default route;
+diff --git a/src/app/routes/polls/routes.tsx b/src/app/routes/polls/routes.tsx
+--- a/src/app/routes/polls/routes.tsx
++++ b/src/app/routes/polls/routes.tsx
+@@ -1,7 +1,8 @@
+ import type { AppRoute } from "../registry";
+-import { AdminPollsPage } from "./AdminPollsPage";
+-import { PollDetailPage } from "./PollDetailPage";
+-import { PollListPage } from "./PollListPage";
++import { lazy } from "react";
++const AdminPollsPage = lazy(() => import("./AdminPollsPage").then((m) => ({ default: m.AdminPollsPage })));
++const PollDetailPage = lazy(() => import("./PollDetailPage").then((m) => ({ default: m.PollDetailPage })));
++const PollListPage = lazy(() => import("./PollListPage").then((m) => ({ default: m.PollListPage })));
+ 
+ // /admin/polls lives here (not in routes/admin/) because S9.1 Owns src/app/routes/polls/.
+ const routes: AppRoute[] = [
+diff --git a/src/app/routes/privacy/routes.tsx b/src/app/routes/privacy/routes.tsx
+--- a/src/app/routes/privacy/routes.tsx
++++ b/src/app/routes/privacy/routes.tsx
+@@ -1,5 +1,6 @@
++import { lazy } from "react";
+ import type { AppRoute } from "../registry";
+-import { PrivacyPage } from "./PrivacyPage";
++const PrivacyPage = lazy(() => import("./PrivacyPage").then((m) => ({ default: m.PrivacyPage })));
+ 
+ const route: AppRoute = { path: "/privacy", component: PrivacyPage };
+ export default route;
+diff --git a/src/app/shell/AppRoot.tsx b/src/app/shell/AppRoot.tsx
+--- a/src/app/shell/AppRoot.tsx
++++ b/src/app/shell/AppRoot.tsx
+@@ -1,4 +1,4 @@
+-import { useEffect, useState } from "react";
++import { useEffect, useState, Suspense } from "react";
+ 
+ import { apiFetch } from "../api/client";
+ import { fetchNotifications, subscribeInboxUnread } from "../api/notifications";
+@@ -147,7 +147,9 @@
+           isSignedIn={viewer.isSignedIn}
+         >
+           {Page ? (
+-            <Page />
++            <Suspense fallback={<Skeleton label="Loading" />}>
++              <Page />
++            </Suspense>
+           ) : path === "/admin" ? (
+             viewer.loaded ? (
+               <AdminIndex isAdmin={viewer.isAdmin} />

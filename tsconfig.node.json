@@ -18,6 +18,7 @@
     "playwright.config.ts",
     "eslint.config.js",
     "tests/e2e",
+    "scripts/qa/*.ts",
     "drizzle.config.ts"
   ]
 }

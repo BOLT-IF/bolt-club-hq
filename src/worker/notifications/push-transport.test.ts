@@ -9,21 +9,21 @@ const b64url = (bytes: ArrayBuffer | Uint8Array): string =>
     .replace(/=+$/, "");
 
 async function vapidKeys(): Promise<VapidConfig> {
-  const pair = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
     "sign",
     "verify",
-  ])) as CryptoKeyPair;
-  const jwk = (await crypto.subtle.exportKey("jwk", pair.privateKey)) as JsonWebKey;
-  const raw = (await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer;
+  ]);
+  const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
+  const raw = await crypto.subtle.exportKey("raw", pair.publicKey);
   return { subject: "mailto:admin@example.test", publicKey: b64url(raw), privateKey: jwk.d ?? "" };
 }
 
 /** A browser-like subscription: an ECDH P-256 public key and a 16-byte auth secret. */
 async function subscription(endpoint = "https://push.example.test/sub/1") {
-  const pair = (await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, [
+  const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, [
     "deriveBits",
-  ])) as CryptoKeyPair;
-  const raw = (await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer;
+  ]);
+  const raw = await crypto.subtle.exportKey("raw", pair.publicKey);
   return {
     endpoint,
     keys: { p256dh: b64url(raw), auth: b64url(crypto.getRandomValues(new Uint8Array(16))) },

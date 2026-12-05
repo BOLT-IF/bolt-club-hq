@@ -30,7 +30,7 @@ export function nowSeconds(): number {
 }
 
 export async function createTestSigner(kid = "ins_test_1"): Promise<TestSigner> {
-  const pair = (await crypto.subtle.generateKey(
+  const pair = await crypto.subtle.generateKey(
     {
       name: "RSASSA-PKCS1-v1_5",
       modulusLength: 2048,
@@ -39,10 +39,10 @@ export async function createTestSigner(kid = "ins_test_1"): Promise<TestSigner> 
     },
     true,
     ["sign", "verify"],
-  )) as CryptoKeyPair;
-  const privateJwk = (await crypto.subtle.exportKey("jwk", pair.privateKey)) as JsonWebKey;
+  );
+  const privateJwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
   const publicJwk = {
-    ...((await crypto.subtle.exportKey("jwk", pair.publicKey)) as JsonWebKey),
+    ...(await crypto.subtle.exportKey("jwk", pair.publicKey)),
     kid,
     alg: "RS256",
     use: "sig",

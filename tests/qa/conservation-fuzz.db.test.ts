@@ -423,7 +423,17 @@ describe("I2 conservation fuzz", () => {
             continue;
           }
           reversalCount.set(target.id, (reversalCount.get(target.id) ?? 0) + 1);
-          if (target.memberId !== r.memberId || target.amountSek !== -r.amountSek) {
+          // Partial reversals are designed behavior since the F-I2-001 fix (#198/#203):
+          // a reversal may cover a PART of its target (waiver-capped pass revoke,
+          // outstanding-capped entry waiver). Valid: same member, opposite sign, and
+          // |amount| <= target amount. Exact cancellation remains valid too.
+          const validFull = target.memberId === r.memberId && target.amountSek === -r.amountSek;
+          const validPartial =
+            target.memberId === r.memberId &&
+            target.amountSek > 0 &&
+            -r.amountSek > 0 &&
+            -r.amountSek <= target.amountSek;
+          if (!validFull && !validPartial) {
             report(
               "1_reversal_integrity",
               r.id,

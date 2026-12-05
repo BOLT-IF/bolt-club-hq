@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { balanceOf, itemize, type LedgerRow } from "./index";
+import { balanceOf, itemize, waiverCoverSek, type LedgerRow } from "./index";
 
 let n = 0;
 function row(
@@ -150,5 +150,49 @@ describe("itemize: FIFO allocation", () => {
     const result = itemize([c, odd]);
     expect(result.balanceSek).toBe(40);
     expect(byId(result, c.id).status).toBe("partly_paid");
+  });
+});
+
+describe("waiverCoverSek (F-I2-001 / #198)", () => {
+  it("returns 0 when no waiver touched the charge", () => {
+    const fee = row("charge", 85, 1, { reason: "club_fee" });
+    const pass = row("charge", 400, 2, { reason: "pass" });
+    const pay = row("payment", -250, 3);
+    expect(waiverCoverSek([fee, pass, pay], pass.id)).toBe(0);
+  });
+
+  it("counts only the waiver kronor that landed on the target charge (older charge takes its share first)", () => {
+    const fee = row("charge", 85, 1, { reason: "club_fee" });
+    const pass = row("charge", 400, 2, { reason: "pass" });
+    const waiver = row("adjustment", -300, 3, { reason: "waiver" });
+    // FIFO: the waiver covers the older 85 club fee, then 215 of the pass charge.
+    expect(waiverCoverSek([fee, pass, waiver], pass.id)).toBe(215);
+    expect(waiverCoverSek([fee, pass, waiver], fee.id)).toBe(0);
+  });
+
+  it("payments do not count as waiver cover", () => {
+    const pass = row("charge", 600, 1, { reason: "pass" });
+    const pay = row("payment", -250, 2);
+    const waiver = row("adjustment", -14, 3, { reason: "waiver" });
+    expect(waiverCoverSek([pass, pay, waiver], pass.id)).toBe(14);
+  });
+
+  it("is capped at the target's amount and 0 for credits or unknown ids", () => {
+    const pass = row("charge", 100, 1, { reason: "pass" });
+    const waiver = row("adjustment", -300, 2, { reason: "waiver" });
+    expect(waiverCoverSek([pass, waiver], pass.id)).toBe(100);
+    expect(waiverCoverSek([pass, waiver], waiver.id)).toBe(0);
+    expect(waiverCoverSek([pass], "missing")).toBe(0);
+  });
+
+  it("a non-cancelling waiver reversal counts as waiver cover; an exact one drops out", () => {
+    const fee = row("charge", 120, 1, { reason: "adhoc" });
+    const waivedPart = row("reversal", -50, 2, { reason: "waiver", reversesEntryId: fee.id });
+    // -50 does not cancel +120 exactly, so it stays live credit and covers 50 of the fee.
+    expect(waiverCoverSek([fee, waivedPart], fee.id)).toBe(50);
+    const exact = row("charge", 100, 3, { reason: "adhoc" });
+    const exactWaiver = row("reversal", -100, 4, { reason: "waiver", reversesEntryId: exact.id });
+    // The exact pair drops out of the allocation entirely — nothing to cover.
+    expect(waiverCoverSek([exact, exactWaiver], exact.id)).toBe(0);
   });
 });

@@ -333,7 +333,11 @@ describe("admin money routes", () => {
         "w2",
       );
       expect(again.status).toBe(409);
-      expect(await again.json()).toMatchObject({ error: "already_reversed" });
+      // F-I2-001 leg 2: the second waiver is refused because the charge is already
+      // covered by the first waiver (outstanding 0) — not_waivable is the earlier,
+      // more informative refusal now (previously it reached the ledger and got
+      // already_reversed; both are 409).
+      expect(await again.json()).toMatchObject({ error: "not_waivable" });
     });
 
     it("a waiver on a pass charge requires keepPassActive (F-I1-010)", async () => {

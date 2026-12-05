@@ -13,7 +13,7 @@ import {
   term,
 } from "../../../db/schema";
 import { resolveTermMembershipPeriod } from "../../domain/club-fee";
-import { itemize, type LedgerRow } from "../../domain/ledger";
+import { itemize, waiverCoverSek, type LedgerRow } from "../../domain/ledger";
 import { computePassOffer, passTermsNotice } from "../../domain/proration";
 import { localParts, weeklyOccurrences } from "../../domain/recurrence";
 import { audit } from "../core/audit";
@@ -708,14 +708,25 @@ export async function revokePass(
       return fail(409, "pass_already_paid");
     }
 
+    // F-I2-001 (#198): the reversal returns only the part of the charge that was not
+    // already forgiven by a waiver. Waived debt stays forgiven — reversing it too
+    // would hand the member spendable credit no payment ever backed. Payments, by
+    // contrast, are reversed and become credit that the retro charges (Option A)
+    // then offset, per the 2026-12-03 revoke decision.
+    const rows = itemized.items.map((i) => i.entry);
+    const waiverCover = waiverCoverSek(rows, chargeItem.entry.id);
+    const reverseAmountSek = chargeItem.entry.amountSek - waiverCover;
+
     const note = input.note?.trim() || "Pass revoked (unpaid)";
-    const { entryId: reversalEntryId } = await ledger.reverse({
+    const reversal = await ledger.reverse({
       entryId: chargeItem.entry.id,
+      ...(reverseAmountSek > 0 ? { amountSek: reverseAmountSek } : {}),
       actor: input.actor,
       reason: "revocation",
       note,
       idempotencyKey: `pass-revoke:${p.id}`,
     });
+    const reversalEntryId = reversal.entryId;
 
     const [updated] = await tx
       .update(pass)

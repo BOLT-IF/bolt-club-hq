@@ -167,7 +167,10 @@ describe("waiverCoverSek (F-I2-001 / #198)", () => {
     const waiver = row("adjustment", -300, 3, { reason: "waiver" });
     // FIFO: the waiver covers the older 85 club fee, then 215 of the pass charge.
     expect(waiverCoverSek([fee, pass, waiver], pass.id)).toBe(215);
-    expect(waiverCoverSek([fee, pass, waiver], fee.id)).toBe(0);
+    // The 85 waiver kronor that landed on the FEE are its own cover — asking
+    // about the fee returns 85, not 0 (the earlier toBe(0) here was wrong and
+    // failed CI: 85 is the correct behavior).
+    expect(waiverCoverSek([fee, pass, waiver], fee.id)).toBe(85);
   });
 
   it("payments do not count as waiver cover", () => {

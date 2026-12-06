@@ -192,6 +192,8 @@ export const rsvp = pgTable(
     confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
     refilled: boolean("refilled").notNull().default(false),
+    /** Capacity in effect when this RSVP was late-cancelled (#197): a later capacity raise refunds the canceller only when final capacity EXCEEDS this — the seat was genuinely re-sold, not restored from an earlier reduction. */
+    cancelledAtCapacity: integer("cancelled_at_capacity"),
     attendance: attendance("attendance").notNull().default("unknown"),
   },
   (t) => [uniqueIndex("rsvp_event_member_unique").on(t.eventId, t.memberId)],

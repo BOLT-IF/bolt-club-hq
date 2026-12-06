@@ -18,6 +18,7 @@ import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { closeDueEvents } from "./close";
 import type { EventRow, GuestRow, RsvpRow, RsvpStatus } from "./model";
+import { afterSeatsFilled } from "./refill";
 
 const CAPACITY_PATH = "/events/:id/capacity";
 const DEFAULT_CUTOFF_MIN = 180;
@@ -460,6 +461,13 @@ export async function changeEventCapacity(
           guests,
           true,
         );
+        // #197 (full-event refund rule): seats were filled by the raise. Refill
+        // eligibility is stamped — only cancels made at a LOWER capacity than the
+        // final one count (the seat was re-sold, not restored), and the engine's
+        // demand>supply bound keeps empty-seat raises free of refunds.
+        await afterSeatsFilled(tx, clock, updatedEvent, promotedCount, {
+          fromCapacityRaise: true,
+        });
       } else {
         const notify = createNotifyPort({ db: tx, clock });
         for (const candidate of promo.offeredTo) {

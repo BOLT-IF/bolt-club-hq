@@ -7,12 +7,14 @@ const member = (id: string, at: number, memberId = `m-${id}`): RefillCandidate =
   id,
   memberId,
   at,
+  cancelledAtCapacity: null,
 });
 const guest = (id: string, at: number, memberId = `m-host`): RefillCandidate => ({
   kind: "guest",
   id,
   memberId,
   at,
+  cancelledAtCapacity: null,
 });
 
 describe("selectRefillTargets (refill engine, F-I1-003/004)", () => {

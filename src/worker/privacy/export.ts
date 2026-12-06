@@ -122,6 +122,7 @@ export async function exportMemberData(db: Db, clock: Clock, memberId: string) {
         requestedAt: rsvp.requestedAt,
         confirmedAt: rsvp.confirmedAt,
         cancelledAt: rsvp.cancelledAt,
+        cancelledAtCapacity: rsvp.cancelledAtCapacity,
         refilled: rsvp.refilled,
         attendance: rsvp.attendance,
       })

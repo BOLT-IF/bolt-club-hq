@@ -298,7 +298,7 @@ describe("event capacity changes (S4.4b)", () => {
     await closeEvent(t.db, clock, e.id);
 
     // m1 late-cancels (no waitlist -> charge stands, 120 kr).
-    clock.set(at(26));
+    clock.set(at(46)); // past the 24h material-change free window: a true late cancel
     await t.db
       .update(rsvp)
       .set({ status: "late_cancelled", cancelledAt: at(26) })
@@ -314,7 +314,7 @@ describe("event capacity changes (S4.4b)", () => {
       ).status,
     ).toBe(200);
 
-    clock.set(at(28));
+    clock.set(at(47));
     expect(
       (
         await send("PATCH", `/events/${e.id}/capacity`, admin.clerkUserId, {
@@ -328,5 +328,93 @@ describe("event capacity changes (S4.4b)", () => {
     expect(m1Row?.refilled).toBe(false);
     const m1Entries = await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.memberId, m1.id));
     expect(m1Entries.reduce((s, x) => s + x.amountSek, 0)).toBe(120);
+  });
+
+  it("a raise ABOVE the cancel-time capacity refills the late-canceller when the seat is taken (#197 full-event rule)", async () => {
+    // Extra-court scenario, constructed at the model level (like the S4.4b test above):
+    // capacity 2, m1+m2 confirmed (charged at close), w1-w3 waitlisted; m1 late-cancels
+    // (stamp cancelledAtCapacity=2, charge stands); the admin adds two courts (2 -> 4)
+    // BEFORE the auto-promote cutoff: w1-w3 are promoted, the event is FULL, demand
+    // exceeded supply -> m1's seat was re-sold and their charge is reversed.
+    const { admin, event: e } = await addEvent({ capacity: 2 });
+    const m1 = await makeMember(t.db);
+    const m2 = await makeMember(t.db);
+    const w1 = await makeMember(t.db);
+    const w2 = await makeMember(t.db);
+    const w3 = await makeMember(t.db);
+
+    for (const m of [m1, m2, w1, w2, w3]) {
+      await send("PUT", `/events/${e.id}/rsvp`, m.clerkUserId, { body: { guests: [] } });
+      clock.advance(1000);
+    }
+
+    clock.set(at(25));
+    await closeEvent(t.db, clock, e.id);
+
+    // m1 late-cancels (S4.4b style: direct state, with the #197 stamp).
+    clock.set(at(26));
+    await t.db
+      .update(rsvp)
+      .set({ status: "late_cancelled", cancelledAt: at(26), cancelledAtCapacity: 2 })
+      .where(eq(rsvp.memberId, m1.id));
+    const m1Before = (
+      await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.memberId, m1.id))
+    ).reduce((s, x) => s + x.amountSek, 0);
+    expect(m1Before).toBe(120); // charged at close, not yet refunded
+
+    // Raise 2 -> 4 before the cutoff (at(45)): auto-phase promotes w1-w3, event full.
+    clock.set(at(30));
+    const raise = await send("PATCH", `/events/${e.id}/capacity`, admin.clerkUserId, {
+      body: { capacity: 4 },
+    });
+    expect(raise.status).toBe(200);
+
+    const [m1Row] = await t.db.select().from(rsvp).where(eq(rsvp.memberId, m1.id));
+    expect(m1Row?.refilled).toBe(true);
+    const m1After = (
+      await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.memberId, m1.id))
+    ).reduce((s, x) => s + x.amountSek, 0);
+    expect(m1After).toBe(0);
+    for (const m of [w1, w2, w3]) {
+      const [row] = await t.db.select().from(rsvp).where(eq(rsvp.memberId, m.id));
+      expect(row?.status).toBe("confirmed");
+    }
+  });
+
+  it("a raise above the stamp but with seats left over does NOT refund (#197 empty-seat rule)", async () => {
+    // Same raise, but demand does not exceed supply: one waitlisted member and a
+    // 2 -> 4 raise leaves a seat empty, so the canceller's seat was not taken.
+    const { admin, event: e } = await addEvent({ capacity: 2 });
+    const m1 = await makeMember(t.db);
+    const m2 = await makeMember(t.db);
+    const w1 = await makeMember(t.db);
+
+    for (const m of [m1, m2, w1]) {
+      await send("PUT", `/events/${e.id}/rsvp`, m.clerkUserId, { body: { guests: [] } });
+      clock.advance(1000);
+    }
+
+    clock.set(at(25));
+    await closeEvent(t.db, clock, e.id);
+
+    clock.set(at(26));
+    await t.db
+      .update(rsvp)
+      .set({ status: "late_cancelled", cancelledAt: at(26), cancelledAtCapacity: 2 })
+      .where(eq(rsvp.memberId, m1.id));
+
+    // Raise 2 -> 4: only w1 is promoted; one seat remains empty.
+    clock.set(at(30));
+    const raise = await send("PATCH", `/events/${e.id}/capacity`, admin.clerkUserId, {
+      body: { capacity: 4 },
+    });
+    expect(raise.status).toBe(200);
+
+    const [m1Row] = await t.db.select().from(rsvp).where(eq(rsvp.memberId, m1.id));
+    expect(m1Row?.refilled).toBe(false);
+    const m1After = (
+      await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.memberId, m1.id))
+    ).reduce((s, x) => s + x.amountSek, 0);
+    expect(m1After).toBe(120); // the fee stands: the seat was never taken
   });
 });

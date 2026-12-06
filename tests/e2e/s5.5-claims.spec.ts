@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { settle } from "./a11y";
 
 // WebKit's service worker bypasses Playwright page.route() once sw.js claims the client.
 test.use({ serviceWorkers: "block" });
@@ -81,6 +82,7 @@ test("member submits a payment claim and sees rejected reason in their list", as
   expect(idempotencyKey).toBeTruthy();
 
   await expect(page.locator(".bcq-toast").last()).toHaveCSS("opacity", "1");
+  await settle(page);
   const axe = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   const serious = axe.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
   expect(serious.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
@@ -171,6 +173,7 @@ test("admin confirms a member claim, rejects another with reason, and cannot dec
   expect(rejectKey).toBeTruthy();
 
   await expect(page.locator(".bcq-toast").last()).toHaveCSS("opacity", "1");
+  await settle(page);
   const axe = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   const serious = axe.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
   expect(serious.map((v) => `${v.id}: ${v.help}`)).toEqual([]);

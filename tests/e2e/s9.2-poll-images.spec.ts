@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { settle } from "./a11y";
 
 // tsconfig.node.json has no DOM lib; declare only the browser global read in page.evaluate.
 declare const document: {
@@ -134,6 +135,7 @@ test.describe("polls with images on mobile (S9.2)", () => {
     expect(tracker.getVotePayload()).toEqual({ optionIds: ["pol_img_1_o01"] });
     await expect(page.getByText("1 vote", { exact: true })).toBeVisible();
 
+    await settle(page);
     const axe = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
     const serious = axe.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
     expect(serious.map((v) => `${v.id}: ${v.help}`)).toEqual([]);

@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { settle } from "./a11y";
 
 // Block the service worker so WebKit/iPhone does not bypass page.route() after clients.claim().
 test.use({ serviceWorkers: "block" });
@@ -156,6 +157,7 @@ test("the reminder admin screen has no serious or critical axe violations", asyn
   await page.getByRole("button", { name: "New Rule" }).click();
   await expect(page.getByRole("button", { name: "{paymentRef}" })).toBeVisible();
 
+  await settle(page);
   const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   const serious = results.violations.filter(
     (v) => v.impact === "serious" || v.impact === "critical",

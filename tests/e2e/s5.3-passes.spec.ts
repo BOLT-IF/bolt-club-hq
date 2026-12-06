@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { settle } from "./a11y";
 
 test.use({ serviceWorkers: "block" });
 
@@ -196,6 +197,7 @@ test("passes screen has no serious or critical axe violations", async ({ page })
   await mockPassesApi(page);
   await page.goto("/money/passes");
   await expect(page.getByText("Thursday XD")).toBeVisible();
+  await settle(page);
   const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   const serious = results.violations.filter(
     (v) => v.impact === "serious" || v.impact === "critical",

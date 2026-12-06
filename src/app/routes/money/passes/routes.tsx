@@ -1,5 +1,6 @@
+import { lazy } from "react";
 import type { AppRoute } from "../../registry";
-import { PassesPage } from "./PassesPage";
+const PassesPage = lazy(() => import("./PassesPage").then((m) => ({ default: m.PassesPage })));
 
 const routes: readonly AppRoute[] = [
   { path: "/money/passes", component: PassesPage },

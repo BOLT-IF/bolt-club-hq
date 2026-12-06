@@ -1,7 +1,14 @@
+import { lazy } from "react";
 import type { AppRoute } from "../../registry";
-import { AdminBalances } from "./AdminBalances";
-import { AdminClubFees } from "./AdminClubFees";
-import { AdminMemberLedger } from "./AdminMemberLedger";
+const AdminBalances = lazy(() =>
+  import("./AdminBalances").then((m) => ({ default: m.AdminBalances })),
+);
+const AdminClubFees = lazy(() =>
+  import("./AdminClubFees").then((m) => ({ default: m.AdminClubFees })),
+);
+const AdminMemberLedger = lazy(() =>
+  import("./AdminMemberLedger").then((m) => ({ default: m.AdminMemberLedger })),
+);
 
 const routes: readonly AppRoute[] = [
   { path: "/admin/money", component: AdminBalances },

@@ -1,5 +1,8 @@
+import { lazy } from "react";
 import type { AppRoute } from "../../registry";
-import { AttendanceHistoryPage } from "./AttendanceHistoryPage";
+const AttendanceHistoryPage = lazy(() =>
+  import("./AttendanceHistoryPage").then((m) => ({ default: m.AttendanceHistoryPage })),
+);
 
 const route: AppRoute = { path: "/history", component: AttendanceHistoryPage };
 export default route;

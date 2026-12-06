@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { settle } from "./a11y";
 
 // S0.4: navigation, route registration, feature-flag hiding and axe. Runs on
 // desktop, iPhone and Android via the playwright.config.ts projects.
@@ -53,6 +54,7 @@ test("the shell has no serious or critical axe violations", async ({ page }) => 
   await page.goto("/");
   await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
 
+  await settle(page);
   const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   const serious = results.violations.filter(
     (v) => v.impact === "serious" || v.impact === "critical",

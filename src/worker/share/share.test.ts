@@ -164,6 +164,58 @@ describe("share OG and edge routes (S7.1)", () => {
     }
   });
 
+  it("/s/:slug backfills og:series:<slug> in KV on a miss, with a short TTL, then serves it from KV", async () => {
+    const kv = makeKv();
+    const puts: Array<{ key: string; options: unknown }> = [];
+    const put = kv.put.bind(kv) as (key: string, value: string, options?: unknown) => Promise<void>;
+    kv.put = ((key: string, value: string, options?: unknown) => {
+      puts.push({ key, options });
+      return put(key, value, options);
+    }) as typeof kv.put;
+    let lookups = 0;
+    configureShareDeps({
+      findSeriesNextBySlug: () => {
+        lookups += 1;
+        return Promise.resolve({
+          exists: true,
+          seriesTitle: "Thursday Club",
+          event: {
+            shareSlug: "thu4slug",
+            title: "Thursday Club #4",
+            format: "Mixed Doubles",
+            location: "Hall T",
+            startsAt: new Date("2027-03-18T18:00:00.000Z"),
+            endsAt: new Date("2027-03-18T19:30:00.000Z"),
+            status: "scheduled",
+          },
+        });
+      },
+    });
+
+    try {
+      const app = createApp();
+      const first = await app.request("https://club.example/s/thu-club", undefined, {
+        ...env,
+        KV: kv,
+      });
+      expect(first.status).toBe(200);
+      expect(await first.text()).toContain("Thursday Club #4");
+      expect(lookups).toBe(1);
+      expect(puts).toEqual([{ key: "og:series:thu-club", options: { expirationTtl: 60 } }]);
+      expect(await kv.get("og:series:thu-club")).not.toBeNull();
+
+      const second = await app.request("https://club.example/s/thu-club", undefined, {
+        ...env,
+        KV: kv,
+      });
+      expect(second.status).toBe(200);
+      expect(await second.text()).toContain("Thursday Club #4");
+      expect(lookups).toBe(1);
+    } finally {
+      configureShareDeps({});
+    }
+  });
+
   it("production publishOg writes og:event:<slug> JSON to KV (not a no-op)", async () => {
     const kv = makeKv();
     const port = eventsDeps().publishOg({ ...env, KV: kv });

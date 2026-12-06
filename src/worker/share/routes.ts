@@ -68,11 +68,22 @@ async function readKvSnapshot(c: Context<AppEnv>, key: string): Promise<OgEventD
   }
 }
 
-async function writeKvSnapshot(c: Context<AppEnv>, event: OgEventData): Promise<void> {
+/**
+ * Series snapshots point at "the next open event", which changes as time passes and nothing
+ * invalidates them, so they expire quickly (60s is Workers KV's minimum TTL).
+ */
+const SERIES_SNAPSHOT_TTL_SECONDS = 60;
+
+async function writeKvSnapshot(
+  c: Context<AppEnv>,
+  key: string,
+  event: OgEventData,
+  options?: KVNamespacePutOptions,
+): Promise<void> {
   const kv = (c.env as { KV?: KVNamespace } | undefined)?.KV;
   if (!kv) return;
   try {
-    await kv.put(eventOgKey(event.shareSlug), ogSnapshot(event));
+    await kv.put(key, ogSnapshot(event), options);
   } catch {
     // Best-effort KV backfill on read miss.
   }
@@ -147,7 +158,7 @@ export function createShareServeApp(): Hono<AppEnv> {
             "We couldn't find that event. The link may be old or mistyped.",
           );
         }
-        await writeKvSnapshot(c, dbHit);
+        await writeKvSnapshot(c, eventOgKey(dbHit.shareSlug), dbHit);
         return htmlResponse(baseHtml, eventMeta(dbHit, url), 200);
       } catch {
         return htmlResponse(baseHtml, genericMeta(url), 200);
@@ -176,6 +187,9 @@ export function createShareServeApp(): Hono<AppEnv> {
           );
         }
         if (dbHit.event) {
+          await writeKvSnapshot(c, seriesOgKey(slug), dbHit.event, {
+            expirationTtl: SERIES_SNAPSHOT_TTL_SECONDS,
+          });
           return htmlResponse(baseHtml, eventMeta(dbHit.event, url), 200);
         }
         return htmlResponse(

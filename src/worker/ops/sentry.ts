@@ -39,14 +39,6 @@ export function scrubMessage(message: string): string {
   return message.replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "[email]").replace(/\d{6,}/g, "[number]");
 }
 
-/** Strips credentials from request headers before an event leaves the Worker. */
-export function scrubHeaders(headers: Record<string, string>): Record<string, string> {
-  const copy = { ...headers };
-  delete copy["authorization"];
-  delete copy["cookie"];
-  return copy;
-}
-
 /** Builds a Sentry v7 envelope: a header line, an item header line, then the event. */
 export function buildEnvelope(
   error: unknown,

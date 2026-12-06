@@ -6,7 +6,6 @@ Append-only money record (PLAN §5.2, §9). Amounts are whole kronor, signed: **
 
 ```ts
 import { createLedgerService } from "../ledger/service";
-import { createChargePort, createReversePort } from "../ledger/ports";
 
 // Pass your transaction as `db` so the money commits or rolls back with your work.
 const ledger = createLedgerService({ db: tx, clock });
@@ -18,7 +17,7 @@ await ledger.balance(memberId);   // Σ amount
 await ledger.itemize(memberId);   // FIFO allocation: owedSek, creditSek, per-entry status
 ```
 
-`createChargePort` / `createReversePort` are the production `ChargePort` / `ReversePort` (the fakes in `test-support/fakes.ts` stay test-only; `production-wiring.test.ts` asserts no production file imports them).
+`createLedgerService` is the production money path. The `ChargePort` / `ReversePort` fakes in `test-support/fakes.ts` stay test-only; `production-wiring.test.ts` asserts no production file imports them.
 
 ## Rules
 

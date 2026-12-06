@@ -31,16 +31,6 @@ export function fillFromWaitlist(
   return { roster: { capacity: roster.capacity, confirmed, waitlist }, promoted };
 }
 
-/**
- * Adds a late RSVP after close (PLAN A5). A prepaid member goes to the top of the waitlist
- * but never bumps anyone already confirmed. An open seat goes first-come.
- */
-export function waitlistInsert(roster: Roster, candidate: Candidate, mode: AllocationMode): Roster {
-  const pool = [...roster.confirmed, ...roster.waitlist, candidate];
-  const waitlist = sortCandidates(mode, [...roster.waitlist, candidate], pool);
-  return fillFromWaitlist(mode, { ...roster, waitlist }).roster;
-}
-
 export type ClaimResult =
   | { status: "claimed"; roster: Roster }
   | { status: "rejected"; reason: "not_offered" | "host_not_confirmed" | "no_seat" };

@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { series } from "../../../db/schema";
 import { systemClock, type Clock } from "../core/clock";
 import type { Db } from "../core/db/client";
-import { getEventBySlug, nextOpenEvent, type EventRow } from "../events/model";
+import { getEventBySlug, nextOpenEventForSeries, type EventRow } from "../events/model";
 import type { OgEventData } from "./og";
 
 export interface SeriesNextResult {
@@ -53,7 +53,7 @@ const defaults: ShareDeps = {
         .from(series)
         .where(eq(series.shareSlug, slug));
       if (!found) return { exists: false, event: null };
-      const next = await nextOpenEvent(db, slug, deps.clock.now());
+      const next = await nextOpenEventForSeries(db, found.id, deps.clock.now());
       return {
         exists: true,
         seriesTitle: found.name,

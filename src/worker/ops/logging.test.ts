@@ -2,7 +2,6 @@ import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
 
 import { createLogger, type LogLine, requestIdMiddleware } from "./logging";
-import { createLaunchCounters, type CounterSink } from "./metrics";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -76,32 +75,5 @@ describe("structured logs", () => {
       ts: 1_700_000_000_000,
     });
     expect(typeof parsed.requestId).toBe("string");
-  });
-});
-
-describe("launch-metric counters", () => {
-  it("counts link-RSVP, push opt-in and claim-to-confirmation timing", () => {
-    const events: Array<{ name: string; labels?: Record<string, string>; value?: number }> = [];
-    const sink: CounterSink = {
-      increment: (name, labels) => {
-        events.push(labels === undefined ? { name } : { name, labels });
-      },
-      observe: (name, value, labels) => {
-        events.push(labels === undefined ? { name, value } : { name, value, labels });
-      },
-    };
-    const counters = createLaunchCounters(sink);
-
-    counters.linkRsvp("rsvped");
-    counters.linkRsvp("viewed");
-    counters.pushOptIn(true);
-    counters.claimToConfirmation(4_500);
-
-    expect(events).toEqual([
-      { name: "launch.link_rsvp", labels: { outcome: "rsvped" } },
-      { name: "launch.link_rsvp", labels: { outcome: "viewed" } },
-      { name: "launch.push_opt_in", labels: { opted_in: "true" } },
-      { name: "launch.claim_to_confirmation_ms", value: 4_500, labels: {} },
-    ]);
   });
 });

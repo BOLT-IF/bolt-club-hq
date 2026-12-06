@@ -5,7 +5,6 @@ import {
   allocate,
   claimOffer,
   promote,
-  waitlistInsert,
   type AllocationMode,
   type Candidate,
   type Roster,
@@ -165,30 +164,6 @@ describe("allocation properties", () => {
         const expected = sortCandidates("instant", members).slice(0, capacity);
         expect(roster.confirmed).toEqual(expected);
       }),
-      { numRuns: RUNS },
-    );
-  });
-
-  it("a late RSVP inserted after close keeps the waitlist sorted and never bumps a confirmed candidate", () => {
-    fc.assert(
-      fc.property(
-        scenarioArb,
-        modeArb,
-        fc.record({
-          tier: fc.constantFrom(1 as const, 2 as const),
-          requestedAt: fc.integer({ min: 0, max: 60 }),
-        }),
-        ({ capacity, candidates }, mode, late) => {
-          const roster = allocate({ mode, capacity, candidates });
-          const result = waitlistInsert(roster, member("late", late.tier, late.requestedAt), mode);
-          // Nobody already confirmed is bumped; a free seat may go to the late RSVP.
-          expect(result.confirmed.slice(0, roster.confirmed.length)).toEqual(roster.confirmed);
-          expect(result.confirmed.length).toBeLessThanOrEqual(capacity);
-          expect(result.waitlist).toEqual(
-            sortCandidates(mode, result.waitlist, [...result.confirmed, ...result.waitlist]),
-          );
-        },
-      ),
       { numRuns: RUNS },
     );
   });

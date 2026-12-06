@@ -2,7 +2,6 @@ import { useRef, useState } from "react";
 
 import { ApiError, newIdempotencyKey } from "../../../api/client";
 import { BottomSheet, Button, useToast } from "../../../components/ui";
-import { cx } from "../../../lib/cx";
 import {
   createReminderRule,
   findUnknownPlaceholders,
@@ -275,31 +274,28 @@ export function RuleForm({
           </select>
         </div>
 
-        <div className="bcq-reminder-switch-card">
-          <div className="bcq-reminder-switch__text">
+        <label className="bcq-reminder-switch-card">
+          <span className="bcq-reminder-switch__text">
             <span id="rule-enabled-label" className="bcq-reminder-switch__label">
               Enabled
             </span>
             <span id="rule-enabled-sub" className="bcq-reminder-switch__sub">
               Send automatically when conditions match
             </span>
-          </div>
-          <button
-            type="button"
+          </span>
+          <input
+            type="checkbox"
             role="switch"
-            aria-checked={form.enabled}
+            className="bcq-switch"
+            checked={form.enabled}
             aria-labelledby="rule-enabled-label"
             aria-describedby="rule-enabled-sub"
-            className={cx("bcq-reminder-toggle", form.enabled && "is-on")}
-            onClick={() => {
-              setForm((prev) => ({ ...prev, enabled: !prev.enabled }));
+            onChange={(e) => {
+              const next = e.currentTarget.checked;
+              setForm((prev) => ({ ...prev, enabled: next }));
             }}
-          >
-            <span className="bcq-reminder-toggle__track" aria-hidden="true">
-              <span className="bcq-reminder-toggle__thumb" />
-            </span>
-          </button>
-        </div>
+          />
+        </label>
 
         {form.kind === "payment_due" ? (
           <div className="bcq-reminder-field">
@@ -324,31 +320,28 @@ export function RuleForm({
           </div>
         ) : (
           <>
-            <div className="bcq-reminder-switch-card">
-              <div className="bcq-reminder-switch__text">
+            <label className="bcq-reminder-switch-card">
+              <span className="bcq-reminder-switch__text">
                 <span id="rule-at-publish-label" className="bcq-reminder-switch__label">
                   Remind When Event Opens
                 </span>
                 <span id="rule-at-publish-sub" className="bcq-reminder-switch__sub">
                   Within 7 days of start
                 </span>
-              </div>
-              <button
-                type="button"
+              </span>
+              <input
+                type="checkbox"
                 role="switch"
-                aria-checked={form.atPublish}
+                className="bcq-switch"
+                checked={form.atPublish}
                 aria-labelledby="rule-at-publish-label"
                 aria-describedby="rule-at-publish-sub"
-                className={cx("bcq-reminder-toggle", form.atPublish && "is-on")}
-                onClick={() => {
-                  setForm((prev) => ({ ...prev, atPublish: !prev.atPublish }));
+                onChange={(e) => {
+                  const next = e.currentTarget.checked;
+                  setForm((prev) => ({ ...prev, atPublish: next }));
                 }}
-              >
-                <span className="bcq-reminder-toggle__track" aria-hidden="true">
-                  <span className="bcq-reminder-toggle__thumb" />
-                </span>
-              </button>
-            </div>
+              />
+            </label>
             <div className="bcq-reminder-field">
               <label htmlFor="rule-hours">Hours Before RSVP Closes (Optional)</label>
               <input

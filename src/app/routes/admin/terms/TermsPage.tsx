@@ -13,7 +13,7 @@ import {
   BottomSheet,
   Button,
   ChevronRightIcon,
-  CompactEmptyState,
+  EmptyState,
   DisclosureSection,
   OverflowButton,
   StatusChip,
@@ -492,9 +492,9 @@ function TermsList() {
         {({ terms }) => {
           if (terms.length === 0) {
             return (
-              <CompactEmptyState title="No Terms Yet" icon={<CalendarIcon size={18} />}>
+              <EmptyState title="No Terms Yet" icon={<CalendarIcon size={18} />}>
                 Create your first term to schedule series and passes
-              </CompactEmptyState>
+              </EmptyState>
             );
           }
           const activeTerms = terms.filter((t) => t.status !== "closed");

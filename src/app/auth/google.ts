@@ -1,3 +1,5 @@
+import { detectInstallContext } from "../components/install/platform";
+
 /**
  * Google sign-in visibility. PROVISIONAL: the S0.6 device spike has not run, so we do not
  * know whether Clerk's Google flow works inside the installed iOS app (WhatsApp opens links
@@ -20,13 +22,8 @@ export function shouldShowGoogle(
   return !(hiddenInInstalledIos && client.ios && client.standalone);
 }
 
+/** Narrow view of {@link detectInstallContext}: the sign-in screen only needs iOS + standalone. */
 export function detectClient(win: Pick<Window, "navigator" | "matchMedia"> = window): ClientKind {
-  const nav = win.navigator as Navigator & { standalone?: boolean };
-  // iPadOS reports a Mac user agent, so it is told apart by touch support.
-  const ios =
-    /iPad|iPhone|iPod/.test(nav.userAgent) ||
-    (/Macintosh/.test(nav.userAgent) && nav.maxTouchPoints > 1);
-  const displayModeStandalone =
-    typeof win.matchMedia === "function" && win.matchMedia("(display-mode: standalone)").matches;
-  return { ios, standalone: nav.standalone === true || displayModeStandalone };
+  const { platform, standalone } = detectInstallContext(win);
+  return { ios: platform === "ios", standalone };
 }

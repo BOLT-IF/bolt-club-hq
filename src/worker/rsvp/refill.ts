@@ -134,6 +134,44 @@ export async function findUnreversedCharge(
 }
 
 /**
+ * Charge a seat that was just confirmed on a closed event (#137: one copy; it
+ * previously existed as capacity.ts + postclose.ts `chargeConfirmedCandidate`
+ * and claim.ts `chargeClaimed`, identical except for the guard below).
+ *
+ * `skipIfAlreadyCharged` — the postclose paths pass true: re-confirming an RSVP
+ * that was late_cancelled without being refilled must not double-charge. The
+ * capacity and claim paths keep their historical behaviour (no guard); whether
+ * the guard would ever fire there is not provably unobservable, so it stays opt-in.
+ * `keySuffix` completes the `postclose:<eventId>:` idempotency key.
+ */
+export async function chargeConfirmedCandidate(
+  tx: Tx,
+  clock: Clock,
+  e: EventRow,
+  memberId: string,
+  tier: number,
+  guestId: string | null,
+  keySuffix: string,
+  options: { skipIfAlreadyCharged?: boolean } = {},
+): Promise<void> {
+  if (e.kind === "member_oneoff" || e.adhocFee <= 0) return;
+  if (!guestId && e.kind === "series" && tier === 1) return;
+  if (options.skipIfAlreadyCharged && (await findUnreversedCharge(tx, e.id, memberId, guestId))) {
+    return;
+  }
+
+  const ledger = createLedgerService({ db: tx, clock });
+  await ledger.charge({
+    memberId,
+    amountSek: e.adhocFee,
+    reason: guestId ? "guest" : "adhoc",
+    eventId: e.id,
+    ...(guestId ? { guestId } : {}),
+    idempotencyKey: `postclose:${e.id}:${keySuffix}`,
+  });
+}
+
+/**
  * Call after an action filled `seatsFilled` seats on a closed event. Reverses the
  * earliest unreversed charge of each refill target and notifies them. Idempotent:
  * already-refilled rows are excluded, and reversal/notification keys are stable.

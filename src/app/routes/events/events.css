@@ -9,11 +9,6 @@
 .bcq-events__head .bcq-page__title {
   margin: 0;
 }
-.bcq-events__new {
-  color: var(--bcq-brand-deep);
-  font-weight: 600;
-  text-underline-offset: 3px;
-}
 .bcq-events {
   list-style: none;
   margin: 0;

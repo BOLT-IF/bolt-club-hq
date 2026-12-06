@@ -16,7 +16,7 @@ import {
   ActionSheet,
   BottomSheet,
   Button,
-  CompactEmptyState,
+  EmptyState,
   DisclosureSection,
   ErrorState,
   OverflowButton,
@@ -363,8 +363,8 @@ function ToggleSwitchRow({
   const subId = useId();
 
   return (
-    <div className="bcq-switch-row">
-      <div className="bcq-switch-row__text">
+    <label className="bcq-switch-row">
+      <span className="bcq-switch-row__text">
         <span id={labelId} className="bcq-switch-row__label">
           {label}
         </span>
@@ -373,23 +373,19 @@ function ToggleSwitchRow({
             {subtitle}
           </span>
         ) : null}
-      </div>
-      <button
-        type="button"
+      </span>
+      <input
+        type="checkbox"
         role="switch"
-        aria-checked={checked}
+        className="bcq-switch"
+        checked={checked}
         aria-labelledby={labelId}
         aria-describedby={subtitle ? subId : undefined}
-        className={cx("bcq-toggle", checked && "is-on")}
-        onClick={() => {
-          onChange(!checked);
+        onChange={(event) => {
+          onChange(event.currentTarget.checked);
         }}
-      >
-        <span className="bcq-toggle__track" aria-hidden="true">
-          <span className="bcq-toggle__thumb" />
-        </span>
-      </button>
-    </div>
+      />
+    </label>
   );
 }
 
@@ -945,9 +941,9 @@ function AdminPolls() {
           <div className="bcq-polls-section">
             <h2 className="bcq-section-subheader">Active Polls</h2>
             {activePolls.length === 0 ? (
-              <CompactEmptyState title="No Active Polls" icon={<BarChartIcon />}>
+              <EmptyState title="No Active Polls" icon={<BarChartIcon />}>
                 Tap + New Poll to ask members
-              </CompactEmptyState>
+              </EmptyState>
             ) : (
               <ul className="bcq-polls">
                 {activePolls.map((p) => (

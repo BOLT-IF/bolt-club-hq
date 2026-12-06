@@ -2,7 +2,7 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 
 import { clubSettings, event, guest, rsvp } from "../../../db/schema";
-import { promote, type Candidate, type Roster } from "../../domain/allocation";
+import { promote } from "../../domain/allocation";
 import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
 import type { Db, Tx } from "../core/db/client";
@@ -12,50 +12,31 @@ import { requireActor, requireGuard } from "../core/permissions";
 import type { PrepaidPort } from "../core/ports";
 import { canAccessEvent } from "../events/audience";
 import { rsvpTier } from "../events/oneoff-rules";
-import { createLedgerService } from "../ledger/service";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { closeDueEvents } from "./close";
 import { rsvpDeps } from "./deps";
 import { isInMaterialChangeWindow, reverseMemberEventCharges } from "./eventchange";
 import {
-  DEFAULT_GUEST_NAME,
-  MAX_GUEST_NAME,
   type EventRow,
   type GuestRow,
   type RsvpRow,
   type RsvpStatus,
   type RsvpView,
+  parseGuests,
 } from "./model";
-import { afterSeatsFilled, findUnreversedCharge } from "./refill";
+import { afterSeatsFilled, chargeConfirmedCandidate } from "./refill";
+import { ACTIVE_STATUSES, loadRoster } from "./roster";
 
 const LATE_PATH = "/events/:id/rsvp/late";
 const CANCEL_PATH = "/events/:id/rsvp/late-cancel";
 const STATUS_PATH = "/events/:id/rsvp/postclose";
 const DEFAULT_CUTOFF_MIN = 180;
 
-const ACTIVE_STATUSES = ["requested", "confirmed", "waitlisted", "offered"] as const;
 const isActive = (status: RsvpStatus) =>
   status !== "cancelled" && status !== "late_cancelled" && status !== "declined";
 
 const actorId = (c: Context<AppEnv>) => requireActor(c).id;
-
-function parseGuests(body: unknown): string[] | null {
-  if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
-  const keys = Object.keys(body);
-  if (keys.some((k) => k !== "guests")) return null;
-  const raw = (body as { guests?: unknown }).guests;
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw)) return null;
-  const names: string[] = [];
-  for (const item of raw) {
-    if (typeof item !== "string") return null;
-    const name = item.trim();
-    if (name.length > MAX_GUEST_NAME) return null;
-    names.push(name === "" ? DEFAULT_GUEST_NAME : name);
-  }
-  return names;
-}
 
 function parseCancelBody(body: unknown): { guestId?: string } | null {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
@@ -128,81 +109,6 @@ async function getCutoffMinutes(tx: Tx): Promise<number> {
   return settings?.cutoff ?? DEFAULT_CUTOFF_MIN;
 }
 
-async function loadRoster(tx: Tx, e: EventRow) {
-  const members = await tx
-    .select()
-    .from(rsvp)
-    .where(and(eq(rsvp.eventId, e.id), inArray(rsvp.status, [...ACTIVE_STATUSES])))
-    .orderBy(asc(rsvp.requestedAt), asc(rsvp.id));
-
-  const rsvpIds = members.map((m) => m.id);
-  const guests: GuestRow[] =
-    rsvpIds.length === 0
-      ? []
-      : await tx
-          .select()
-          .from(guest)
-          .where(and(inArray(guest.rsvpId, rsvpIds), inArray(guest.status, [...ACTIVE_STATUSES])))
-          .orderBy(asc(guest.requestedAt), asc(guest.id));
-
-  const confirmed: Candidate[] = [];
-  const waitlist: Candidate[] = [];
-
-  for (const m of members) {
-    const candidate: Candidate = {
-      kind: "member",
-      id: m.id,
-      tier: e.kind === "series" && m.tier === 1 ? 1 : 2,
-      requestedAt: m.requestedAt.getTime(),
-    };
-    if (m.status === "confirmed") confirmed.push(candidate);
-    else waitlist.push(candidate);
-  }
-
-  for (const g of guests) {
-    const candidate: Candidate = {
-      kind: "guest",
-      id: g.id,
-      hostId: g.rsvpId,
-      tier: 3,
-      requestedAt: g.requestedAt.getTime(),
-    };
-    if (g.status === "confirmed") confirmed.push(candidate);
-    else waitlist.push(candidate);
-  }
-
-  return {
-    roster: { capacity: e.capacity, confirmed, waitlist } satisfies Roster,
-    memberById: new Map(members.map((m) => [m.id, m])),
-    guestById: new Map(guests.map((g) => [g.id, g])),
-  };
-}
-
-async function chargeConfirmedCandidate(
-  tx: Tx,
-  clock: Clock,
-  e: EventRow,
-  memberId: string,
-  tier: number,
-  guestId: string | null,
-  keySuffix: string,
-): Promise<void> {
-  if (e.kind === "member_oneoff" || e.adhocFee <= 0) return;
-  if (!guestId && e.kind === "series" && tier === 1) return;
-  // Avoid double-charging when re-confirming an RSVP that was late_cancelled without being refilled.
-  if (await findUnreversedCharge(tx, e.id, memberId, guestId)) return;
-
-  const ledger = createLedgerService({ db: tx, clock });
-  await ledger.charge({
-    memberId,
-    amountSek: e.adhocFee,
-    reason: guestId ? "guest" : "adhoc",
-    eventId: e.id,
-    ...(guestId ? { guestId } : {}),
-    idempotencyKey: `postclose:${e.id}:${keySuffix}`,
-  });
-}
-
 async function runPromotionAndRefill(
   tx: Tx,
   clock: Clock,
@@ -244,6 +150,7 @@ async function runPromotionAndRefill(
           row.tier,
           null,
           `${row.id}:${String(now.getTime())}`,
+          { skipIfAlreadyCharged: true },
         );
 
         if (row.id !== actorRsvpId) {
@@ -272,6 +179,7 @@ async function runPromotionAndRefill(
           host.tier,
           g.id,
           `guest:${g.id}:${String(now.getTime())}`,
+          { skipIfAlreadyCharged: true },
         );
         if (host.id !== actorRsvpId) {
           await notify.notify({
@@ -417,6 +325,7 @@ export async function putLateRsvp(
         row.tier,
         null,
         `${row.id}:${String(now.getTime())}`,
+        { skipIfAlreadyCharged: true },
       );
     }
 

@@ -175,49 +175,6 @@
   color: var(--bcq-muted);
 }
 
-.bcq-reminder-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 50px;
-  min-height: var(--bcq-touch);
-  padding: 0;
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.bcq-reminder-toggle__track {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  width: 48px;
-  height: 28px;
-  border-radius: 999px;
-  background: #cbd5e1;
-  transition: background-color 160ms var(--bcq-ease);
-}
-
-.bcq-reminder-toggle__thumb {
-  position: absolute;
-  left: 3px;
-  width: 22px;
-  height: 22px;
-  border-radius: 999px;
-  background: #ffffff;
-  box-shadow: 0 1px 3px rgb(15 23 42 / 0.25);
-  transition: transform 160ms var(--bcq-ease);
-}
-
-.bcq-reminder-toggle.is-on .bcq-reminder-toggle__track {
-  background: var(--bcq-brand);
-}
-
-.bcq-reminder-toggle.is-on .bcq-reminder-toggle__thumb {
-  transform: translateX(20px);
-}
-
 .bcq-placeholders {
   display: grid;
   gap: 0.45rem;

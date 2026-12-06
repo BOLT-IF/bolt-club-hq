@@ -11,6 +11,7 @@ import {
   type RsvpView,
 } from "../../components/rsvp/api";
 import {
+  AppLink,
   Button,
   ChevronRightIcon,
   ErrorState,
@@ -19,7 +20,6 @@ import {
   type StatusTone,
 } from "../../components/ui";
 import { useFeatureFlag } from "../../lib/flags";
-import { navigate } from "../../lib/navigate";
 import { formatWhen } from "../events/format";
 import { fetchPassOffers, type MemberPass } from "../money/passes/passesApi";
 import { listPolls, type Poll } from "../polls/api";
@@ -328,30 +328,6 @@ const RSVP_CHIP: Record<
   waitlisted: { tone: "warning", label: "Waitlisted" },
   offered: { tone: "warning", label: "Spot Offered" },
 };
-
-function AppLink({
-  href,
-  className,
-  children,
-}: {
-  readonly href: string;
-  readonly className?: string;
-  readonly children: ReactNode;
-}) {
-  return (
-    <a
-      href={href}
-      className={className}
-      onClick={(event) => {
-        if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
-        event.preventDefault();
-        navigate(href);
-      }}
-    >
-      {children}
-    </a>
-  );
-}
 
 function settledValue<T>(result: PromiseSettledResult<T>, fallback: T): T {
   return result.status === "fulfilled" ? result.value : fallback;

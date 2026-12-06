@@ -17,6 +17,24 @@ export const MAX_GUEST_NAME = 60;
 /** PLAN A4: guests have a display name only. A blank name is shown as "Guest". */
 export const DEFAULT_GUEST_NAME = "Guest";
 
+/** `{ guests?: string[] }`, nothing else. Blank names become "Guest" (A4). Null when malformed. */
+export function parseGuests(body: unknown): string[] | null {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
+  const keys = Object.keys(body);
+  if (keys.some((k) => k !== "guests")) return null;
+  const raw = (body as { guests?: unknown }).guests;
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) return null;
+  const names: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") return null;
+    const name = item.trim();
+    if (name.length > MAX_GUEST_NAME) return null;
+    names.push(name === "" ? DEFAULT_GUEST_NAME : name);
+  }
+  return names;
+}
+
 export interface RsvpView {
   id: string;
   status: RsvpStatus;

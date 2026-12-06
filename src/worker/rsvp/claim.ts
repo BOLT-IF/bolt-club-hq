@@ -2,7 +2,7 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 
 import { event, guest, rsvp } from "../../../db/schema";
-import { claimOffer, type Candidate, type Roster } from "../../domain/allocation";
+import { claimOffer } from "../../domain/allocation";
 import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
 import type { Db, Tx } from "../core/db/client";
@@ -10,15 +10,14 @@ import { publishEvent } from "../core/events";
 import { idempotent } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import { canAccessEvent } from "../events/audience";
-import { createLedgerService } from "../ledger/service";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { closeDueEvents } from "./close";
 import type { EventRow, GuestRow, RsvpRow, RsvpStatus, RsvpView } from "./model";
-import { afterSeatsFilled } from "./refill";
+import { afterSeatsFilled, chargeConfirmedCandidate } from "./refill";
+import { loadRoster } from "./roster";
 
 const CLAIM_PATH = "/events/:id/claim";
-const ACTIVE_STATUSES = ["requested", "confirmed", "waitlisted", "offered"] as const;
 const isActive = (status: RsvpStatus) =>
   status !== "cancelled" && status !== "late_cancelled" && status !== "declined";
 
@@ -53,78 +52,6 @@ async function guestsOf(tx: Tx, rsvpId: string): Promise<GuestRow[]> {
     .from(guest)
     .where(eq(guest.rsvpId, rsvpId))
     .orderBy(asc(guest.requestedAt), asc(guest.id));
-}
-
-async function loadRoster(tx: Tx, e: EventRow) {
-  const members = await tx
-    .select()
-    .from(rsvp)
-    .where(and(eq(rsvp.eventId, e.id), inArray(rsvp.status, [...ACTIVE_STATUSES])))
-    .orderBy(asc(rsvp.requestedAt), asc(rsvp.id));
-
-  const rsvpIds = members.map((m) => m.id);
-  const guests: GuestRow[] =
-    rsvpIds.length === 0
-      ? []
-      : await tx
-          .select()
-          .from(guest)
-          .where(and(inArray(guest.rsvpId, rsvpIds), inArray(guest.status, [...ACTIVE_STATUSES])))
-          .orderBy(asc(guest.requestedAt), asc(guest.id));
-
-  const confirmed: Candidate[] = [];
-  const waitlist: Candidate[] = [];
-
-  for (const m of members) {
-    const candidate: Candidate = {
-      kind: "member",
-      id: m.id,
-      tier: e.kind === "series" && m.tier === 1 ? 1 : 2,
-      requestedAt: m.requestedAt.getTime(),
-    };
-    if (m.status === "confirmed") confirmed.push(candidate);
-    else waitlist.push(candidate);
-  }
-
-  for (const g of guests) {
-    const candidate: Candidate = {
-      kind: "guest",
-      id: g.id,
-      hostId: g.rsvpId,
-      tier: 3,
-      requestedAt: g.requestedAt.getTime(),
-    };
-    if (g.status === "confirmed") confirmed.push(candidate);
-    else waitlist.push(candidate);
-  }
-
-  return {
-    roster: { capacity: e.capacity, confirmed, waitlist } satisfies Roster,
-    rsvpIds,
-  };
-}
-
-async function chargeClaimed(
-  tx: Tx,
-  clock: Clock,
-  e: EventRow,
-  memberId: string,
-  tier: number,
-  guestId: string | null,
-  keySuffix: string,
-): Promise<void> {
-  if (e.kind === "member_oneoff" || e.adhocFee <= 0) return;
-  if (!guestId && e.kind === "series" && tier === 1) return;
-
-  const ledger = createLedgerService({ db: tx, clock });
-  await ledger.charge({
-    memberId,
-    amountSek: e.adhocFee,
-    reason: guestId ? "guest" : "adhoc",
-    eventId: e.id,
-    ...(guestId ? { guestId } : {}),
-    idempotencyKey: `postclose:${e.id}:${keySuffix}`,
-  });
 }
 
 async function clearRemainingOffersIfFull(
@@ -237,7 +164,7 @@ export async function claimSpot(
       }
 
       await tx.update(guest).set({ status: "confirmed" }).where(eq(guest.id, target.id));
-      await chargeClaimed(
+      await chargeConfirmedCandidate(
         tx,
         clock,
         e,
@@ -288,7 +215,7 @@ export async function claimSpot(
       .returning();
     if (!updated) throw new Error("claimSpot: update returned no row");
 
-    await chargeClaimed(
+    await chargeConfirmedCandidate(
       tx,
       clock,
       e,

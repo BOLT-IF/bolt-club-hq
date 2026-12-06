@@ -218,8 +218,8 @@ export function createLedgerService(deps: LedgerDeps): LedgerService {
     admin: { actor: CurrentMember; flagged: boolean; action: string } | null,
   ): Promise<WriteResult> {
     const id = ledgerEntryIdFor(entry.idempotencyKey);
-    // Same ON CONFLICT DO NOTHING as core/db/idempotent-insert.ts, but `createdAt` comes
-    // from the injected Clock (AGENTS rule 6) instead of the database default.
+    // ON CONFLICT DO NOTHING: concurrent retries of one key settle on one row. `createdAt`
+    // comes from the injected Clock (AGENTS rule 6), not the database default.
     const inserted = await tx
       .insert(ledgerEntry)
       .values({ ...entry, id, createdAt: clock.now() })

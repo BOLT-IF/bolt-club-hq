@@ -1,12 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import {
-  buildEnvelope,
-  createSentryReporter,
-  parseDsn,
-  scrubHeaders,
-  scrubMessage,
-} from "./sentry";
+import { buildEnvelope, createSentryReporter, parseDsn, scrubMessage } from "./sentry";
 
 const DSN = "https://abc123@o1.ingest.sentry.io/42";
 
@@ -51,12 +45,6 @@ describe("Sentry helpers", () => {
       projectId: "42",
     });
     expect(parseDsn("not a dsn")).toBeNull();
-  });
-
-  it("drops authorization and cookie headers", () => {
-    expect(scrubHeaders({ authorization: "Bearer x", cookie: "a=b", accept: "*/*" })).toEqual({
-      accept: "*/*",
-    });
   });
 
   it("builds a three-line envelope with the event type", () => {

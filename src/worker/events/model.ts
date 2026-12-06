@@ -164,10 +164,19 @@ export async function nextOpenEvent(
     .from(series)
     .where(eq(series.shareSlug, seriesSlug));
   if (!found) return null;
+  return nextOpenEventForSeries(db, found.id, now);
+}
+
+/** Same as `nextOpenEvent` for a caller that already has the series id (no second lookup). */
+export async function nextOpenEventForSeries(
+  db: Db,
+  seriesId: string,
+  now: Date,
+): Promise<EventRow | null> {
   const candidates = await db
     .select()
     .from(event)
-    .where(and(eq(event.seriesId, found.id), eq(event.status, "scheduled"), gt(event.endsAt, now)))
+    .where(and(eq(event.seriesId, seriesId), eq(event.status, "scheduled"), gt(event.endsAt, now)))
     .orderBy(asc(event.startsAt));
   return candidates.find((e) => isOpenForNext(e, now)) ?? null;
 }

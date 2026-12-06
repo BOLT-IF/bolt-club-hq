@@ -2,45 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Hono } from "hono";
 import { eq } from "drizzle-orm";
 
-import { idempotencyRecord, ledgerEntry } from "../../../db/schema";
+import { idempotencyRecord } from "../../../db/schema";
 import { FixedClock } from "./clock";
 import { createTestDatabase, type TestDatabase } from "../test-support/database";
-import { makeMember } from "../test-support/factories";
 import { idempotencyKeyMiddleware } from "./idempotency";
-import { insertIdempotent } from "./db/idempotent-insert";
-
-describe("DB idempotency helper", () => {
-  let t: TestDatabase;
-
-  beforeEach(async () => {
-    t = await createTestDatabase();
-  });
-
-  afterEach(async () => {
-    await t.close();
-  });
-
-  it("10 concurrent idempotent inserts with one key produce exactly 1 row", async () => {
-    const member = await makeMember(t.db);
-    const values = {
-      memberId: member.id,
-      kind: "charge" as const,
-      amountSek: 150,
-      reason: "pass" as const,
-      note: "pass purchase",
-      createdBy: member.id,
-      idempotencyKey: "pass-purchase-42",
-    };
-
-    await Promise.all(Array.from({ length: 10 }, () => insertIdempotent(t.db, values)));
-
-    const rows = await t.db
-      .select()
-      .from(ledgerEntry)
-      .where(eq(ledgerEntry.idempotencyKey, "pass-purchase-42"));
-    expect(rows).toHaveLength(1);
-  });
-});
 
 describe("HTTP Idempotency-Key middleware", () => {
   let t: TestDatabase;

@@ -608,6 +608,22 @@ describe("ledger service", () => {
     });
   });
 
+  it("takes a transaction as db: a rollback removes the charge", async () => {
+    const m = await makeMember(t.db);
+    await expect(
+      t.db.transaction(async (tx) => {
+        await createLedgerService({ db: tx, clock }).charge({
+          memberId: m.id,
+          amountSek: 120,
+          reason: "adhoc",
+          idempotencyKey: "tx",
+        });
+        throw new Error("close failed");
+      }),
+    ).rejects.toThrow("close failed");
+    expect(await rowsOf(m.id)).toHaveLength(0);
+  });
+
   describe("balance and itemize", () => {
     it("balance equals the sum of the member's entries and ignores other members", async () => {
       const admin = await makeMember(t.db, { role: "admin" });

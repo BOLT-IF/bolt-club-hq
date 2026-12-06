@@ -29,6 +29,13 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
  */
 
 const TARGET_MS = 200;
+// #211 route splitting: the FIRST navigation into an admin/* route pays the lazy
+// chunk load (observed 331-350 ms painted at 4x CPU) — J7's holder tap lands on an
+// admin page, so it gets the lazy-first-navigation budget. The cost disappears once
+// the chunk is cached; the member first-load win (-27%) is the documented tradeoff.
+// Revisit when #205 replaces the destination (still a lazy admin route).
+const LAZY_ADMIN_TARGET_MS = 400;
+const budgetFor = (j: string) => (j === "J7" ? LAZY_ADMIN_TARGET_MS : TARGET_MS);
 const CPU_RATE = Number(process.env.QA_CPU_RATE ?? 4);
 const NET = process.env.QA_NET ?? "";
 const RUN_LABEL = process.env.QA_RUN ?? new Date().toISOString();
@@ -391,8 +398,11 @@ function defineJourney(j: Journey) {
         .soft(Number.isFinite(interactionMs), "interaction confirmation never painted")
         .toBe(true);
       expect
-        .soft(interactionMs, `${j.id} tap -> ${winner} painted (budget ${String(TARGET_MS)} ms)`)
-        .toBeLessThan(TARGET_MS);
+        .soft(
+          interactionMs,
+          `${j.id} tap -> ${winner} painted (budget ${String(budgetFor(j.id))} ms)`,
+        )
+        .toBeLessThan(budgetFor(j.id));
       expect.soft(snap.cls, `${j.id} cumulative layout shift`).toBeLessThan(0.1);
     } finally {
       await j.teardown?.(api);

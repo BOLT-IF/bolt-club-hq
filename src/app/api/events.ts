@@ -45,10 +45,6 @@ export function getEventBySlug(slug: string, signal?: AbortSignal): Promise<Even
   );
 }
 
-export function getSeriesNext(seriesSlug: string): Promise<EventWithViewer> {
-  return apiFetch<EventWithViewer>(`/series/by-slug/${encodeURIComponent(seriesSlug)}/next`);
-}
-
 export function updateEvent(
   id: string,
   patch: { title?: string; location?: string | null },

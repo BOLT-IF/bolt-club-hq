@@ -1,5 +1,5 @@
 import "./money.css";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { ApiError } from "../../api/client";
 import {
@@ -11,8 +11,9 @@ import {
   type PaymentSettings,
 } from "../../api/ledger";
 import {
+  AppLink,
   ChevronRightIcon,
-  CompactEmptyState,
+  EmptyState,
   CopyButton,
   ErrorState,
   Skeleton,
@@ -20,7 +21,6 @@ import {
   type StatusTone,
 } from "../../components/ui";
 import { cx } from "../../lib/cx";
-import { navigate } from "../../lib/navigate";
 
 const TZ = "Europe/Stockholm";
 const eventDay = new Intl.DateTimeFormat("en-GB", {
@@ -254,30 +254,6 @@ function BalanceCard({ ledger }: { readonly ledger: MyLedger }) {
         </p>
       ) : null}
     </section>
-  );
-}
-
-function AppLink({
-  href,
-  className,
-  children,
-}: {
-  readonly href: string;
-  readonly className?: string;
-  readonly children: ReactNode;
-}) {
-  return (
-    <a
-      className={className}
-      href={href}
-      onClick={(e) => {
-        if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-        e.preventDefault();
-        navigate(href);
-      }}
-    >
-      {children}
-    </a>
   );
 }
 
@@ -561,9 +537,9 @@ export function MoneyPage() {
             Activity
           </h2>
           {state.ledger.items.length === 0 ? (
-            <CompactEmptyState title="No Activity Yet" icon={<ReceiptIcon size={18} />}>
+            <EmptyState title="No Activity Yet" icon={<ReceiptIcon size={18} />}>
               Fees appear here after an event closes
-            </CompactEmptyState>
+            </EmptyState>
           ) : (
             <ul className="bcq-money__list" aria-label="Ledger entries">
               {[...state.ledger.items].reverse().map((item) => (

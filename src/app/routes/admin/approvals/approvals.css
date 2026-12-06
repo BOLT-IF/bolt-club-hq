@@ -51,46 +51,6 @@
   opacity: 0.82;
 }
 
-.bcq-approvals__empty {
-  display: flex;
-  align-items: center;
-  gap: 0.875rem;
-  padding: 1rem;
-  border-radius: 1rem;
-  background: var(--bcq-card);
-  border: 1px solid rgb(226 232 240 / 0.85);
-  box-shadow: 0 1px 2px rgb(15 23 42 / 0.04);
-}
-
-.bcq-approvals__empty-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  width: 36px;
-  height: 36px;
-  border-radius: 0.75rem;
-  background: #ecfdf5;
-  color: #059669;
-}
-
-.bcq-approvals__empty-copy {
-  display: grid;
-  gap: 0.15rem;
-}
-
-.bcq-approvals__empty-title {
-  margin: 0;
-  font: 600 0.9375rem/1.3 var(--bcq-font);
-  color: #0f172a;
-}
-
-.bcq-approvals__empty-sub {
-  margin: 0;
-  font: 400 0.875rem/1.35 var(--bcq-font);
-  color: var(--bcq-muted);
-}
-
 .bcq-approvals__grid2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -199,86 +159,6 @@
   padding-top: 0.125rem;
 }
 
-.bcq-approvals__btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  min-height: 44px;
-  padding: 0 1rem;
-  border: none;
-  border-radius: 0.75rem;
-  font: 600 0.9rem/1.2 var(--bcq-font);
-  cursor: pointer;
-  transition:
-    background-color 140ms var(--bcq-ease),
-    transform 120ms var(--bcq-ease);
-}
-
-.bcq-approvals__btn:active {
-  transform: scale(0.98);
-}
-
-.bcq-approvals__btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.bcq-approvals__btn--primary {
-  width: 100%;
-  min-height: 46px;
-  background: var(--bcq-brand);
-  color: var(--bcq-ink);
-}
-
-.bcq-approvals__btn--primary:hover {
-  background: var(--bcq-brand-deep);
-  color: #ffffff;
-}
-
-.bcq-approvals__btn--tonal {
+.bcq-approvals__grow {
   flex: 1;
-  background: #f1f5f9;
-  color: #0f172a;
-}
-
-.bcq-approvals__btn--tonal:hover {
-  background: #e2e8f0;
-}
-
-.bcq-approvals__btn--copied {
-  flex: 1;
-  background: #ecfdf5;
-  color: #047857;
-}
-
-.bcq-approvals__btn--danger-tonal {
-  flex-shrink: 0;
-  background: #fee2e2;
-  color: #b91c1c;
-}
-
-.bcq-approvals__btn--danger-tonal:hover {
-  background: #fecaca;
-}
-
-.bcq-approvals__disclosure {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  min-height: var(--bcq-touch);
-  padding: 0.5rem 0.25rem;
-  border: none;
-  background: transparent;
-  font: 600 0.75rem/1.2 var(--bcq-font);
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--bcq-muted);
-  cursor: pointer;
-}
-
-.bcq-approvals__disclosure:hover {
-  color: #334155;
 }

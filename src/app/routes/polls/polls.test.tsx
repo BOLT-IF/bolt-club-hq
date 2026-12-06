@@ -238,13 +238,15 @@ describe("AdminPollsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /add option/i }));
     fireEvent.change(screen.getByLabelText("Option 3"), { target: { value: "Green" } });
 
-    const multiSwitch = screen.getByRole("switch", { name: /Allow Multiple Choices/i });
-    const anonSwitch = screen.getByRole("switch", { name: /Anonymous Poll/i });
-    expect(multiSwitch.getAttribute("aria-checked")).toBe("false");
+    const multiSwitch = screen.getByRole<HTMLInputElement>("switch", {
+      name: /Allow Multiple Choices/i,
+    });
+    const anonSwitch = screen.getByRole<HTMLInputElement>("switch", { name: /Anonymous Poll/i });
+    expect(multiSwitch.checked).toBe(false);
     fireEvent.click(multiSwitch);
     fireEvent.click(anonSwitch);
-    expect(multiSwitch.getAttribute("aria-checked")).toBe("true");
-    expect(anonSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(multiSwitch.checked).toBe(true);
+    expect(anonSwitch.checked).toBe(true);
 
     fireEvent.change(screen.getByLabelText(/who sees results/i), {
       target: { value: "after_close" },

@@ -4,7 +4,7 @@ import { apiFetch } from "../../../api/client";
 import {
   Button,
   ChevronRightIcon,
-  CompactEmptyState,
+  EmptyState,
   ConfirmDialog,
   StatusChip,
   useToast,
@@ -132,9 +132,9 @@ function TermDetail() {
               </div>
 
               {series.length === 0 ? (
-                <CompactEmptyState title="No Series Yet" icon={<CalendarIcon size={18} />}>
+                <EmptyState title="No Series Yet" icon={<CalendarIcon size={18} />}>
                   Add a series to schedule weekly sessions and passes
-                </CompactEmptyState>
+                </EmptyState>
               ) : (
                 <ul className="bcq-list">
                   {series.map((s) => (

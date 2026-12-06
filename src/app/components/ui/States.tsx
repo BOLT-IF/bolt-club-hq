@@ -55,8 +55,6 @@ export function EmptyState({
   );
 }
 
-export const CompactEmptyState = EmptyState;
-
 export function ErrorState({
   title = "Something Went Wrong",
   children,

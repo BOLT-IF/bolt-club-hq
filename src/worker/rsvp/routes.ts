@@ -15,12 +15,11 @@ import { rsvpDeps } from "./deps";
 import eventchangeRoutes from "./eventchange";
 import postcloseRoutes from "./postclose";
 import {
-  DEFAULT_GUEST_NAME,
-  MAX_GUEST_NAME,
   cancelRsvp,
   declineRsvp,
   getEventAttendees,
   getRsvp,
+  parseGuests,
   putRsvp,
   type RsvpResult,
 } from "./model";
@@ -28,24 +27,6 @@ import {
 const PATH = "/events/:id/rsvp";
 const DECLINE_PATH = "/events/:id/rsvp/decline";
 const ATTENDEES_PATH = "/events/:id/attendees";
-
-/** `{ guests?: string[] }`, nothing else. Blank names become "Guest" (A4). Null when malformed. */
-export function parseGuests(body: unknown): string[] | null {
-  if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
-  const keys = Object.keys(body);
-  if (keys.some((k) => k !== "guests")) return null;
-  const raw = (body as { guests?: unknown }).guests;
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw)) return null;
-  const names: string[] = [];
-  for (const item of raw) {
-    if (typeof item !== "string") return null;
-    const name = item.trim();
-    if (name.length > MAX_GUEST_NAME) return null;
-    names.push(name === "" ? DEFAULT_GUEST_NAME : name);
-  }
-  return names;
-}
 
 const actorId = (c: Context<AppEnv>) => requireActor(c).id;
 

@@ -520,8 +520,3 @@
   color: var(--bcq-muted);
   pointer-events: none;
 }
-.bcq-sheet-actions {
-  display: grid;
-  gap: 0.5rem;
-  margin-top: 0.25rem;
-}

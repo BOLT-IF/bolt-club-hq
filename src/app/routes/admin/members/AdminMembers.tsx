@@ -5,7 +5,7 @@ import { navigate } from "../../../lib/navigate";
 import {
   BottomSheet,
   Button,
-  CompactEmptyState,
+  EmptyState,
   ErrorState,
   OverflowButton,
   Skeleton,
@@ -348,11 +348,9 @@ export function AdminMembers() {
       ) : null}
 
       {state.members.length === 0 ? (
-        <CompactEmptyState title="No Members Yet">
-          Members appear here once they join
-        </CompactEmptyState>
+        <EmptyState title="No Members Yet">Members appear here once they join</EmptyState>
       ) : filtered.length === 0 ? (
-        <CompactEmptyState
+        <EmptyState
           title="No Matching Members"
           icon={<SearchIcon />}
           action={
@@ -370,7 +368,7 @@ export function AdminMembers() {
           }
         >
           Try another search term or filter
-        </CompactEmptyState>
+        </EmptyState>
       ) : (
         <ul className="bcq-members">
           {filtered.map((m) => {

@@ -4,6 +4,9 @@ import { apiFetch } from "../../../api/client";
 import {
   Button,
   ConfirmDialog,
+  CopyButton,
+  DisclosureSection,
+  EmptyState,
   ErrorState,
   Skeleton,
   StatusChip,
@@ -91,43 +94,6 @@ function PlusIcon() {
   );
 }
 
-function CopyIcon() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
-      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-    </svg>
-  );
-}
-
-function CheckIcon() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <polyline points="20 6 9 17 4 12" />
-    </svg>
-  );
-}
-
 function BanIcon() {
   return (
     <svg
@@ -143,28 +109,6 @@ function BanIcon() {
     >
       <circle cx="12" cy="12" r="10" />
       <path d="m4.9 4.9 14.2 14.2" />
-    </svg>
-  );
-}
-
-function ChevronIcon({ open }: { readonly open: boolean }) {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      style={{
-        transform: open ? "rotate(90deg)" : "rotate(0deg)",
-        transition: "transform 140ms ease",
-      }}
-      aria-hidden="true"
-    >
-      <path d="m9 18 6-6-6-6" />
     </svg>
   );
 }
@@ -255,17 +199,9 @@ export function AdminApprovals() {
           Join Requests
         </h1>
         {state.requests.length === 0 && state.directPending.length === 0 ? (
-          <div className="bcq-approvals__empty">
-            <span className="bcq-approvals__empty-icon">
-              <CheckCircleIcon />
-            </span>
-            <div className="bcq-approvals__empty-copy">
-              <p className="bcq-approvals__empty-title">No Pending Requests</p>
-              <p className="bcq-approvals__empty-sub">
-                New requests appear here and in your inbox.
-              </p>
-            </div>
-          </div>
+          <EmptyState title="No Pending Requests" icon={<CheckCircleIcon />} tone="success">
+            New requests appear here and in your inbox.
+          </EmptyState>
         ) : null}
         {state.requests.length > 0 ? (
           <ul className="bcq-approvals__list">
@@ -402,8 +338,6 @@ function Invites({
   const [maxUses, setMaxUses] = useState("10");
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [showPast, setShowPast] = useState(false);
 
   async function submit(event: SyntheticEvent) {
     event.preventDefault();
@@ -419,19 +353,6 @@ function Invites({
       toast.show("Use 1 to 90 days and 1 to 1000 uses.", "danger");
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function copyLink(url: string, key: string) {
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopiedKey(key);
-      toast.show("Invite link copied", "success");
-      window.setTimeout(() => {
-        setCopiedKey((current) => (current === key ? null : current));
-      }, 2000);
-    } catch {
-      toast.show("Couldn't copy automatically — select the link to copy it.", "danger");
     }
   }
 
@@ -483,14 +404,10 @@ function Invites({
             />
           </div>
         </div>
-        <button
-          type="submit"
-          className="bcq-approvals__btn bcq-approvals__btn--primary"
-          disabled={busy}
-        >
+        <Button type="submit" block disabled={busy}>
           <PlusIcon />
           <span>Create Invite Link</span>
-        </button>
+        </Button>
 
         {created ? (
           <div className="bcq-field">
@@ -508,20 +425,12 @@ function Invites({
               aria-describedby="invite-link-hint"
             />
             <div className="bcq-approvals__actions">
-              <button
-                type="button"
-                className={
-                  copiedKey === "created"
-                    ? "bcq-approvals__btn bcq-approvals__btn--copied"
-                    : "bcq-approvals__btn bcq-approvals__btn--tonal"
-                }
-                onClick={() => {
-                  void copyLink(created, "created");
-                }}
-              >
-                {copiedKey === "created" ? <CheckIcon /> : <CopyIcon />}
-                <span>{copiedKey === "created" ? "Copied" : "Copy Invite Link"}</span>
-              </button>
+              <CopyButton
+                value={created}
+                label="Copy Invite Link"
+                toastMessage="Invite link copied"
+                className="bcq-approvals__grow"
+              />
             </div>
             <p id="invite-link-hint" className="bcq-field__hint">
               Copy it and send it to the person you&apos;re inviting.
@@ -537,7 +446,6 @@ function Invites({
             {activeInvites.map((inv) => {
               const label = `Invite used ${String(inv.uses)} of ${String(inv.maxUses)}`;
               const pct = Math.min(100, Math.round((inv.uses / Math.max(1, inv.maxUses)) * 100));
-              const copied = copiedKey === inv.id;
               return (
                 <li key={inv.id} className="bcq-approvals__card" aria-label={label}>
                   <div className="bcq-approvals__row-top">
@@ -556,30 +464,21 @@ function Invites({
                     </time>
                   </p>
                   <div className="bcq-approvals__actions">
-                    <button
-                      type="button"
-                      className={
-                        copied
-                          ? "bcq-approvals__btn bcq-approvals__btn--copied"
-                          : "bcq-approvals__btn bcq-approvals__btn--tonal"
-                      }
-                      onClick={() => {
-                        void copyLink(inviteUrl(inv.token), inv.id);
-                      }}
-                    >
-                      {copied ? <CheckIcon /> : <CopyIcon />}
-                      <span>{copied ? "Copied" : "Copy Link"}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="bcq-approvals__btn bcq-approvals__btn--danger-tonal"
+                    <CopyButton
+                      value={inviteUrl(inv.token)}
+                      label="Copy Link"
+                      toastMessage="Invite link copied"
+                      className="bcq-approvals__grow"
+                    />
+                    <Button
+                      variant="destructive-tonal"
                       onClick={() => {
                         onRevoke(inv);
                       }}
                     >
                       <BanIcon />
                       <span>Revoke</span>
-                    </button>
+                    </Button>
                   </div>
                 </li>
               );
@@ -589,66 +488,51 @@ function Invites({
       ) : null}
 
       {pastInvites.length > 0 ? (
-        <div className="bcq-approvals__section">
-          <button
-            type="button"
-            className="bcq-approvals__disclosure"
-            aria-expanded={showPast}
-            onClick={() => {
-              setShowPast((v) => !v);
-            }}
-          >
-            <span>Past Links ({pastInvites.length})</span>
-            <ChevronIcon open={showPast} />
-          </button>
-          {showPast ? (
-            <ul className="bcq-approvals__list">
-              {pastInvites.map((inv) => {
-                const label = `Invite used ${String(inv.uses)} of ${String(inv.maxUses)}`;
-                const badge = PAST_STATE_LABEL[inv.state as Exclude<InviteRow["state"], "active">];
-                return (
-                  <li
-                    key={inv.id}
-                    className="bcq-approvals__card bcq-approvals__card--past"
-                    aria-label={label}
-                  >
-                    <div className="bcq-approvals__row-top">
-                      <p className="bcq-approvals__usage bcq-approvals__usage--past">
-                        {inv.uses} of {inv.maxUses} used
-                      </p>
-                      <span className="bcq-approvals__pill bcq-approvals__pill--muted">
-                        {badge}
-                      </span>
-                    </div>
-                    <p className="bcq-approvals__meta bcq-approvals__meta--past">
-                      {inv.state === "revoked" ? (
-                        inv.revokedAt ? (
-                          <>
-                            Revoked on{" "}
-                            <time dateTime={inv.revokedAt}>
-                              {dateFormat.format(new Date(inv.revokedAt))}
-                            </time>
-                          </>
-                        ) : (
-                          "Link revoked"
-                        )
-                      ) : inv.state === "expired" ? (
+        <DisclosureSection label={`Past Links (${String(pastInvites.length)})`}>
+          <ul className="bcq-approvals__list">
+            {pastInvites.map((inv) => {
+              const label = `Invite used ${String(inv.uses)} of ${String(inv.maxUses)}`;
+              const badge = PAST_STATE_LABEL[inv.state as Exclude<InviteRow["state"], "active">];
+              return (
+                <li
+                  key={inv.id}
+                  className="bcq-approvals__card bcq-approvals__card--past"
+                  aria-label={label}
+                >
+                  <div className="bcq-approvals__row-top">
+                    <p className="bcq-approvals__usage bcq-approvals__usage--past">
+                      {inv.uses} of {inv.maxUses} used
+                    </p>
+                    <span className="bcq-approvals__pill bcq-approvals__pill--muted">{badge}</span>
+                  </div>
+                  <p className="bcq-approvals__meta bcq-approvals__meta--past">
+                    {inv.state === "revoked" ? (
+                      inv.revokedAt ? (
                         <>
-                          Expired{" "}
-                          <time dateTime={inv.expiresAt}>
-                            {dateFormat.format(new Date(inv.expiresAt))}
+                          Revoked on{" "}
+                          <time dateTime={inv.revokedAt}>
+                            {dateFormat.format(new Date(inv.revokedAt))}
                           </time>
                         </>
                       ) : (
-                        `All ${String(inv.maxUses)} uses claimed`
-                      )}
-                    </p>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : null}
-        </div>
+                        "Link revoked"
+                      )
+                    ) : inv.state === "expired" ? (
+                      <>
+                        Expired{" "}
+                        <time dateTime={inv.expiresAt}>
+                          {dateFormat.format(new Date(inv.expiresAt))}
+                        </time>
+                      </>
+                    ) : (
+                      `All ${String(inv.maxUses)} uses claimed`
+                    )}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
+        </DisclosureSection>
       ) : null}
     </section>
   );

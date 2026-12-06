@@ -2,6 +2,12 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-06: Standing hourly payment_due re-scan (#199)
+
+- **Decision:** While any enabled `payment_due` rule exists, the reminders tick arms the scheduler for a re-scan 60 minutes out (`PAYMENT_RESCAN_MIN`, `markDue` keeps the earlier value so event wake-ups are never delayed). Payment reminders now land within ~70 min of a balance crossing (day) instead of up to 24 h.
+- **Reason:** F-I2-005: payment rules had no wake-up source, so a charge crossing a threshold between runs waited for the next unrelated event wake-up or the 24 h maintenance run (measured 6–24 h late). A wake-up on the write itself cannot work: crossings arrive through model-layer calls and raw operations that never touch a route — the simulated-week probe drives exactly those. A standing cadence catches every crossing source uniformly. A 20-min cadence was measured at 622 KV writes/day (over the 500/day alert) and rejected; 60 min measures ~430/day total with idle ticks still outnumbering due runs.
+- **Changes:** `src/worker/reminders/tick.ts` (re-scan arming), `service.ts` (`PAYMENT_RESCAN_MIN`, `hasPaymentRule`), CI tests in `reminders.db.test.ts` (rule gating + arming), `tests/qa/simulated-week.db.test.ts` (payment SLA = one cadence + 75 min slack; next_due-writes bound recalibrated 60→100/day for the standing cadence). All three weeks 33/33 green; the three payment_due evidence tests that were red since I2 now pass.
+
 ## 2026-12-05: Waived debt is never reversed back into credit (F-I2-001 / #198)
 
 - **Decision:** Two guards, one per leg of the bug the I2 conservation fuzz found. (1) Pass revocation reverses only the part of the pass charge NOT covered by waivers — `waiverCoverSek` (a new domain function mirroring the FIFO itemization walk exactly, shared preprocessing so it cannot drift) computes the waiver kronor that landed on the charge, and `ledger.reverse` accepts an optional `amountSek` for a partial reversal (new `planPartialReversal`; a partial reversal does not cancel its target in the itemization, so it behaves as ordinary credit). Payments, by contrast, are still reversed in full and become credit that the Option A retro charges offset. (2) An entry-targeted waiver (`{type:"waiver", entryId}`) is capped at the charge's OUTSTANDING part — a charge already covered by other credit is refused with 409 `not_waivable` ("charge already covered"), and a partly covered charge is waived only for the remainder.

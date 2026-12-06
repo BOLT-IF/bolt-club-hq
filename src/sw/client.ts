@@ -87,7 +87,10 @@ function showStaleBadge(): void {
   }
   const badge = document.createElement("span");
   badge.setAttribute("data-testid", BADGE_TEST_ID);
-  badge.textContent = "Offline: showing saved data";
+  // #206 (honest copy): the SW caches /api/v1/config only — no member data is
+  // available offline — so the badge must not claim "saved data". Cache-own-data
+  // is a possible future contract (private devices confirmed); until then, truth.
+  badge.textContent = "You're offline";
   badge.style.cssText =
     "position:fixed;top:8px;right:8px;padding:4px 8px;border-radius:999px;background:#ffc439;color:#111;font:12px system-ui,sans-serif;z-index:2147483647";
   document.body.append(badge);

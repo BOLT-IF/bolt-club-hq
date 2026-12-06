@@ -16,20 +16,38 @@ export function Profile() {
   const [rosterName, setRosterName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // #207: a retry affordance on the error state (was a dead end offline).
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    let cancelled = false;
     apiFetch<Me>("/me/profile")
       .then((data) => {
+        if (cancelled) return;
         setMe(data);
         setDisplayName(data.displayName);
         setRosterName(data.rosterName ?? "");
       })
       .catch(() => {
-        setFailed(true);
+        if (!cancelled) {
+          setFailed(true);
+        }
       });
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [attempt]);
 
-  if (failed) return <ErrorState title="Couldn't Load Your Profile" />;
+  if (failed)
+    return (
+      <ErrorState
+        title="Couldn't Load Your Profile"
+        onRetry={() => {
+          setFailed(false);
+          setAttempt((n) => n + 1);
+        }}
+      />
+    );
   if (!me) return <Skeleton label="Loading profile" />;
 
   async function save(event: SyntheticEvent) {

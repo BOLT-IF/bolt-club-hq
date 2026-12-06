@@ -20,6 +20,8 @@ type State =
 export function EventDetailPage() {
   const { slug = "" } = useRouteParams();
   const [state, setState] = useState<State>({ kind: "loading" });
+  // #207: a retry affordance on the error state (was a dead end offline).
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -48,7 +50,7 @@ export function EventDetailPage() {
     return () => {
       cancelled = true;
     };
-  }, [slug]);
+  }, [slug, attempt]);
 
   if (state.kind === "loading") return <Skeleton label="Loading event" />;
   if (state.kind === "missing") {
@@ -87,7 +89,16 @@ export function EventDetailPage() {
       </EmptyState>
     );
   }
-  if (state.kind === "error") return <ErrorState>We couldn&apos;t load this event.</ErrorState>;
+  if (state.kind === "error")
+    return (
+      <ErrorState
+        onRetry={() => {
+          setAttempt((n) => n + 1);
+        }}
+      >
+        We couldn&apos;t load this event.
+      </ErrorState>
+    );
 
   const { event, viewer } = state;
   const formatText =

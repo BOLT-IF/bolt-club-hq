@@ -2,6 +2,12 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-06: Capacity-raise refund — full-event rule with a cancel-time stamp (#197)
+
+- **Decision (Ashok, 2026-12-06):** when an admin raises a closed event's capacity above the original and waitlisted members are promoted, an unrefilled late-canceller is refunded **only if the seat was genuinely re-sold**: final capacity must EXCEED the capacity in effect when they cancelled (stamped on the rsvp row as `cancelledAtCapacity`, migration 0011), AND demand must exceed supply (the refill engine's existing bound — an empty seat after the raise means nobody took the canceller's seat and the fee stands).
+- **Why a stamp:** the S4.4b rule (a raise that merely RESTORES an earlier reduction must not refund — the promoted member is returning to their own seat) is enforced by comparing final capacity against the cancel-time capacity; 2 < 3 -> no refund. Unstamped rows (pre-migration cancels, test fixtures) are ineligible on the raise path — conservative by default. Guest seats have no stamp and stay ineligible on raises.
+- **Changes:** migration `0011_rsvp_cancelled_at_capacity`; `lateCancelRsvp` stamps the host cancel; the refill engine (`afterSeatsFilled`) gains `fromCapacityRaise` eligibility filtering; `capacity.ts` calls it after closed-raise auto-promotions. `privacy/export.ts` exports the new column (schema-driven PII test). Tests: refund-when-full, no-refund-with-empty-seat, and the S4.4b restore case (all 7 capacity tests green); full four-project battery green; the QA probe suite is 84/84.
+
 ## 2026-12-06: Route-level code splitting via React.lazy (#191)
 
 - **Decision:** Route components load lazily through `React.lazy` + a `<Suspense fallback={<Skeleton/>}>` in AppRoot: all `admin/*` routes, `/admin/polls`, and the member money/passes/claims/privacy/new-event routes. Home, events, inbox, share, join and install stay eager. The route module contract (`AppRoute` with `component`) is unchanged — the lazy conversion happens inside each `routes.tsx`.

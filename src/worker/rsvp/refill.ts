@@ -37,6 +37,8 @@ export interface RefillCandidate {
   memberId: string;
   /** Effective cancellation instant, epoch ms. */
   at: number;
+  /** Capacity in effect at cancel time (member rows, #197); null when unstamped. */
+  cancelledAtCapacity: number | null;
 }
 
 export function selectRefillTargets(
@@ -76,12 +78,14 @@ async function loadCandidates(tx: Tx, eventId: string): Promise<RefillCandidate[
       id: row.id,
       memberId: row.memberId,
       at: (row.cancelledAt ?? row.requestedAt).getTime(),
+      cancelledAtCapacity: row.cancelledAtCapacity,
     })),
     ...cancelledGuests.map(({ guest: g, memberId, hostCancelledAt }) => ({
       kind: "guest" as const,
       id: g.id,
       memberId,
       at: (g.cancelledAt ?? hostCancelledAt ?? g.requestedAt).getTime(),
+      cancelledAtCapacity: null,
     })),
   ];
 }
@@ -133,15 +137,30 @@ export async function findUnreversedCharge(
  * Call after an action filled `seatsFilled` seats on a closed event. Reverses the
  * earliest unreversed charge of each refill target and notifies them. Idempotent:
  * already-refilled rows are excluded, and reversal/notification keys are stable.
+ *
+ * `fromCapacityRaise` (#197) restricts member candidates to those whose
+ * `cancelledAtCapacity` stamp is below the FINAL capacity: a raise refunds only
+ * when the seat was genuinely re-sold (capacity above what it was at the cancel),
+ * never when it merely restores an earlier reduction (the S4.4b rule). Unstamped
+ * rows (cancels that predate the stamp, or test fixtures) are ineligible on the
+ * raise path — conservative by default.
  */
 export async function afterSeatsFilled(
   tx: Tx,
   clock: Clock,
   e: EventRow,
   seatsFilled: number,
+  options: { fromCapacityRaise?: boolean } = {},
 ): Promise<void> {
   if (seatsFilled <= 0) return;
-  const candidates = await loadCandidates(tx, e.id);
+  let candidates = await loadCandidates(tx, e.id);
+  if (options.fromCapacityRaise) {
+    candidates = candidates.filter((c) =>
+      c.kind === "guest"
+        ? false // guest seats have no capacity stamp; the raise path stays conservative
+        : c.cancelledAtCapacity !== null && e.capacity > c.cancelledAtCapacity,
+    );
+  }
   if (candidates.length === 0) return;
 
   const freeSpots = Math.max(0, e.capacity - (await confirmedCount(tx, e.id)));

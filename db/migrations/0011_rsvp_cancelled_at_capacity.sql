@@ -1,0 +1,1 @@
+ALTER TABLE "rsvp" ADD COLUMN "cancelled_at_capacity" integer;

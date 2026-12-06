@@ -537,6 +537,10 @@ export async function lateCancelRsvp(
       .set({
         status: hostWasConfirmed && !freeWindow ? "late_cancelled" : "cancelled",
         cancelledAt: now,
+        // #197: stamp the capacity in effect at cancel time. A later capacity raise
+        // refunds this member only if final capacity EXCEEDS this stamp — the seat
+        // was genuinely re-sold (an extra court), not restored from a reduction.
+        ...(hostWasConfirmed && !freeWindow ? { cancelledAtCapacity: e.capacity } : {}),
       })
       .where(eq(rsvp.id, row.id))
       .returning();

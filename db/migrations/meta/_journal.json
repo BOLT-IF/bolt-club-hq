@@ -78,6 +78,13 @@
       "when": 1796303362472,
       "tag": "0010_rsvp_unique_index",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796561741713,
+      "tag": "0011_rsvp_cancelled_at_capacity",
+      "breakpoints": true
     }
   ]
 }

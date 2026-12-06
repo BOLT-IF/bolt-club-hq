@@ -19,7 +19,7 @@ One page that routes you to the right doc. Read this and `AGENTS.md`, then open 
 | `CHECKPOINT.md` | 12 KB | Missing work, human-blocked items, decisions to confirm |
 | `PLAN.md` | 33 KB | Product and technical plan v3: roles, domain model, rules, architecture |
 | `STORIES.md` | 37 KB | Epics, stories, Owns lists, tests-first lists, definition of done |
-| `DECISIONS.md` | 135 KB | Append-only decision log, newest first (see archive policy below) |
+| `DECISIONS.md` | 40 KB (cap) | Append-only decision log, newest first — under the 40 KB cap; older entries in docs/history/decisions-archive-2026-12.md (see archive policy below) |
 | `PWA_UI_Rules.md` | 13 KB | Mobile PWA tokens, button tiers, spacing, empty states |
 | `FOLLOWUPS.md` | 14 KB | Register of small deferred items |
 | `WORKER-BRIEF.md` | 7 KB | Brief for story agents |
@@ -54,8 +54,8 @@ Doc, worker code (`src/worker/`), app code (`src/app/`). Area docs live in `docs
 
 ## DECISIONS archive policy
 
-- **Rule:** an entry older than 60 days moves to `docs/history/decisions-YYYY.md` (YYYY = the entry's year), verbatim, newest first. Keep a one-line pointer in `DECISIONS.md`'s header.
-- **Size cap:** if the live file is still over 40 KB after that, archive the oldest entries until it is under 40 KB.
+- **Rule (#192, updated 2026-12-06):** the 60-day rule never bites on a young log (the oldest entry was 12 days old when this policy was first applied). The operative rule is the **~40 KB size cap** below; the 60-day rule remains for genuinely old entries.
+- **Size cap:** archive the oldest entries (verbatim, newest first) until the live file is under 40 KB, into `docs/history/decisions-archive-YYYY-MM.md`. Applied 2026-12-06: 50 entries → `docs/history/decisions-archive-2026-12.md`; DECISIONS.md is now 40 KB.
 - **Never archive** an entry that a still-open item or code comment cites by title; leave it, and fix the citation first.
 - **When:** at each iteration close (or the first merge of a month). Archiving is a docs-only PR.
 - **Agents:** never read `docs/history/`; use `grep` on it only when a live entry points there.

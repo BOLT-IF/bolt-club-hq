@@ -67,6 +67,8 @@ function Detail() {
   const [choice, setChoice] = useState<string[]>([]);
   const [message, setMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  // #207: a retry affordance on the error state (was a dead end offline).
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -83,13 +85,22 @@ function Detail() {
     return () => {
       cancelled = true;
     };
-  }, [id]);
+  }, [id, attempt]);
 
   if (state.kind === "loading") return <Skeleton label="Loading poll" />;
   if (state.kind === "missing") {
     return <EmptyState title="We couldn't find that poll">It may have been removed.</EmptyState>;
   }
-  if (state.kind === "error") return <ErrorState>We couldn&apos;t load this poll.</ErrorState>;
+  if (state.kind === "error")
+    return (
+      <ErrorState
+        onRetry={() => {
+          setAttempt((n) => n + 1);
+        }}
+      >
+        We couldn&apos;t load this poll.
+      </ErrorState>
+    );
 
   const { poll } = state;
   const toggle = (optionId: string, checked: boolean) => {

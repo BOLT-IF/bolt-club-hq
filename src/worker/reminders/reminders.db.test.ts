@@ -19,7 +19,8 @@ import type { NotificationPolicy } from "../notifications/policy";
 import { createTestDatabase, type TestDatabase } from "../test-support/database";
 import { makeLedgerEntry, makeMember } from "../test-support/factories";
 import routes from "./routes";
-import { runReminders } from "./service";
+import { tickHooks } from "../scheduler/registry";
+import { hasPaymentRule, PAYMENT_RESCAN_MIN, runReminders } from "./service";
 
 const testEnv = { ENV: "test" } as unknown as Cloudflare.Env;
 const DAY_MS = 86_400_000;
@@ -389,5 +390,85 @@ describe("reminders engine (S6.5a)", () => {
       expect(sentTo).toEqual([invited.id]);
       expect(sentTo).not.toContain(outsider.id);
     });
+  });
+});
+
+describe("payment re-scan cadence (#199)", () => {
+  let t: TestDatabase;
+  let clock: FixedClock;
+
+  beforeEach(async () => {
+    t = await createTestDatabase();
+    clock = new FixedClock("2027-03-01T09:00:00Z");
+    configureRequestDeps({ db: () => Promise.resolve(t.db), clock });
+  });
+
+  afterEach(async () => {
+    configureRequestDeps({});
+    await t.close();
+  });
+
+  const kvStore = () => {
+    const store = new Map<string, string>();
+    return {
+      store,
+      kv: {
+        get: (k: string) => Promise.resolve(store.get(k) ?? null),
+        put: (k: string, v: string) => {
+          store.set(k, v);
+          return Promise.resolve();
+        },
+        delete: (k: string) => {
+          store.delete(k);
+          return Promise.resolve();
+        },
+      } as unknown as KVNamespace,
+    };
+  };
+
+  it("hasPaymentRule is true only for enabled payment_due rules", async () => {
+    expect(await hasPaymentRule(t.db)).toBe(false);
+    await t.db.insert(reminderRule).values({
+      id: "r_pay",
+      category: "payment_due",
+      params: { thresholdSek: 200 },
+      minIntervalDays: 90,
+      template: "Hi {name}, you owe {balance}",
+    });
+    expect(await hasPaymentRule(t.db)).toBe(true);
+  });
+
+  it("the reminders tick arms a re-scan ~20 min out while a payment rule exists (#199)", async () => {
+    // Importing tick.ts registers the real hook; exercise it exactly as the
+    // scheduler would.
+    await import("./tick");
+    await t.db.insert(reminderRule).values({
+      id: "r_pay",
+      category: "payment_due",
+      params: { thresholdSek: 200 },
+      minIntervalDays: 90,
+      template: "Hi {name}, you owe {balance}",
+    });
+    const { store, kv } = kvStore();
+    for (const [name, hook] of tickHooks()) {
+      if (name !== "reminders") continue;
+      await hook({ db: t.db, clock, kv, now: clock.now(), cron: "*/10 * * * *" });
+    }
+    const due = store.get("scheduler:next_due_at");
+    expect(due).toBeDefined();
+    // ~20 min after the tick's now, and never later.
+    const at = Number(due);
+    expect(at - clock.now().getTime()).toBeLessThanOrEqual(PAYMENT_RESCAN_MIN * 60_000);
+    expect(at - clock.now().getTime()).toBeGreaterThan(0);
+  });
+
+  it("without a payment rule the tick does not arm a re-scan (no event wake-up case)", async () => {
+    await import("./tick");
+    const { store, kv } = kvStore();
+    for (const [name, hook] of tickHooks()) {
+      if (name !== "reminders") continue;
+      await hook({ db: t.db, clock, kv, now: clock.now(), cron: "*/10 * * * *" });
+    }
+    expect(store.get("scheduler:next_due_at")).toBeUndefined();
   });
 });

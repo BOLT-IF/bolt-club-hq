@@ -30,6 +30,26 @@ const CATEGORY: Record<RuleKind, string> = {
   event_unrsvped: "new_events",
 };
 
+/**
+ * Minutes between payment_due re-scans while any payment rule is enabled (#199).
+ * 60 bounds payment-reminder latency to ~70 min after a balance crossing during
+ * the day (hourly at night) at ~+30 KV writes/day over the pre-#199 baseline —
+ * measured ~420-430/day total, under the docs/ops/budgets.md 500/day alert, with
+ * idle ticks still outnumbering due runs. A 20-min cadence was measured at 622
+ * writes/day and rejected (simulated-week probe, 2026-12-06).
+ */
+export const PAYMENT_RESCAN_MIN = 60;
+
+/** True when any enabled payment_due rule exists — gates the #199 re-scan cadence. */
+export async function hasPaymentRule(db: Db | Tx): Promise<boolean> {
+  const rows = await db
+    .select({ id: reminderRule.id })
+    .from(reminderRule)
+    .where(and(eq(reminderRule.enabled, true), eq(reminderRule.category, "payment_due")))
+    .limit(1);
+  return rows.length > 0;
+}
+
 export function toRule(row: Row): ReminderRule {
   return {
     id: row.id,

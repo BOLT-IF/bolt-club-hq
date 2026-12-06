@@ -2,6 +2,11 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-06: Route-level code splitting via React.lazy (#191)
+
+- **Decision:** Route components load lazily through `React.lazy` + a `<Suspense fallback={<Skeleton/>}>` in AppRoot: all `admin/*` routes, `/admin/polls`, and the member money/passes/claims/privacy/new-event routes. Home, events, inbox, share, join and install stay eager. The route module contract (`AppRoute` with `component`) is unchanged — the lazy conversion happens inside each `routes.tsx`.
+- **Reason:** I5 measured the single 183.6 KB gz chunk (eager `import.meta.glob` in `registry.ts`) at 60.2 KB react + 30.3 KB Clerk + 37.3 KB admin routes that members never open. First-load JS is now **134.7 KB gz (JS+CSS 143 KB, −27%)**, beating the ~150 KB target; 36 chunks emitted.
+- **Consequences handled in the same PR:** (1) Two UI tests needed `findByText` (lazy pages resolve async). (2) Lazy pages mount — and fetch — AFTER the service worker claims the client, which exposed the known WebKit `page.route()` bypass in `s5.2-member-money`/`s7.1-share` (previously they won the race); both now set `serviceWorkers: "block"` like the other mocking specs. (3) Every lazy mount restarts the 180-220 ms entrance fade, making the flaky a11y gate (#189) fire reliably; the I3 root-cause fix — `settle(page)` before every axe scan (`tests/e2e/a11y.ts`) — is applied to all nine axe specs, closing the flake class. `tsconfig.node.json` gains the DOM lib (tests/e2e is browser-context code). SW install bytes are unchanged (precache grows 16→62 entries, ~same total).
 > Archive policy (#192): newest entries stay here under a ~40 KB cap; older entries move to
 > `docs/history/decisions-archive-2026-12.md`. Linked from `docs/INDEX.md`.
 ## 2026-12-06: Standing hourly payment_due re-scan (#199)

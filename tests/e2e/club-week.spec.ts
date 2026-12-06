@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { settle } from "./a11y";
 
 // WebKit's service worker bypasses Playwright page.route() once sw.js claims the client.
 test.use({ serviceWorkers: "block" });
@@ -217,6 +218,7 @@ test("club-week mobile journey across Home, Money, and Polls has zero serious ax
   await expect(page.getByText("120 kr")).toBeVisible();
   await expect(page.getByText("New shuttle brand?")).toBeVisible();
 
+  await settle(page);
   const homeAxe = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   expect(
     homeAxe.violations

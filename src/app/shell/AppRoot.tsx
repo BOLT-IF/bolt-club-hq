@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, Suspense } from "react";
 
 import { apiFetch } from "../api/client";
 import { fetchNotifications, subscribeInboxUnread } from "../api/notifications";
@@ -147,7 +147,9 @@ export function AppRoot() {
           isSignedIn={viewer.isSignedIn}
         >
           {Page ? (
-            <Page />
+            <Suspense fallback={<Skeleton label="Loading" />}>
+              <Page />
+            </Suspense>
           ) : path === "/admin" ? (
             viewer.loaded ? (
               <AdminIndex isAdmin={viewer.isAdmin} />

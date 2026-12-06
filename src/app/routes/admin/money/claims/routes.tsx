@@ -1,5 +1,8 @@
+import { lazy } from "react";
 import type { AppRoute } from "../../../registry";
-import { AdminClaimsPage } from "./AdminClaimsPage";
+const AdminClaimsPage = lazy(() =>
+  import("./AdminClaimsPage").then((m) => ({ default: m.AdminClaimsPage })),
+);
 
 const route: AppRoute = { path: "/admin/money/claims", component: AdminClaimsPage };
 export default route;

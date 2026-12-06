@@ -1,5 +1,9 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { settle } from "./a11y";
+// WebKit.s service worker bypasses page.route() once sw.js claims the client — and
+// since route splitting (#191) the lazy pages mount (and fetch) after the claim.
+test.use({ serviceWorkers: "block" });
 
 // S5.2: the member Money screen. The API is mocked with page.route (like shell.spec.ts).
 // The server-side "another member's ledger is 403" rule is covered against Postgres in
@@ -185,6 +189,7 @@ test("the money screen has no serious or critical axe violations", async ({ page
   await page.goto("/money");
   await expect(page.getByText("90 kr", { exact: true })).toBeVisible();
   await expect(page.getByText("BOLT-ALEX")).toBeVisible();
+  await settle(page);
   const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   const serious = results.violations.filter(
     (v) => v.impact === "serious" || v.impact === "critical",

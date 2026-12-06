@@ -116,10 +116,11 @@ describe("admin payment claims queue", () => {
     configureApiClient({});
   });
 
-  it("is gated on the money feature flag", () => {
+  it("is gated on the money feature flag", async () => {
     stubAdminClaimsApi();
     renderAdminClaims(false);
-    expect(screen.getByText(/not switched on yet/i)).toBeTruthy();
+    // The page is lazy-loaded (route splitting, #191): await it instead of a sync query.
+    expect(await screen.findByText(/not switched on yet/i)).toBeTruthy();
   });
 
   it("shows pending claims with balance, payment reference, and disables/explains own claims", async () => {

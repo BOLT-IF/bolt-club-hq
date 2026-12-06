@@ -1,7 +1,8 @@
+import { lazy } from "react";
 import type { AppRoute } from "../../registry";
-import { SeriesPage } from "./SeriesPage";
-import { TermPage } from "./TermPage";
-import { TermsPage } from "./TermsPage";
+const SeriesPage = lazy(() => import("./SeriesPage").then((m) => ({ default: m.SeriesPage })));
+const TermPage = lazy(() => import("./TermPage").then((m) => ({ default: m.TermPage })));
+const TermsPage = lazy(() => import("./TermsPage").then((m) => ({ default: m.TermsPage })));
 
 const routes: AppRoute[] = [
   { path: "/admin/terms", component: TermsPage },

@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+import { settle } from "./a11y";
 
 const EVENT_DTO = {
   id: "evt_share_1",
@@ -96,6 +97,7 @@ test.describe("share link flows (S7.1)", () => {
     await expect(page.getByRole("heading", { name: "Thu Mixed Doubles" })).toBeVisible();
     await expect.poll(() => rsvpPutCount).toBe(1);
 
+    await settle(page);
     const axe = await new AxeBuilder({ page }).analyze();
     expect(axe.violations).toEqual([]);
   });
@@ -122,6 +124,7 @@ test.describe("share link flows (S7.1)", () => {
     await expect(joinLink).toBeVisible();
     await expect(joinLink).toHaveAttribute("href", "/join/event/k3f9xq2m");
 
+    await settle(page);
     const axe = await new AxeBuilder({ page }).analyze();
     expect(axe.violations).toEqual([]);
   });

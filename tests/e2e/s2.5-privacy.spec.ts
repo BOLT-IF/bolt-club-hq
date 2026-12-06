@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { settle } from "./a11y";
 
 // Block the service worker so WebKit/iPhone does not bypass page.route() after clients.claim().
 test.use({ serviceWorkers: "block" });
@@ -66,6 +67,7 @@ test("privacy page is reachable from More, renders notice, downloads export, and
   }
   await expect(page.getByText("Your data export is ready.")).toBeVisible();
 
+  await settle(page);
   const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   const serious = results.violations.filter(
     (v) => v.impact === "serious" || v.impact === "critical",

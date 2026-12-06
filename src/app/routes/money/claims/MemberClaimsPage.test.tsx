@@ -125,10 +125,11 @@ describe("member payment claims screen", () => {
     configureApiClient({});
   });
 
-  it("is gated on the money feature flag", () => {
+  it("is gated on the money feature flag", async () => {
     stubClaimsApi();
     renderMemberClaims(false);
-    expect(screen.getByText(/not switched on yet/i)).toBeTruthy();
+    // The page is lazy-loaded (route splitting, #191): await it instead of a sync query.
+    expect(await screen.findByText(/not switched on yet/i)).toBeTruthy();
   });
 
   it("lists the member's claims with status chips and rejection reason", async () => {

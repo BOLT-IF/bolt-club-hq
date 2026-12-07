@@ -52,7 +52,34 @@ export async function sendPushBatch(deps: SendPushDeps): Promise<SendPushResult>
   const now = deps.clock.now();
   const result: SendPushResult = { sends: 0, sent: 0, failed: 0, deferred: 0, nextDueAt: null };
 
-  // Each row needs at least one send, so `cap` rows is enough to fill the batch.
+  const dueFilter = and(
+    inArray(outboundPush.status, ["queued", "deferred"]),
+    or(isNull(outboundPush.notBefore), lte(outboundPush.notBefore, now)),
+  );
+  const hasSubscription = sql`EXISTS (
+    SELECT 1 FROM ${pushSubscription}
+    WHERE ${pushSubscription.memberId} = ${notification.memberId}
+  )`;
+
+  // Fail due rows for deviceless members in one statement so they never burn batch cap slots (#131).
+  const deviceless = await deps.db
+    .update(outboundPush)
+    .set({
+      status: "failed",
+      attempts: sql`${outboundPush.attempts} + 1`,
+    })
+    .from(notification)
+    .where(
+      and(
+        eq(notification.id, outboundPush.notificationId),
+        dueFilter,
+        sql`NOT (${hasSubscription})`,
+      ),
+    )
+    .returning({ id: outboundPush.id });
+  result.failed += deviceless.length;
+
+  // Each remaining row has >= 1 subscription, so `cap` rows is enough to fill the batch.
   const due = await deps.db
     .select({
       id: outboundPush.id,
@@ -66,12 +93,7 @@ export async function sendPushBatch(deps: SendPushDeps): Promise<SendPushResult>
     })
     .from(outboundPush)
     .innerJoin(notification, eq(notification.id, outboundPush.notificationId))
-    .where(
-      and(
-        inArray(outboundPush.status, ["queued", "deferred"]),
-        or(isNull(outboundPush.notBefore), lte(outboundPush.notBefore, now)),
-      ),
-    )
+    .where(and(dueFilter, hasSubscription))
     .orderBy(sql`${outboundPush.notBefore} asc nulls first`, asc(notification.createdAt))
     .limit(cap);
   if (due.length === 0) return { ...result, nextDueAt: await nextPushDue(deps.db, now) };

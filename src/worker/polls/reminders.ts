@@ -1,10 +1,9 @@
-import { and, eq, gt, lte } from "drizzle-orm";
+import { and, eq, gt, lte, sql } from "drizzle-orm";
 
-import { poll, pollVote } from "../../../db/schema";
+import { member, notification, poll, pollVote } from "../../../db/schema";
 import { createNotifyPort } from "../notifications/notify";
 import { registerTickHook, type TickContext } from "../scheduler/registry";
 import { markDue } from "../scheduler/schedule";
-import { activeMemberIds } from "./model";
 
 /** PLAN §10: "Poll closing: 24h before." */
 export const CLOSING_REMINDER_MS = 24 * 60 * 60 * 1000;
@@ -33,37 +32,41 @@ export async function runClosingReminders({
   clock,
   now,
 }: Pick<TickContext, "db" | "clock" | "now">): Promise<void> {
-  const closing = await db
-    .select()
+  const dueTargets = await db
+    .select({
+      pollId: poll.id,
+      question: poll.question,
+      memberId: member.id,
+    })
     .from(poll)
+    .innerJoin(member, eq(member.status, "active"))
     .where(
       and(
         gt(poll.closesAt, now),
         lte(poll.closesAt, new Date(now.getTime() + CLOSING_REMINDER_MS)),
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${pollVote}
+          WHERE ${pollVote.pollId} = ${poll.id}
+            AND ${pollVote.memberId} = ${member.id}
+        )`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${notification}
+          WHERE ${notification.idempotencyKey} = 'poll-closing:' || ${poll.id} || ':' || ${member.id}
+        )`,
       ),
     );
-  if (closing.length === 0) return;
-  const members = await activeMemberIds(db);
-  for (const p of closing) {
-    const voted = new Set(
-      (
-        await db
-          .selectDistinct({ memberId: pollVote.memberId })
-          .from(pollVote)
-          .where(eq(pollVote.pollId, p.id))
-      ).map((v) => v.memberId),
-    );
-    const notify = createNotifyPort({ db, clock });
-    for (const memberId of members.filter((m) => !voted.has(m))) {
-      await notify.notify({
-        memberId,
-        category: "polls",
-        title: "Poll closing soon",
-        body: p.question,
-        link: `/polls/${p.id}`,
-        idempotencyKey: `poll-closing:${p.id}:${memberId}`,
-      });
-    }
+  if (dueTargets.length === 0) return;
+
+  const notify = createNotifyPort({ db, clock });
+  for (const target of dueTargets) {
+    await notify.notify({
+      memberId: target.memberId,
+      category: "polls",
+      title: "Poll closing soon",
+      body: target.question,
+      link: `/polls/${target.pollId}`,
+      idempotencyKey: `poll-closing:${target.pollId}:${target.memberId}`,
+    });
   }
 }
 

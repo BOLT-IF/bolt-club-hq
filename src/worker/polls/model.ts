@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, or } from "drizzle-orm";
 
 import { member, poll, pollOption, pollVote } from "../../../db/schema";
 import type { CurrentMember } from "../core/ports";
@@ -12,8 +12,41 @@ export async function getPoll(db: Db | Tx, id: string): Promise<PollRow | null> 
   return row ?? null;
 }
 
-export function listPolls(db: Db): Promise<PollRow[]> {
-  return db.select().from(poll).orderBy(desc(poll.createdAt), desc(poll.id));
+export const DEFAULT_POLLS_LIMIT = 50;
+export const MAX_POLLS_LIMIT = 100;
+
+export interface PollCursor {
+  createdAt: Date;
+  id: string;
+}
+
+export async function listPolls(
+  db: Db,
+  opts: { limit?: number; cursor?: PollCursor | null } = {},
+): Promise<{ rows: PollRow[]; nextCursor: PollCursor | null }> {
+  const limit = opts.limit ?? DEFAULT_POLLS_LIMIT;
+  const cursor = opts.cursor ?? null;
+  const rows = await db
+    .select()
+    .from(poll)
+    .where(
+      cursor
+        ? or(
+            lt(poll.createdAt, cursor.createdAt),
+            and(eq(poll.createdAt, cursor.createdAt), lt(poll.id, cursor.id)),
+          )
+        : undefined,
+    )
+    .orderBy(desc(poll.createdAt), desc(poll.id))
+    .limit(limit + 1);
+
+  const hasMore = rows.length > limit;
+  const pageRows = rows.slice(0, limit);
+  const last = pageRows[pageRows.length - 1];
+  return {
+    rows: pageRows,
+    nextCursor: hasMore && last ? { createdAt: last.createdAt, id: last.id } : null,
+  };
 }
 
 /**

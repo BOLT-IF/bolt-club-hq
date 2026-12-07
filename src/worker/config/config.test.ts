@@ -1,6 +1,7 @@
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
+import "../index";
 import { flagsFromEnv } from "./flags";
 
 // Audit fix: the shell loads /api/v1/config at startup (S0.4), but no route served it,

@@ -93,16 +93,55 @@ function withinBound(work: Promise<void>, ms: number): Promise<void> {
   });
 }
 
+async function readDueState(
+  kv: KVNamespace,
+  nowMs: number,
+): Promise<{ due: boolean; maintenanceOwed: boolean; nextDue: number | null }> {
+  const [nextDue, lastRun] = await Promise.all([readNextDue(kv), readLastRun(kv)]);
+  const due = nextDue !== null && nextDue <= nowMs;
+  const maintenanceOwed = lastRun === null || nowMs - lastRun >= MAINTENANCE_EVERY_MS;
+  return { due, maintenanceOwed, nextDue };
+}
+
+async function recordTickAndAlert(
+  kv: KVNamespace,
+  deps: SchedulerDeps,
+  startedAt: Date,
+  getDb: () => Promise<Db>,
+  log: ReturnType<typeof createLogger>,
+): Promise<void> {
+  const lastTick = await readLastTick(kv);
+  await recordTick(kv, deps.clock);
+
+  if (lastTick !== null && isTickStale(lastTick, startedAt.getTime())) {
+    try {
+      await deps.alertStale(await getDb(), { lastTickAt: lastTick, now: startedAt });
+    } catch (error) {
+      log.error("scheduler.alert_failed", { message: messageOf(error) });
+    }
+  }
+}
+
+async function closeOpenedDb(opened: { db?: Db }, deps: SchedulerDeps): Promise<void> {
+  if (!opened.db) return;
+  try {
+    await deps.closeDb(opened.db);
+  } catch {
+    // The connection is gone with the isolate anyway.
+  }
+}
+
 /**
  * One scheduler tick (S6.4, PLAN §11.1):
- * 1. take the KV overlap lock; a second run while it is held is a no-op;
- * 2. record the tick (so `/healthz/ready` sees the cron alive) and raise the
- *    `admin_tasks` alert if the previous tick was stale;
- * 3. read `next_due_at` from KV; when nothing is due (and the daily maintenance is not
- *    owed) return without opening the database;
- * 4. otherwise run every hook within the time bound. A failing hook is recorded and
- *    the others still run; a failed run stays due, so the next tick retries it. A
- *    missed run needs no special case: one run serves everything that is due.
+ * 1. read `next_due_at` and `last_run_at` from KV; when nothing is due and daily
+ *    maintenance is not owed, record the tick, ping, and return without taking the KV
+ *    overlap lock or opening the database (#200);
+ * 2. otherwise take the KV overlap lock (a second run while held is a no-op), record
+ *    the tick, and raise the `admin_tasks` alert if the previous tick was stale;
+ * 3. re-check due state under the lock, then run every hook within the time bound. A
+ *    failing hook is recorded and the others still run; a failed run stays due, so the
+ *    next tick retries it. A missed run needs no special case: one run serves
+ *    everything that is due.
  */
 export async function runTick(
   controller: Pick<ScheduledController, "cron" | "scheduledTime">,
@@ -118,6 +157,29 @@ export async function runTick(
     now: () => clock.now().getTime(),
   });
 
+  const startedAt = clock.now();
+  const opened: { db?: Db; promise?: Promise<Db> } = {};
+  const getDb = (): Promise<Db> => {
+    opened.promise ??= deps.openDb(env).then((db) => {
+      opened.db = db;
+      return db;
+    });
+    return opened.promise;
+  };
+
+  // Idle fast-path (#200): skip the KV overlap lock (put + delete) when nothing is due
+  // and daily maintenance is fresh, leaving only the `ops:last_tick_at` write.
+  const initial = await readDueState(env.KV, startedAt.getTime());
+  if (!initial.due && !initial.maintenanceOwed) {
+    try {
+      await recordTickAndAlert(env.KV, deps, startedAt, getDb, log);
+      await deps.ping(env, "success");
+      return { outcome: "idle", failures: [] };
+    } finally {
+      await closeOpenedDb(opened, deps);
+    }
+  }
+
   const holder = await env.KV.get(LOCK_KEY);
   if (holder !== null) {
     log.info("scheduler.overlap", { holder });
@@ -130,32 +192,11 @@ export async function runTick(
     return { outcome: "overlap", failures: [] };
   }
 
-  const opened: { db?: Db; promise?: Promise<Db> } = {};
-  const getDb = (): Promise<Db> => {
-    opened.promise ??= deps.openDb(env).then((db) => {
-      opened.db = db;
-      return db;
-    });
-    return opened.promise;
-  };
-  const startedAt = clock.now();
-
   try {
-    const lastTick = await readLastTick(env.KV);
-    await recordTick(env.KV, clock);
+    await recordTickAndAlert(env.KV, deps, startedAt, getDb, log);
 
-    if (lastTick !== null && isTickStale(lastTick, startedAt.getTime())) {
-      try {
-        await deps.alertStale(await getDb(), { lastTickAt: lastTick, now: startedAt });
-      } catch (error) {
-        log.error("scheduler.alert_failed", { message: messageOf(error) });
-      }
-    }
-
-    const [nextDue, lastRun] = await Promise.all([readNextDue(env.KV), readLastRun(env.KV)]);
-    const due = nextDue !== null && nextDue <= startedAt.getTime();
-    const maintenanceOwed =
-      lastRun === null || startedAt.getTime() - lastRun >= MAINTENANCE_EVERY_MS;
+    // Re-read under the lock in case a racing run served the work while we acquired it.
+    const { due, maintenanceOwed, nextDue } = await readDueState(env.KV, startedAt.getTime());
     if (!due && !maintenanceOwed) {
       await deps.ping(env, "success");
       return { outcome: "idle", failures: [] };
@@ -231,13 +272,7 @@ export async function runTick(
     } catch {
       // Lock has a short TTL; never skip closeDb if KV cleanup fails.
     }
-    if (opened.db) {
-      try {
-        await deps.closeDb(opened.db);
-      } catch {
-        // The connection is gone with the isolate anyway.
-      }
-    }
+    await closeOpenedDb(opened, deps);
   }
 }
 

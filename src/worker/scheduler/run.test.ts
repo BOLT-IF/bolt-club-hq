@@ -99,6 +99,68 @@ describe("scheduled(): next_due_at gate", () => {
     expect(h.pings).toEqual(["success"]);
   });
 
+  it("skips the KV overlap lock on idle ticks so only ops:last_tick_at is written (#200)", async () => {
+    const h = harness();
+    await seedIdle(h);
+    const writes: Array<{ op: "put" | "delete"; key: string }> = [];
+    const countingKv = {
+      get: (key: string) => env.KV.get(key),
+      put: (key: string, value: string, opts?: KVNamespacePutOptions) => {
+        writes.push({ op: "put", key });
+        return env.KV.put(key, value, opts);
+      },
+      delete: (key: string) => {
+        writes.push({ op: "delete", key });
+        return env.KV.delete(key);
+      },
+    } as unknown as KVNamespace;
+
+    const summary = await runTick(
+      { cron: CRON_FREQUENT, scheduledTime: h.clock.now().getTime() },
+      { ...env, KV: countingKv },
+      h.deps,
+    );
+
+    expect(summary.outcome).toBe("idle");
+    expect(writes).toEqual([{ op: "put", key: LAST_TICK_KEY }]);
+  });
+
+  it("re-checks due state after acquiring the lock and stays idle if a racing run already served it", async () => {
+    const h = harness();
+    await seedIdle(h);
+    let ran = 0;
+    registerTickHook("probe", () => {
+      ran++;
+      return Promise.resolve();
+    });
+    await env.KV.put(NEXT_DUE_KEY, String(NOON.getTime() - MINUTE));
+
+    // Simulate another run finishing and clearing NEXT_DUE_KEY right as we acquire LOCK_KEY.
+    let cleared = false;
+    const racingKv = {
+      get: (key: string) => env.KV.get(key),
+      put: async (key: string, value: string, opts?: KVNamespacePutOptions) => {
+        if (key === LOCK_KEY && !cleared) {
+          cleared = true;
+          await env.KV.delete(NEXT_DUE_KEY);
+        }
+        return env.KV.put(key, value, opts);
+      },
+      delete: (key: string) => env.KV.delete(key),
+    } as unknown as KVNamespace;
+
+    const summary = await runTick(
+      { cron: CRON_FREQUENT, scheduledTime: h.clock.now().getTime() },
+      { ...env, KV: racingKv },
+      h.deps,
+    );
+
+    expect(summary.outcome).toBe("idle");
+    expect(ran).toBe(0);
+    expect(h.dbOpens).toBe(0);
+    expect(await env.KV.get(LOCK_KEY)).toBeNull();
+  });
+
   it("runs the hooks when next_due_at has passed, then clears it", async () => {
     const h = harness();
     await seedIdle(h);

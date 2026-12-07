@@ -21,6 +21,7 @@ import type { Db, Tx } from "../core/db/client";
 import { resolveEventAudience } from "../events/audience";
 import { createNotifyPort } from "../notifications/notify";
 import type { NotificationPolicy } from "../notifications/policy";
+import { markDue } from "../scheduler/schedule";
 
 type Row = typeof reminderRule.$inferSelect;
 
@@ -174,6 +175,39 @@ export async function planRule(
   return rule.kind === "payment_due"
     ? { sends: await planPayment(db, rule, now), wakeUp: null }
     : planEvents(db, rule, now);
+}
+
+/**
+ * Schedules the earliest KV wake-up for a newly created event: the minimum of its
+ * `rsvpCloseAt` and any enabled `event_unrsvped` reminder wake-up (#131).
+ */
+export async function scheduleEventWakeUp(
+  db: Db | Tx,
+  kv: KVNamespace,
+  evt: { id: string; title: string; shareSlug: string; startsAt: Date; rsvpCloseAt: Date },
+  now: Date,
+): Promise<void> {
+  const rows = await db
+    .select()
+    .from(reminderRule)
+    .where(and(eq(reminderRule.enabled, true), eq(reminderRule.category, "event_unrsvped")));
+  let earliest = evt.rsvpCloseAt;
+  const openEvent = {
+    id: evt.id,
+    title: evt.title,
+    slug: evt.shareSlug,
+    startsAt: evt.startsAt,
+    rsvpCloseAt: evt.rsvpCloseAt,
+  };
+  for (const row of rows) {
+    const rule = toRule(row);
+    if (rule.kind !== "event_unrsvped") continue;
+    const wakeUp = nextEventWakeUp(rule, [openEvent], now);
+    if (wakeUp && wakeUp.getTime() < earliest.getTime()) {
+      earliest = wakeUp;
+    }
+  }
+  await markDue(kv, earliest);
 }
 
 export interface RunDeps {

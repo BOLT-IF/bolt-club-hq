@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { auditLog, notification, pollVote } from "../../../db/schema";
 import { FixedClock } from "../core/clock";
@@ -376,6 +376,12 @@ describe("poll routes", () => {
       await runClosingReminders({ db: t.db, clock, now: clock.now() });
       await runClosingReminders({ db: t.db, clock, now: clock.now() });
       expect(await reminders()).toHaveLength(1);
+
+      // Subsequent ticks skip already-notified (poll, member) pairs in SQL (#131).
+      const txSpy = vi.spyOn(t.db, "transaction");
+      await runClosingReminders({ db: t.db, clock, now: clock.now() });
+      expect(txSpy).not.toHaveBeenCalled();
+      txSpy.mockRestore();
       const all = await t.db.select().from(notification);
       expect(
         all
@@ -401,6 +407,31 @@ describe("poll routes", () => {
       expect((await call(admin.clerkUserId, "DELETE", `/polls/${p.id}`)).status).toBe(204);
       expect((await call(alice.clerkUserId, "GET", `/polls/${p.id}`)).status).toBe(404);
       expect(await t.db.select().from(pollVote)).toHaveLength(0);
+    });
+
+    it("GET /polls paginates with limit and cursor (#131)", async () => {
+      const { admin, alice } = await cast();
+      const p1 = await create(admin.clerkUserId, { question: "Poll 1" });
+      clock.advance(1000);
+      const p2 = await create(admin.clerkUserId, { question: "Poll 2" });
+      clock.advance(1000);
+      const p3 = await create(admin.clerkUserId, { question: "Poll 3" });
+
+      expect((await call(alice.clerkUserId, "GET", "/polls?limit=0")).status).toBe(400);
+      expect((await call(alice.clerkUserId, "GET", "/polls?limit=101")).status).toBe(400);
+      expect((await call(alice.clerkUserId, "GET", "/polls?cursor=bad")).status).toBe(400);
+
+      const page1 = await (
+        await call(alice.clerkUserId, "GET", "/polls?limit=2")
+      ).json<{ polls: PollDto[]; nextCursor: string | null }>();
+      expect(page1.polls.map((p) => p.id)).toEqual([p3.id, p2.id]);
+      expect(page1.nextCursor).toBeTruthy();
+
+      const page2 = await (
+        await call(alice.clerkUserId, "GET", `/polls?limit=2&cursor=${String(page1.nextCursor)}`)
+      ).json<{ polls: PollDto[]; nextCursor: string | null }>();
+      expect(page2.polls.map((p) => p.id)).toEqual([p1.id]);
+      expect(page2.nextCursor).toBeNull();
     });
   });
 });

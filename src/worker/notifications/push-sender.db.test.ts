@@ -238,4 +238,26 @@ describe("push sender (cron batch)", () => {
     await sendPushBatch({ db: t.db, clock, transport });
     expect(sent).toHaveLength(1);
   });
+
+  it("deviceless members do not burn batch slots or stall members with devices (#131)", async () => {
+    // Queue PUSH_BATCH_CAP rows for deviceless members first, then 1 row for a member with a device.
+    const devicelessIds: string[] = [];
+    for (let i = 0; i < PUSH_BATCH_CAP; i++) {
+      const m = await makeMember(t.db);
+      devicelessIds.push(await queue(m.id));
+    }
+    const withDevice = await makeMember(t.db);
+    await subscribe(withDevice.id);
+    const devicePushId = await queue(withDevice.id);
+
+    const { transport, sent } = fakeTransport();
+    const result = await sendPushBatch({ db: t.db, clock, transport });
+
+    expect(sent).toHaveLength(1);
+    expect(result).toMatchObject({ sends: 1, sent: 1, failed: PUSH_BATCH_CAP });
+    expect(await row(devicePushId)).toMatchObject({ status: "sent", attempts: 1 });
+    for (const id of devicelessIds) {
+      expect(await row(id)).toMatchObject({ status: "failed", attempts: 1 });
+    }
+  });
 });

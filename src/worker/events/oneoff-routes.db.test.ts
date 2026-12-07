@@ -7,6 +7,7 @@ import {
   event,
   notification,
   pass,
+  reminderRule,
   series,
   seriesCaptain,
   term,
@@ -102,6 +103,45 @@ describe("one-off events (S3.3)", () => {
     expect(og.calls).toHaveLength(1);
     const audits = await t.db.select().from(auditLog).where(eq(auditLog.entityId, saved.id));
     expect(audits.map((a) => a.action)).toEqual(["event.create"]);
+  });
+
+  it("schedules the earliest enabled event_unrsvped wake-up in KV when creating an event (#131)", async () => {
+    const m = await makeMember(t.db);
+    await t.db.insert(reminderRule).values({
+      id: "rule_2h",
+      category: "event_unrsvped",
+      enabled: true,
+      params: { atPublish: false, hoursBeforeClose: 2 },
+      template: "RSVP before {close_at}",
+    });
+
+    const store = new Map<string, string>();
+    const kv = {
+      get: (k: string) => Promise.resolve(store.get(k) ?? null),
+      put: (k: string, v: string) => {
+        store.set(k, v);
+        return Promise.resolve();
+      },
+    } as unknown as KVNamespace;
+
+    const res = await app().request(
+      "/events",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          [TEST_IDENTITY_HEADER]: m.clerkUserId,
+          "Idempotency-Key": "k-wakeup",
+        },
+        body: JSON.stringify(input()),
+      },
+      { ENV: "test", KV: kv },
+    );
+    expect(res.status).toBe(201);
+    const body = await res.json<{ event: { id: string } }>();
+    const saved = await row(body.event.id);
+    // rsvpCloseAt is at(24); 2h before close is at(22).
+    expect(store.get("scheduler:next_due_at")).toBe(String(saved.rsvpCloseAt.getTime() - 2 * HOUR));
   });
 
   it("a member can set an outside-app cost, but can't create club-billed or tiered events", async () => {

@@ -5,7 +5,7 @@ import { member, series, term } from "../../../db/schema";
 import { idempotent } from "../core/idempotency";
 import { requireGuard } from "../core/permissions";
 import { createNotifyPort } from "../notifications/notify";
-import { markDue } from "../scheduler/schedule";
+import { scheduleEventWakeUp } from "../reminders/service";
 import type { AppEnv } from "../types";
 import { resolveEventAudience } from "./audience";
 import { eventsDeps } from "./deps";
@@ -117,7 +117,7 @@ const oneoffRoutes = new Hono<AppEnv>()
     const kv = (c.env as Partial<Cloudflare.Env> | undefined)?.KV;
     if (kv && row.status === "scheduled") {
       try {
-        await markDue(kv, row.rsvpCloseAt);
+        await scheduleEventWakeUp(c.var.db, kv, row, c.var.clock.now());
       } catch (error) {
         c.var.logger.warn("mark_due_failed", { error: String(error) });
       }

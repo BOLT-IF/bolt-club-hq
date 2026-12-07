@@ -9,7 +9,17 @@ import { requireGuard } from "../core/permissions";
 import { deleteMediaKeys } from "../media/validate";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
-import { activeMemberIds, getPoll, listPolls, replaceVote, toDtos, type PollRow } from "./model";
+import {
+  activeMemberIds,
+  DEFAULT_POLLS_LIMIT,
+  getPoll,
+  listPolls,
+  MAX_POLLS_LIMIT,
+  replaceVote,
+  toDtos,
+  type PollCursor,
+  type PollRow,
+} from "./model";
 import { scheduleClosingReminder } from "./reminders";
 import { isClosed, parseCreate, parsePatch, validateChoice } from "./rules";
 
@@ -39,13 +49,43 @@ const snapshot = (row: PollRow) => ({
   closesAt: row.closesAt?.toISOString() ?? null,
 });
 
+function encodeCursor(cursor: PollCursor): string {
+  return `${String(cursor.createdAt.getTime())}:${cursor.id}`;
+}
+
+function decodeCursor(raw: string): PollCursor | null {
+  const sep = raw.indexOf(":");
+  if (sep <= 0 || sep === raw.length - 1) return null;
+  const ms = Number(raw.slice(0, sep));
+  const id = raw.slice(sep + 1);
+  if (!Number.isSafeInteger(ms) || ms < 0 || !id) return null;
+  return { createdAt: new Date(ms), id };
+}
+
 // Scoped, not "*": every area is mounted at /api/v1 (DECISIONS 2026-11-24, W2 contract 2).
 export default new Hono<AppEnv>()
   .use("/polls", contextMiddleware())
   .use("/polls/*", contextMiddleware())
   .get("/polls", requireGuard("member"), async (c) => {
-    const rows = await listPolls(c.var.db);
-    return c.json({ polls: await toDtos(c.var.db, rows, actorOf(c), c.var.clock.now()) });
+    const rawLimit = c.req.query("limit");
+    let limit = DEFAULT_POLLS_LIMIT;
+    if (rawLimit !== undefined) {
+      limit = /^\d+$/.test(rawLimit) ? Number(rawLimit) : 0;
+      if (limit < 1 || limit > MAX_POLLS_LIMIT) return bad(c, "invalid_limit");
+    }
+
+    const rawCursor = c.req.query("cursor");
+    let cursor: PollCursor | null = null;
+    if (rawCursor !== undefined) {
+      cursor = decodeCursor(rawCursor);
+      if (!cursor) return bad(c, "invalid_cursor");
+    }
+
+    const { rows, nextCursor } = await listPolls(c.var.db, { limit, cursor });
+    return c.json({
+      polls: await toDtos(c.var.db, rows, actorOf(c), c.var.clock.now()),
+      nextCursor: nextCursor ? encodeCursor(nextCursor) : null,
+    });
   })
   .get("/polls/:id", requireGuard("member"), async (c) => {
     const row = await getPoll(c.var.db, c.req.param("id"));

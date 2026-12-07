@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { eq } from "drizzle-orm";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   auditLog,
@@ -496,6 +496,16 @@ describe("attendance marking (S8.1)", () => {
       now: new Date(at24h.getTime() + HOUR),
     });
     expect(await t.db.select().from(notification)).toHaveLength(2);
+
+    // Re-running after all active admins are notified skips notify() transactions (#131).
+    const txSpy = vi.spyOn(t.db, "transaction");
+    await runAttendanceAlertTick({
+      db: t.db,
+      clock: new FixedClock(new Date(at24h.getTime() + 2 * HOUR)),
+      now: new Date(at24h.getTime() + 2 * HOUR),
+    });
+    expect(txSpy).not.toHaveBeenCalled();
+    txSpy.mockRestore();
   });
 
   it("does not alert if attendance was already marked before 24h", async () => {

@@ -8,9 +8,9 @@ Code: `src/worker/scheduler/`. Entry: `scheduled()` in `src/worker/index.ts` cal
 - Keep `CRON_FREQUENT` / `CRON_HOURLY` in `schedule.ts` in step; a test compares them.
 
 ## A tick
-1. KV lock `scheduler:lock`; held means no-op.
-2. Record tick (`ops:last_tick_at`); raise `admin_tasks` alert if the previous tick was stale.
-3. `scheduler:next_due_at` in KV. Not due and last good run under 24 h ago: ping and return, no DB.
+1. Read `scheduler:next_due_at` and `scheduler:last_run_at` from KV. Not due and last good run under 24 h ago: record tick (`ops:last_tick_at`), alert if previous tick was stale, ping, and return without taking the KV lock or opening the DB (#200).
+2. Otherwise take KV lock `scheduler:lock`; held means no-op.
+3. Record tick (`ops:last_tick_at`); raise `admin_tasks` alert if the previous tick was stale; re-check due state under the lock.
 4. Else run cron hooks and tick hooks within 30 s each; record in `scheduler_state`; ping healthchecks.io.
 
 ## Adding work

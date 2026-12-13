@@ -314,7 +314,6 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
             }
             confirmLabel="Confirm Remove"
             destructive
-            busy={removing}
             onCancel={() => {
               setRemoveTarget(null);
             }}

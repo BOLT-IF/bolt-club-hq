@@ -174,4 +174,25 @@ describe("PostCloseRsvpPanel (S4.4a)", () => {
     expect(c2.querySelectorAll(".bcq-rsvp")).toHaveLength(1);
     expect(calls2.some((c) => c.path === "/events/evt_1/rsvp")).toBe(false);
   });
+
+  it("freezes new joins inside cutoff and names the series captains to contact", async () => {
+    stub({
+      rsvp: null,
+      freeSpots: 2,
+      waitlistCount: 0,
+      isPastCutoff: true,
+      contactNames: ["Astrid", "Björn"],
+    } as Parameters<typeof stub>[0]);
+
+    render(
+      <ToastProvider>
+        <PostCloseRsvpPanel event={closedEvent()} viewer={viewer} />
+      </ToastProvider>,
+    );
+
+    expect(
+      await screen.findByText(/Late RSVPs are closed — contact Astrid or Björn/i),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Join/i })).toBeNull();
+  });
 });

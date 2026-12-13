@@ -167,6 +167,7 @@ const SERIES_SPECS = {
   adhocFee: wholeNumber(0),
   maxGuestsDefault: wholeNumber(0, 20),
   rsvpCloseOffsetMin: wholeNumber(0, 60 * 24 * 30),
+  autoPromoteCutoffMin: nullableWholeNumber(0, 10080),
 } satisfies Record<string, Field<unknown>>;
 
 export interface SeriesCreate {
@@ -184,6 +185,7 @@ export interface SeriesCreate {
   adhocFee: number;
   maxGuestsDefault: number;
   rsvpCloseOffsetMin: number;
+  autoPromoteCutoffMin?: number | null;
   discountEligibleIds?: string[];
 }
 
@@ -224,6 +226,7 @@ export interface SeriesPatch {
   adhocFee?: number;
   maxGuestsDefault?: number;
   rsvpCloseOffsetMin?: number;
+  autoPromoteCutoffMin?: number | null;
   /** Admin only: allow a capacity that puts the pass cap below passes sold (PLAN §6.6). */
   overrideCapBelowSold?: boolean;
 }
@@ -243,6 +246,7 @@ export const CAPTAIN_EDITABLE_FIELDS: readonly SeriesPatchField[] = [
   "location",
   "maxGuestsDefault",
   "rsvpCloseOffsetMin",
+  "autoPromoteCutoffMin",
 ];
 
 export function parseMemberIds(input: unknown, max = 500): Parsed<string[]> {

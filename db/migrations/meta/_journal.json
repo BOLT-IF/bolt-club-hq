@@ -85,6 +85,13 @@
       "when": 1796561741713,
       "tag": "0011_rsvp_cancelled_at_capacity",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797173130956,
+      "tag": "0012_series_auto_promote_cutoff",
+      "breakpoints": true
     }
   ]
 }

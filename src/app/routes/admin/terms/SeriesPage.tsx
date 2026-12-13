@@ -273,6 +273,14 @@ function SeriesDetail() {
                     <dt>RSVP Cutoff</dt>
                     <dd>{series.rsvpCloseOffsetMin} min before</dd>
                   </div>
+                  <div className="bcq-detail-grid__item">
+                    <dt>Auto-Promote Cutoff</dt>
+                    <dd>
+                      {series.autoPromoteCutoffMin !== null
+                        ? `${String(series.autoPromoteCutoffMin)} min before`
+                        : "Club default"}
+                    </dd>
+                  </div>
                 </dl>
               </div>
 

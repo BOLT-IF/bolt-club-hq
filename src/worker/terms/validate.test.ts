@@ -87,8 +87,17 @@ describe("series input", () => {
 
   it("captains may edit only operational fields", () => {
     expect([...CAPTAIN_EDITABLE_FIELDS].sort()).toEqual(
-      ["location", "maxGuestsDefault", "rsvpCloseOffsetMin"].sort(),
+      ["autoPromoteCutoffMin", "location", "maxGuestsDefault", "rsvpCloseOffsetMin"].sort(),
     );
+  });
+
+  it("validates optional per-series autoPromoteCutoffMin (0..10080 or null)", () => {
+    const okNum = parseSeriesCreate({ ...validSeries, autoPromoteCutoffMin: 60 });
+    expect(okNum.ok && okNum.value.autoPromoteCutoffMin).toBe(60);
+    const okNull = parseSeriesPatch({ autoPromoteCutoffMin: null });
+    expect(okNull.ok && okNull.value.autoPromoteCutoffMin).toBeNull();
+    expect(parseSeriesCreate({ ...validSeries, autoPromoteCutoffMin: -1 }).ok).toBe(false);
+    expect(parseSeriesCreate({ ...validSeries, autoPromoteCutoffMin: 10081 }).ok).toBe(false);
   });
 });
 

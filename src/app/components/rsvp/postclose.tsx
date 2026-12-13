@@ -11,6 +11,7 @@ interface PostCloseState {
   readonly freeSpots: number;
   readonly waitlistCount: number;
   readonly isPastCutoff: boolean;
+  readonly contactNames?: readonly string[];
 }
 
 const LABEL: Record<RsvpStatus, string> = {
@@ -35,12 +36,18 @@ const TONE: Record<RsvpStatus, StatusTone> = {
 
 const ERRORS: Record<string, string> = {
   rsvp_not_closed: "RSVPs have not closed yet.",
+  rsvp_cutoff_frozen: "Late RSVPs are closed for this session.",
   event_ended: "This event has already ended.",
   guest_limit: "That's more guests than this event allows.",
   invalid_body: "Please check the guest names.",
   no_active_rsvp: "You don't have an active RSVP to cancel.",
   idempotency_key_in_progress: "Still saving your last change. Try again in a moment.",
 };
+
+function formatContactList(names: readonly string[] | undefined): string {
+  if (!names || names.length === 0) return "a club admin";
+  return new Intl.ListFormat("en", { style: "long", type: "disjunction" }).format(names);
+}
 
 const isActive = (r: RsvpView | null): r is RsvpView =>
   r !== null &&
@@ -162,6 +169,7 @@ export function PostCloseRsvpPanel({ event }: SlotProps) {
 
   const rsvp = state?.rsvp ?? null;
   const active = isActive(rsvp);
+  const frozenForNewJoin = !active && (state?.isPastCutoff ?? false);
   const freeSpots = state?.freeSpots ?? 0;
   const waitlistCount = state?.waitlistCount ?? 0;
   const maxGuests = event.maxGuestsPerMember;
@@ -180,7 +188,7 @@ export function PostCloseRsvpPanel({ event }: SlotProps) {
         </p>
       ) : null}
 
-      {state ? (
+      {state && !frozenForNewJoin ? (
         <p className="bcq-rsvp__hint">
           {freeSpots > 0
             ? `${String(freeSpots)} ${freeSpots === 1 ? "spot" : "spots"} free`
@@ -194,7 +202,14 @@ export function PostCloseRsvpPanel({ event }: SlotProps) {
         </div>
       ) : null}
 
-      {load === "ready" ? (
+      {load === "ready" && frozenForNewJoin ? (
+        <p className="bcq-rsvp__hint">
+          Late RSVPs are closed — contact {formatContactList(state?.contactNames)} if you&apos;d
+          like to join last-minute.
+        </p>
+      ) : null}
+
+      {load === "ready" && !frozenForNewJoin ? (
         <form
           className="bcq-rsvp__form"
           onSubmit={(e) => {

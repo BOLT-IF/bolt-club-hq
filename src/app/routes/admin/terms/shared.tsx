@@ -128,6 +128,7 @@ export interface SeriesRow {
   adhocFee: number;
   maxGuestsDefault: number;
   rsvpCloseOffsetMin: number;
+  autoPromoteCutoffMin: number | null;
   shareSlug: string;
   skipDates: string[];
   skipDatesLocked: boolean;

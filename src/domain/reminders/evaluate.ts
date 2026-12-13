@@ -1,7 +1,9 @@
+import { CLUB_TIME_ZONE, stockholmDate } from "../stockholm";
 import { renderTemplate } from "./template";
 import type { EventUnrsvpedParams, PaymentDueParams, PlannedSend, ReminderRule } from "./types";
 
-const TZ = "Europe/Stockholm";
+export { stockholmDate };
+
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 /**
@@ -11,11 +13,6 @@ const DAY_MS = 24 * HOUR_MS;
 export const PUBLISH_LOOKAHEAD_DAYS = 7;
 
 type Rule<K extends ReminderRule["kind"]> = Extract<ReminderRule, { kind: K }>;
-
-/** The club-local calendar date ("2027-04-01") of an instant. */
-export function stockholmDate(at: Date): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(at);
-}
 
 /** Whole calendar days between two club-local dates; DST does not shift the count. */
 function daysBetween(from: Date, to: Date): number {
@@ -31,7 +28,7 @@ function formatLocal(at: Date): string {
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
-    timeZone: TZ,
+    timeZone: CLUB_TIME_ZONE,
   }).format(at);
 }
 

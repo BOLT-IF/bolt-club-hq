@@ -10,11 +10,12 @@ import {
   ErrorState,
   Skeleton,
 } from "../../../components/ui";
+import { CLUB_TIME_ZONE, stockholmDayStartUtc } from "../../../../domain/stockholm";
 import { cx } from "../../../lib/cx";
 import "../../members/members.css";
 import "./audit.css";
 
-const TZ = "Europe/Stockholm";
+export { stockholmDayStartUtc };
 
 export interface AuditEntry {
   readonly id: string;
@@ -44,31 +45,6 @@ interface Filters {
 
 const NO_FILTERS: Filters = { actor: "", entity: "", entityId: "", action: "", from: "", to: "" };
 
-/** Offset of Stockholm from UTC at `utc`, in minutes. */
-function stockholmOffsetMinutes(utc: Date): number {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: TZ,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).formatToParts(utc);
-  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
-  const local = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"));
-  return Math.round((local - utc.getTime()) / 60_000);
-}
-
-/** UTC instant of 00:00 Stockholm time on `day` (YYYY-MM-DD). Midnight is never in a DST gap. */
-export function stockholmDayStartUtc(day: string): string {
-  const [y, m, d] = day.split("-").map(Number) as [number, number, number];
-  const midnightAsUtc = Date.UTC(y, m - 1, d);
-  // The offset at local midnight equals the offset shortly before it; one correction is enough.
-  const guess = midnightAsUtc - stockholmOffsetMinutes(new Date(midnightAsUtc)) * 60_000;
-  return new Date(midnightAsUtc - stockholmOffsetMinutes(new Date(guess)) * 60_000).toISOString();
-}
-
 function nextDay(day: string): string {
   const [y, m, d] = day.split("-").map(Number) as [number, number, number];
   return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
@@ -90,7 +66,7 @@ function query(filters: Filters, cursor: string | null): string {
 
 const formatAt = (at: string) =>
   new Intl.DateTimeFormat("en-GB", {
-    timeZone: TZ,
+    timeZone: CLUB_TIME_ZONE,
     dateStyle: "medium",
     timeStyle: "short",
     hourCycle: "h23",

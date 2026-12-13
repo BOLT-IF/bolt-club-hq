@@ -46,9 +46,9 @@ export type RsvpResult =
   | { ok: true; rsvp: RsvpView | null }
   | { ok: false; error: "not_found" | "rsvp_closed" | "guest_limit"; max?: number };
 
-/** Pre-close RSVPs are taken only while the event is scheduled, the window is open and it has not ended. */
+/** Pre-close RSVPs are taken only while the event is scheduled, the window is open and it has not started. */
 export function isRsvpOpen(e: EventRow, now: Date): boolean {
-  return e.status === "scheduled" && e.rsvpCloseAt > now && e.endsAt > now;
+  return e.status === "scheduled" && e.rsvpCloseAt > now && e.startsAt > now;
 }
 
 const isActive = (status: RsvpStatus) =>

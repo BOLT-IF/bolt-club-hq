@@ -654,5 +654,25 @@ describe("post-close RSVP, cancel, promotion, refill (S4.4a)", () => {
       expect(await balanceOf(m2.id)).toBe(0);
       expect(await balanceOf(m1.id)).toBe(240);
     });
+
+    it("rejects late RSVP and late-cancel once the event has started (startsAt <= now)", async () => {
+      const ev = await addEvent({ capacity: 2 });
+      const m1 = await makeMember(t.db);
+      const m2 = await makeMember(t.db);
+      await putPre(ev.id, m1.clerkUserId);
+
+      clock.set(at(25));
+      await closeEvent(t.db, clock, ev.id);
+
+      // Event starts at at(48) and ends at at(49.5); at at(48) both late RSVP and late-cancel are blocked.
+      clock.set(at(48));
+      const lateRes = await putLate(ev.id, m2.clerkUserId);
+      expect(lateRes.status).toBe(409);
+      expect(await lateRes.json<{ error: string }>()).toEqual({ error: "event_ended" });
+
+      const cancelRes = await lateCancel(ev.id, m1.clerkUserId);
+      expect(cancelRes.status).toBe(409);
+      expect(await cancelRes.json<{ error: string }>()).toEqual({ error: "event_ended" });
+    });
   });
 });

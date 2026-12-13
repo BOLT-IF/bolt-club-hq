@@ -241,4 +241,24 @@ describe("claim-a-spot (S4.4b)", () => {
     const res = await send("POST", `/events/${e.id}/claim`, m.clerkUserId, { body: {} });
     expect(res.status).toBe(409);
   });
+
+  it("rejects claim once the event has started (startsAt <= now)", async () => {
+    const e = await addEvent({ capacity: 1 });
+    const host = await makeMember(t.db);
+    const wait = await makeMember(t.db);
+    await send("PUT", `/events/${e.id}/rsvp`, host.clerkUserId, { body: { guests: [] } });
+    clock.advance(1000);
+    await send("PUT", `/events/${e.id}/rsvp`, wait.clerkUserId, { body: { guests: [] } });
+
+    clock.set(at(25));
+    await closeEvent(t.db, clock, e.id);
+
+    clock.set(at(46));
+    await send("POST", `/events/${e.id}/rsvp/late-cancel`, host.clerkUserId, { body: {} });
+
+    clock.set(at(48)); // startsAt
+    const res = await send("POST", `/events/${e.id}/claim`, wait.clerkUserId, { body: {} });
+    expect(res.status).toBe(409);
+    expect(await res.json<{ error: string }>()).toEqual({ error: "event_ended" });
+  });
 });

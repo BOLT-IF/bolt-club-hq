@@ -4,7 +4,14 @@ import type { EventDetail } from "../../api/events";
 export const RSVP_UPDATED_EVENT = "bcq:rsvp-updated";
 
 export function isClosedAndEditable(e: EventDetail): boolean {
-  if (e.readOnly || e.status === "cancelled" || e.status === "completed") return false;
+  if (
+    e.readOnly ||
+    e.status === "cancelled" ||
+    e.status === "completed" ||
+    new Date(e.startsAt).getTime() <= Date.now()
+  ) {
+    return false;
+  }
   return e.status === "closed" || new Date(e.rsvpCloseAt).getTime() <= Date.now();
 }
 

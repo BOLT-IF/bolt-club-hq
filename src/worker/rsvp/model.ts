@@ -313,7 +313,7 @@ export async function putRsvp(
 }
 
 /** Cancels one RSVP and its guests inside a transaction that already holds the event lock. No ledger writes (§6.4). */
-async function cancelLocked(
+export async function cancelLocked(
   tx: Tx,
   clock: Clock,
   e: EventRow,

@@ -1,4 +1,5 @@
 import "../../components/organizer/attendance-register";
+import "../../components/organizer/roster-register";
 import "../../components/organizer/edit-register";
 import "../../components/organizer/roster-link-register";
 import "../../components/rsvp/register";

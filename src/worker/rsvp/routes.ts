@@ -13,6 +13,7 @@ import capacityRoutes from "./capacity";
 import claimRoutes from "./claim";
 import { rsvpDeps } from "./deps";
 import eventchangeRoutes from "./eventchange";
+import organizerRoutes from "./organizer";
 import postcloseRoutes from "./postclose";
 import {
   cancelRsvp,
@@ -105,4 +106,5 @@ export default new Hono<AppEnv>()
   .route("/", postcloseRoutes)
   .route("/", claimRoutes)
   .route("/", capacityRoutes)
-  .route("/", eventchangeRoutes);
+  .route("/", eventchangeRoutes)
+  .route("/", organizerRoutes);

@@ -2,6 +2,12 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-13: Organizer roster management (add/confirm and remove members)
+
+- **Decision (Ashok, 2026-12-13):** Organizers (`canManageEvent`: admins, series captains, and one-off creators) can add/confirm a member to an event (requiring an open spot: `confirmedSpots < capacity`) and remove/cancel an active member's RSVP, both before and after close/cutoff.
+- **Reason:** Freezing new joins at `autoPromoteCutoffMin` directs members to contact the captain/organizer, who previously had no in-app way to add a late player to an open spot or remove someone who cancelled off-app.
+- **Semantics:** Adding on a closed paid event charges `adhocFee` via `chargeConfirmedCandidate` (`skipIfAlreadyCharged: true`, skipping prepaid pass holders). Removing reverses any event ledger charges for that member and runs waitlist/refill if before cutoff (or leaves the spot open if past cutoff). Both actions audit (`event.roster_add` / `event.roster_remove`) and notify the affected member.
+
 ## 2026-12-07: Idle scheduler ticks skip the KV overlap lock, keeping `ops:last_tick_at` (#200)
 
 - **Decision (Ashok, 2026-12-07):** On idle ticks (`next_due_at` not due and daily maintenance not owed), `runTick` skips acquiring and deleting `scheduler:lock` (eliminating 2 of the 3 KV writes per idle tick, cutting ~342 writes/day to ~114/day) while keeping the `ops:last_tick_at` write so `/healthz/ready` and stale-tick alerting keep working unchanged.

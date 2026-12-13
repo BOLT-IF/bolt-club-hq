@@ -28,7 +28,7 @@ export function RosterLinkPanel({ event, viewer }: SlotProps) {
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
-  const visible = viewer.canManage && event.status === "closed";
+  const visible = viewer.canManage && event.status !== "cancelled";
 
   const retry = useCallback(() => {
     setState({ kind: "loading" });
@@ -77,11 +77,15 @@ export function RosterLinkPanel({ event, viewer }: SlotProps) {
       </div>
       <p className="bcq-roster-link__note">
         {data.players.length === 0
-          ? "No confirmed players yet."
-          : `${String(data.players.length)} confirmed ${data.players.length === 1 ? "player" : "players"} ready for draw.`}
+          ? event.status === "scheduled"
+            ? "No confirmed players yet. Confirmed players will appear here as spots are allocated."
+            : "No confirmed players yet."
+          : event.status === "scheduled"
+            ? `${String(data.players.length)} confirmed ${data.players.length === 1 ? "player" : "players"} so far (RSVP is still open).`
+            : `${String(data.players.length)} confirmed ${data.players.length === 1 ? "player" : "players"} ready for draw.`}
       </p>
       <div className="bcq-roster-link__actions">
-        {data.url ? (
+        {data.url && data.players.length > 0 ? (
           <a
             className="bcq-btn bcq-btn--primary"
             href={data.url}
@@ -91,7 +95,11 @@ export function RosterLinkPanel({ event, viewer }: SlotProps) {
             Open in roster generator
           </a>
         ) : null}
-        <Button variant={data.url ? "secondary" : "primary"} onClick={() => void handleCopy()}>
+        <Button
+          variant={data.url && data.players.length > 0 ? "secondary" : "primary"}
+          disabled={data.players.length === 0}
+          onClick={() => void handleCopy()}
+        >
           Copy list
         </Button>
       </div>

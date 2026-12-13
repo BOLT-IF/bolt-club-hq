@@ -116,10 +116,13 @@ export function AddMemberSheet({
     () => new Set(attendees.filter((a) => a.status === "confirmed").map((a) => a.memberId)),
     [attendees],
   );
-  const requestedIds = useMemo(
-    () => new Set(attendees.filter((a) => a.status === "requested").map((a) => a.memberId)),
-    [attendees],
-  );
+  const waitingStatusById = useMemo(() => {
+    const map = new Map<string, EventAttendeeView["status"]>();
+    for (const a of attendees) {
+      if (a.status !== "confirmed") map.set(a.memberId, a.status);
+    }
+    return map;
+  }, [attendees]);
 
   const candidates = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -127,12 +130,12 @@ export function AddMemberSheet({
       .filter((m) => !confirmedIds.has(m.id))
       .filter((m) => !q || m.displayName.toLowerCase().includes(q))
       .sort((a, b) => {
-        const aReq = requestedIds.has(a.id) ? 0 : 1;
-        const bReq = requestedIds.has(b.id) ? 0 : 1;
-        if (aReq !== bReq) return aReq - bReq;
+        const aWait = waitingStatusById.has(a.id) ? 0 : 1;
+        const bWait = waitingStatusById.has(b.id) ? 0 : 1;
+        if (aWait !== bWait) return aWait - bWait;
         return a.displayName.localeCompare(b.displayName);
       });
-  }, [members, confirmedIds, requestedIds, query]);
+  }, [members, confirmedIds, waitingStatusById, query]);
 
   const handleAdd = async (m: MemberOption) => {
     if (addingId || isFull) return;
@@ -204,7 +207,15 @@ export function AddMemberSheet({
             ) : (
               <ul className="bcq-add-sheet__list" aria-label="Eligible members">
                 {candidates.map((m) => {
-                  const isRequested = requestedIds.has(m.id);
+                  const waitStatus = waitingStatusById.get(m.id);
+                  const waitLabel =
+                    waitStatus === "offered"
+                      ? "Offered"
+                      : waitStatus === "waitlisted"
+                        ? "Waitlisted"
+                        : waitStatus === "requested"
+                          ? "Requested"
+                          : null;
                   const busyThis = addingId === m.id;
                   return (
                     <li key={m.id} className="bcq-add-sheet__item">
@@ -216,7 +227,11 @@ export function AddMemberSheet({
                       >
                         <span className="bcq-add-sheet__name">{m.displayName}</span>
                         <span className="bcq-add-sheet__right">
-                          {isRequested ? <StatusChip tone="neutral">Requested</StatusChip> : null}
+                          {waitLabel ? (
+                            <StatusChip tone={waitStatus === "offered" ? "warning" : "neutral"}>
+                              {waitLabel}
+                            </StatusChip>
+                          ) : null}
                           <span className="bcq-add-sheet__plus">
                             {busyThis ? "Adding…" : <PlusIcon />}
                           </span>

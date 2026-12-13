@@ -40,7 +40,7 @@ describe("AttendeesPanel", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders confirmed members then requested members with a thin split divider", async () => {
+  it("separates confirmed and requested members into clean segments with timestamps", async () => {
     configureApiClient({
       fetch: vi.fn(() =>
         Promise.resolve(
@@ -77,18 +77,21 @@ describe("AttendeesPanel", () => {
 
     render(<AttendeesPanel event={EVENT} viewer={memberViewer} />);
 
-    const list = await screen.findByRole("list", { name: "Attendees" });
-    const items = within(list).getAllByRole("listitem");
-    expect(items).toHaveLength(3);
-    expect(items[0]?.textContent).toContain("Ada Lovelace");
-    expect(items[0]?.textContent).toContain("+1 guest");
-    expect(items[0]?.textContent).toContain("Confirmed");
-    expect(items[1]?.textContent).toContain("Bo Berg");
-    expect(items[1]?.className).not.toContain("bcq-attendees__item--split");
-    expect(items[2]?.textContent).toContain("Cy Dahl");
-    expect(items[2]?.textContent).toContain("Requested");
-    expect(items[2]?.className).toContain("bcq-attendees__item--split");
+    const confirmedList = await screen.findByRole("list", { name: "Confirmed attendees" });
+    const confirmedItems = within(confirmedList).getAllByRole("listitem");
+    expect(confirmedItems).toHaveLength(2);
+    expect(confirmedItems[0]?.textContent).toContain("Ada Lovelace");
+    expect(confirmedItems[0]?.textContent).toContain("+1 guest");
+    expect(confirmedItems[0]?.textContent).toContain("Confirmed");
+    expect(confirmedItems[1]?.textContent).toContain("Bo Berg");
     expect(screen.getByText("3 / 12")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Requested (1)" }));
+    const requestedList = screen.getByRole("list", { name: "Requested" });
+    const requestedItems = within(requestedList).getAllByRole("listitem");
+    expect(requestedItems).toHaveLength(1);
+    expect(requestedItems[0]?.textContent).toContain("Cy Dahl");
+    expect(requestedItems[0]?.textContent).toContain("Requested");
   });
 
   it("refreshes when RSVP_UPDATED_EVENT fires and retries cleanly on error", async () => {
@@ -136,7 +139,7 @@ describe("AttendeesPanel", () => {
     expect(container.innerHTML).toBe("");
   });
 
-  it("renders declined members in a segmented Not Going tab with timestamps without affecting spot count", async () => {
+  it("renders 3 dynamic segments (Confirmed, Waitlist with Offered, Not Going with Cancelled) and timestamps", async () => {
     configureApiClient({
       fetch: vi.fn(() =>
         Promise.resolve(
@@ -151,16 +154,32 @@ describe("AttendeesPanel", () => {
                 guestCount: 0,
                 requestedAt: "2026-06-01T10:00:00Z",
               },
+              {
+                memberId: "m_4",
+                displayName: "Offered Player",
+                status: "offered",
+                guestCount: 0,
+                requestedAt: "2026-06-01T10:05:00Z",
+              },
+              {
+                memberId: "m_5",
+                displayName: "Waitlist Player",
+                status: "waitlisted",
+                guestCount: 0,
+                requestedAt: "2026-06-01T10:10:00Z",
+              },
             ],
             declined: [
               {
                 memberId: "m_2",
                 displayName: "Grace Hopper",
+                status: "declined",
                 respondedAt: "2026-06-01T11:15:00Z",
               },
               {
                 memberId: "m_3",
                 displayName: "Linus Torvalds",
+                status: "cancelled",
                 respondedAt: "2026-06-01T12:30:00Z",
               },
             ],
@@ -176,8 +195,16 @@ describe("AttendeesPanel", () => {
     // Stockholm time (UTC+2 in June): 10:00Z -> 12:00
     expect(screen.getByText("1 Jun, 12:00")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("tab", { name: "Not Going (2)" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Waitlist (2)" }));
+    const waitlist = screen.getByRole("list", { name: "Waitlist" });
+    const waitItems = within(waitlist).getAllByRole("listitem");
+    expect(waitItems).toHaveLength(2);
+    expect(waitItems[0]?.textContent).toContain("Offered Player");
+    expect(waitItems[0]?.textContent).toContain("Offered");
+    expect(waitItems[1]?.textContent).toContain("Waitlist Player");
+    expect(waitItems[1]?.textContent).toContain("Waitlisted");
 
+    fireEvent.click(screen.getByRole("tab", { name: "Not Going (2)" }));
     const declinedList = screen.getByRole("list", { name: "Not Going" });
     const declinedItems = declinedList.querySelectorAll("li");
     expect(declinedItems.length).toBe(2);
@@ -185,10 +212,10 @@ describe("AttendeesPanel", () => {
     expect(declinedItems[0]?.textContent).toContain("1 Jun, 13:15");
     expect(declinedItems[0]?.textContent).toContain("Not Going");
     expect(declinedItems[1]?.textContent).toContain("Linus Torvalds");
-    expect(declinedItems[1]?.textContent).toContain("Not Going");
+    expect(declinedItems[1]?.textContent).toContain("Cancelled");
   });
 
-  it("defaults to Not Going tab when no one is attending yet", async () => {
+  it("shows Not Going directly when no one is attending yet", async () => {
     configureApiClient({
       fetch: vi.fn(() =>
         Promise.resolve(
@@ -207,16 +234,14 @@ describe("AttendeesPanel", () => {
 
     expect(screen.getByText("0 / 4")).toBeTruthy();
     expect(screen.getByText("No one is going yet.")).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "Not Going (1)" }).getAttribute("aria-selected")).toBe(
-      "true",
-    );
+    expect(screen.getByRole("list", { name: "Not Going" })).toBeTruthy();
   });
 
   it("scales for large 25+ rosters with progressive disclosure and rank-preserving search", async () => {
     const many = Array.from({ length: 25 }, (_, i) => ({
       memberId: `m_${String(i + 1)}`,
       displayName: i === 13 ? "Björn Borg" : `Player ${String(i + 1)}`,
-      status: i < 22 ? ("confirmed" as const) : ("requested" as const),
+      status: "confirmed" as const,
       guestCount: 0,
       requestedAt: new Date(Date.UTC(2026, 5, 1, 8, i)).toISOString(),
     }));
@@ -238,16 +263,16 @@ describe("AttendeesPanel", () => {
     await screen.findByText("Player 1");
 
     // Collapsed to first 8 by default, with "Show all 25" toggle
-    const list = screen.getByRole("list", { name: "Attendees" });
+    const list = screen.getByRole("list", { name: "Confirmed attendees" });
     expect(within(list).getAllByRole("listitem")).toHaveLength(8);
     expect(screen.queryByText("Björn Borg")).toBeNull();
 
     // Quick search finds rank #14 immediately and keeps true rank
     const search = screen.getByLabelText("Filter attendees");
     fireEvent.change(search, { target: { value: "Björn" } });
-    const filteredItems = within(screen.getByRole("list", { name: "Attendees" })).getAllByRole(
-      "listitem",
-    );
+    const filteredItems = within(
+      screen.getByRole("list", { name: "Confirmed attendees" }),
+    ).getAllByRole("listitem");
     expect(filteredItems).toHaveLength(1);
     expect(filteredItems[0]?.textContent).toContain("14");
     expect(filteredItems[0]?.textContent).toContain("Björn Borg");
@@ -256,7 +281,7 @@ describe("AttendeesPanel", () => {
     fireEvent.change(search, { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Show all 25" }));
     expect(
-      within(screen.getByRole("list", { name: "Attendees" })).getAllByRole("listitem"),
+      within(screen.getByRole("list", { name: "Confirmed attendees" })).getAllByRole("listitem"),
     ).toHaveLength(25);
     expect(screen.getByRole("button", { name: "Show fewer" })).toBeTruthy();
   });

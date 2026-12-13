@@ -48,7 +48,7 @@ export async function getMyRsvp(eventId: string, signal?: AbortSignal): Promise<
 export interface EventAttendeeView {
   readonly memberId: string;
   readonly displayName: string;
-  readonly status: "confirmed" | "requested";
+  readonly status: "confirmed" | "requested" | "waitlisted" | "offered";
   readonly guestCount: number;
   readonly requestedAt: string;
 }
@@ -56,6 +56,7 @@ export interface EventAttendeeView {
 export interface DeclinedMemberView {
   readonly memberId: string;
   readonly displayName: string;
+  readonly status?: "declined" | "cancelled";
   readonly respondedAt?: string;
 }
 

@@ -2,6 +2,11 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-13: Event attendees list — 3-segment view including waitlist, offered, and cancellations
+
+- **Decision (Ashok, 2026-12-13):** `GET /api/v1/events/:id/attendees` returns all active queue states (`confirmed`, `offered`, `requested`, `waitlisted`) plus `declined` and `cancelled`/`late_cancelled` (surfaced cleanly as `status: "cancelled"` without public penalty distinction, sorted newest-first with `respondedAt`). The UI groups them into dynamic segments (`Confirmed`, `Waitlist`/`Requested`, `Not Going`) with progressive disclosure (`> 10` rows) and compact Stockholm timestamps.
+- **Reason:** Real sessions have 25–35+ RSVPs; separating Confirmed, Waitlist/Requested, and Not Going prevents multi-screen scrolling while showing dropouts and waitlist queues cleanly.
+
 ## 2026-12-13: Organizer roster management (add/confirm and remove members)
 
 - **Decision (Ashok, 2026-12-13):** Organizers (`canManageEvent`: admins, series captains, and one-off creators) can add/confirm a member to an event (requiring an open spot: `confirmedSpots < capacity`) and remove/cancel an active member's RSVP, both before and after close/cutoff.

@@ -313,7 +313,7 @@ export async function putRsvp(
 }
 
 /** Cancels one RSVP and its guests inside a transaction that already holds the event lock. No ledger writes (§6.4). */
-async function cancelLocked(
+export async function cancelLocked(
   tx: Tx,
   clock: Clock,
   e: EventRow,
@@ -454,7 +454,7 @@ export async function cancelMemberRsvps(
 export interface EventAttendeeView {
   memberId: string;
   displayName: string;
-  status: "confirmed" | "requested";
+  status: "confirmed" | "requested" | "waitlisted" | "offered";
   guestCount: number;
   requestedAt: string;
 }
@@ -462,6 +462,8 @@ export interface EventAttendeeView {
 export interface DeclinedMemberView {
   memberId: string;
   displayName: string;
+  status: "declined" | "cancelled";
+  respondedAt: string;
 }
 
 export interface EventAttendeesView {
@@ -472,9 +474,8 @@ export interface EventAttendeesView {
 }
 
 /**
- * Member-visible attendee list: confirmed members in order of when they said yes,
- * followed by requested (not yet confirmed) members in order of when they said yes,
- * plus members who explicitly declined ("Not going").
+ * Member-visible roster: confirmed members, then offered/requested/waitlisted in queue order,
+ * plus members who declined or cancelled ("Not going" / "Cancelled") newest-first.
  */
 export async function getEventAttendees(
   db: Db,
@@ -486,6 +487,7 @@ export async function getEventAttendees(
     .where(eq(event.id, eventId));
   if (!e) return null;
 
+  const activeStatuses: RsvpStatus[] = ["confirmed", "requested", "waitlisted", "offered"];
   const rsvpRows = await db
     .select({
       rsvpId: rsvp.id,
@@ -496,7 +498,7 @@ export async function getEventAttendees(
     })
     .from(rsvp)
     .innerJoin(member, eq(member.id, rsvp.memberId))
-    .where(and(eq(rsvp.eventId, eventId), inArray(rsvp.status, ["confirmed", "requested"])))
+    .where(and(eq(rsvp.eventId, eventId), inArray(rsvp.status, activeStatuses)))
     .orderBy(asc(rsvp.requestedAt), asc(rsvp.id));
 
   const rsvpIds = rsvpRows.map((r) => r.rsvpId);
@@ -505,9 +507,7 @@ export async function getEventAttendees(
       ? await db
           .select({ rsvpId: guest.rsvpId, status: guest.status })
           .from(guest)
-          .where(
-            and(inArray(guest.rsvpId, rsvpIds), inArray(guest.status, ["confirmed", "requested"])),
-          )
+          .where(and(inArray(guest.rsvpId, rsvpIds), inArray(guest.status, activeStatuses)))
       : [];
 
   const guestCounts = new Map<string, number>();
@@ -516,36 +516,64 @@ export async function getEventAttendees(
   }
 
   const confirmed: EventAttendeeView[] = [];
+  const offered: EventAttendeeView[] = [];
   const requested: EventAttendeeView[] = [];
+  const waitlisted: EventAttendeeView[] = [];
   for (const row of rsvpRows) {
+    const status =
+      row.status === "confirmed" ||
+      row.status === "offered" ||
+      row.status === "waitlisted" ||
+      row.status === "requested"
+        ? row.status
+        : "requested";
     const entry: EventAttendeeView = {
       memberId: row.memberId,
       displayName: row.displayName,
-      status: row.status === "confirmed" ? "confirmed" : "requested",
+      status,
       guestCount: guestCounts.get(row.rsvpId) ?? 0,
       requestedAt: row.requestedAt.toISOString(),
     };
-    if (entry.status === "confirmed") {
-      confirmed.push(entry);
-    } else {
-      requested.push(entry);
-    }
+    if (status === "confirmed") confirmed.push(entry);
+    else if (status === "offered") offered.push(entry);
+    else if (status === "requested") requested.push(entry);
+    else waitlisted.push(entry);
   }
 
-  const declined = await db
+  const notGoingRows = await db
     .select({
       memberId: rsvp.memberId,
       displayName: member.displayName,
+      status: rsvp.status,
+      requestedAt: rsvp.requestedAt,
+      cancelledAt: rsvp.cancelledAt,
     })
     .from(rsvp)
     .innerJoin(member, eq(member.id, rsvp.memberId))
-    .where(and(eq(rsvp.eventId, eventId), eq(rsvp.status, "declined")))
-    .orderBy(asc(member.displayName), asc(rsvp.id));
+    .where(
+      and(
+        eq(rsvp.eventId, eventId),
+        inArray(rsvp.status, ["declined", "cancelled", "late_cancelled"]),
+      ),
+    );
+
+  const declined: DeclinedMemberView[] = notGoingRows
+    .map((row): DeclinedMemberView => ({
+      memberId: row.memberId,
+      displayName: row.displayName,
+      status: row.status === "declined" ? "declined" : "cancelled",
+      respondedAt: (row.cancelledAt ?? row.requestedAt).toISOString(),
+    }))
+    .sort((a, b) => {
+      const timeDiff = Date.parse(b.respondedAt) - Date.parse(a.respondedAt);
+      if (timeDiff !== 0) return timeDiff;
+      return a.displayName.localeCompare(b.displayName);
+    });
 
   return {
     eventId: e.id,
     capacity: e.capacity,
-    attendees: [...confirmed, ...requested],
+    attendees: [...confirmed, ...offered, ...requested, ...waitlisted],
     declined,
   };
 }

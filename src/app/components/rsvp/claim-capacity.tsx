@@ -1,8 +1,9 @@
 import { useId, useState } from "react";
 
 import { ApiError, apiFetch, newIdempotencyKey } from "../../api/client";
-import { registerSlot, type SlotProps } from "../../routes/events/slots";
+import type { SlotProps } from "../../routes/events/slots";
 import { Button, ConfirmDialog } from "../ui";
+import { notifyRsvpUpdated } from "./api";
 import "./rsvp.css";
 
 interface CapacityResponse {
@@ -61,6 +62,7 @@ export function CapacityPanel({ event, viewer }: SlotProps) {
       );
       setCurrentCapacity(res.capacity);
       setDraft(String(res.capacity));
+      notifyRsvpUpdated(event.id);
       const notes: string[] = [`Capacity updated to ${String(res.capacity)} spots.`];
       if (res.waitlistedCount > 0) {
         notes.push(`${String(res.waitlistedCount)} moved to waitlist.`);
@@ -159,5 +161,3 @@ export function CapacityPanel({ event, viewer }: SlotProps) {
     </section>
   );
 }
-
-registerSlot("OrganizerToolsSlot", CapacityPanel);

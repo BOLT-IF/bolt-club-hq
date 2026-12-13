@@ -580,15 +580,28 @@ describe("rsvp routes (S4.2)", () => {
       expect(body.declined).toEqual([]);
     });
 
-    it("GET /events/:id/attendees lists declined members separately and removes them if they re-RSVP", async () => {
-      const e = await addEvent({ capacity: 4, kind: "series" });
+    it("GET /events/:id/attendees includes waitlisted, declined, and cancelled (newest-first) and removes them on re-RSVP", async () => {
+      const e = await addEvent({ capacity: 1, kind: "series", allocationMode: "instant" });
       const m1 = await makeMember(t.db, { displayName: "Zara" });
       const m2 = await makeMember(t.db, { displayName: "Adam" });
       const m3 = await makeMember(t.db, { displayName: "Cancelled User" });
+      const m4 = await makeMember(t.db, { displayName: "Confirmed First" });
+      const m5 = await makeMember(t.db, { displayName: "Waitlisted Player" });
 
+      // m4 fills the 1 seat -> confirmed; m5 -> waitlisted
+      clock.advance(1_000);
+      await put(e.id, m4.clerkUserId);
+      clock.advance(1_000);
+      await put(e.id, m5.clerkUserId);
+
+      // m3 RSVPs then cancels at T+3
+      clock.advance(1_000);
       await put(e.id, m3.clerkUserId);
+      clock.advance(1_000);
       await del(e.id, m3.clerkUserId);
 
+      // m1 declines at T+5, m2 declines at T+6
+      clock.advance(1_000);
       await app().request(
         `/events/${e.id}/rsvp/decline`,
         {
@@ -597,6 +610,7 @@ describe("rsvp routes (S4.2)", () => {
         },
         testEnv,
       );
+      clock.advance(1_000);
       await app().request(
         `/events/${e.id}/rsvp/decline`,
         {
@@ -613,13 +627,28 @@ describe("rsvp routes (S4.2)", () => {
       );
       expect(res1.status).toBe(200);
       const body1 = await res1.json<{
-        attendees: Array<{ memberId: string; displayName: string }>;
-        declined: Array<{ memberId: string; displayName: string }>;
+        attendees: Array<{ memberId: string; displayName: string; status: string }>;
+        declined: Array<{
+          memberId: string;
+          displayName: string;
+          status: string;
+          respondedAt: string;
+        }>;
       }>();
-      expect(body1.attendees).toEqual([]);
-      expect(body1.declined.map((d) => d.displayName)).toEqual(["Adam", "Zara"]);
+      expect(body1.attendees.map((a) => [a.displayName, a.status])).toEqual([
+        ["Confirmed First", "confirmed"],
+        ["Waitlisted Player", "waitlisted"],
+      ]);
+      // Newest-first: Adam (T+6), Zara (T+5), Cancelled User (T+4)
+      expect(body1.declined.map((d) => [d.displayName, d.status])).toEqual([
+        ["Adam", "declined"],
+        ["Zara", "declined"],
+        ["Cancelled User", "cancelled"],
+      ]);
+      expect(body1.declined.every((d) => typeof d.respondedAt === "string")).toBe(true);
 
-      // Adam changes his mind and RSVPs -> leaves declined, joins attendees.
+      // Adam changes his mind and RSVPs -> leaves declined, joins waitlisted.
+      clock.advance(1_000);
       await put(e.id, m2.clerkUserId);
       const res2 = await app().request(
         `/events/${e.id}/attendees`,
@@ -628,11 +657,18 @@ describe("rsvp routes (S4.2)", () => {
       );
       expect(res2.status).toBe(200);
       const body2 = await res2.json<{
-        attendees: Array<{ displayName: string }>;
-        declined: Array<{ displayName: string }>;
+        attendees: Array<{ displayName: string; status: string }>;
+        declined: Array<{ displayName: string; status: string }>;
       }>();
-      expect(body2.attendees.map((a) => a.displayName)).toEqual(["Adam"]);
-      expect(body2.declined.map((d) => d.displayName)).toEqual(["Zara"]);
+      expect(body2.attendees.map((a) => [a.displayName, a.status])).toEqual([
+        ["Confirmed First", "confirmed"],
+        ["Waitlisted Player", "waitlisted"],
+        ["Adam", "waitlisted"],
+      ]);
+      expect(body2.declined.map((d) => [d.displayName, d.status])).toEqual([
+        ["Zara", "declined"],
+        ["Cancelled User", "cancelled"],
+      ]);
     });
   });
 });

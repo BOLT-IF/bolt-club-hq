@@ -144,7 +144,7 @@ async function contactNamesForEvent(
   return creator ? [creator.displayName] : [];
 }
 
-async function runPromotionAndRefill(
+export async function runPromotionAndRefill(
   tx: Tx,
   clock: Clock,
   e: EventRow,

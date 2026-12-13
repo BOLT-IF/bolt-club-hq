@@ -1,0 +1,218 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { configureApiClient } from "../../api/client";
+import type { EventDetail, EventViewer } from "../../api/events";
+import { AttendeesPanel } from "../rsvp/AttendeesPanel";
+import { RSVP_UPDATED_EVENT } from "../rsvp/api";
+import { OrganizerToolsHub } from "./hub";
+
+const EVENT: EventDetail = {
+  id: "evt_1",
+  slug: "thu-doubles",
+  seriesId: "ser_1",
+  kind: "series",
+  title: "Thursday Doubles",
+  format: "Mixed Doubles",
+  startsAt: "2027-04-01T19:00:00.000Z",
+  endsAt: "2027-04-01T20:30:00.000Z",
+  location: "Hall A",
+  capacity: 2,
+  adhocFee: 120,
+  maxGuestsPerMember: 1,
+  rsvpCloseAt: "2027-04-01T18:00:00.000Z",
+  allocationMode: "tiered",
+  status: "closed",
+  readOnly: false,
+};
+
+const managerViewer: EventViewer = { canManage: true, canSeeAttendees: true };
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+
+describe("OrganizerToolsHub & integrated AttendeesPanel roster controls", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("hides OrganizerToolsHub for plain members and cancelled events", () => {
+    const { container: c1 } = render(
+      <OrganizerToolsHub event={EVENT} viewer={{ canManage: false, canSeeAttendees: true }} />,
+    );
+    expect(c1.innerHTML).toBe("");
+
+    const { container: c2 } = render(
+      <OrganizerToolsHub event={{ ...EVENT, status: "cancelled" }} viewer={managerViewer} />,
+    );
+    expect(c2.innerHTML).toBe("");
+  });
+
+  it("renders a compact grouped list and opens Bottom Sheets for each tool", async () => {
+    configureApiClient({
+      fetch: vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const path = url.replace(/^\/api\/v1/, "");
+        if (path === "/events/evt_1/attendance") {
+          return Promise.resolve(
+            json(200, {
+              eventId: "evt_1",
+              lockedForOrganizer: false,
+              canEdit: true,
+              hasUnmarked: false,
+              attendees: [],
+            }),
+          );
+        }
+        return Promise.resolve(json(200, { players: [], url: null }));
+      }),
+    });
+
+    render(<OrganizerToolsHub event={EVENT} viewer={managerViewer} />);
+    expect(screen.getByText("Organizer Tools")).toBeTruthy();
+    expect(screen.getByText("2 spots")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Event Capacity/i }));
+    expect(await screen.findByRole("dialog", { name: "Event Capacity" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Update Capacity" })).toBeTruthy();
+  });
+
+  it("lets an organizer add a member from the searchable Add Member sheet inside AttendeesPanel", async () => {
+    const calls: Array<{ method: string; path: string; body?: unknown; key: string | null }> = [];
+    configureApiClient({
+      fetch: vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const path = url.replace(/^\/api\/v1/, "");
+        const method = init?.method ?? "GET";
+        const headers = new Headers(init?.headers);
+        calls.push({
+          method,
+          path,
+          body: typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined,
+          key: headers.get("Idempotency-Key"),
+        });
+        if (method === "GET" && path === "/events/evt_1/attendees") {
+          return Promise.resolve(
+            json(200, {
+              eventId: "evt_1",
+              capacity: 2,
+              attendees: [
+                {
+                  memberId: "m_1",
+                  displayName: "Ada Lovelace",
+                  status: "confirmed",
+                  guestCount: 0,
+                  requestedAt: "2027-04-01T10:00:00Z",
+                },
+              ],
+            }),
+          );
+        }
+        if (method === "GET" && path === "/members") {
+          return Promise.resolve(
+            json(200, {
+              members: [
+                { id: "m_1", displayName: "Ada Lovelace", status: "active" },
+                { id: "m_2", displayName: "Grace Hopper", status: "active" },
+                { id: "m_3", displayName: "Linus Torvalds", status: "active" },
+              ],
+            }),
+          );
+        }
+        if (method === "POST" && path === "/events/evt_1/roster/add") {
+          return Promise.resolve(
+            json(200, { rsvp: { id: "r_2", status: "confirmed", tier: 2, guests: [] } }),
+          );
+        }
+        return Promise.resolve(json(404, {}));
+      }),
+    });
+
+    const onUpdated = vi.fn();
+    window.addEventListener(RSVP_UPDATED_EVENT, onUpdated);
+
+    render(<AttendeesPanel event={EVENT} viewer={managerViewer} />);
+    await screen.findByText("Ada Lovelace");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    const search = await screen.findByLabelText("Search members");
+    fireEvent.change(search, { target: { value: "Grace" } });
+
+    expect(screen.queryByText("Linus Torvalds")).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: /Grace Hopper/i }));
+
+    await waitFor(() => {
+      const addCall = calls.find((c) => c.path === "/events/evt_1/roster/add");
+      expect(addCall?.body).toEqual({ memberId: "m_2" });
+      expect(addCall?.key).toBeTruthy();
+      expect(onUpdated).toHaveBeenCalled();
+    });
+
+    window.removeEventListener(RSVP_UPDATED_EVENT, onUpdated);
+  });
+
+  it("shows full notice in Add Member sheet when full and supports inline Remove with confirmation", async () => {
+    const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+    configureApiClient({
+      fetch: vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const path = url.replace(/^\/api\/v1/, "");
+        const method = init?.method ?? "GET";
+        calls.push({
+          method,
+          path,
+          body: typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined,
+        });
+        if (method === "GET" && path === "/events/evt_1/attendees") {
+          return Promise.resolve(
+            json(200, {
+              eventId: "evt_1",
+              capacity: 2,
+              attendees: [
+                {
+                  memberId: "m_1",
+                  displayName: "Ada Lovelace",
+                  status: "confirmed",
+                  guestCount: 1,
+                  requestedAt: "2027-04-01T10:00:00Z",
+                },
+              ],
+            }),
+          );
+        }
+        if (method === "GET" && path === "/members") {
+          return Promise.resolve(json(200, { members: [] }));
+        }
+        if (method === "POST" && path === "/events/evt_1/roster/remove") {
+          return Promise.resolve(
+            json(200, { rsvp: { id: "r_1", status: "cancelled", tier: 2, guests: [] } }),
+          );
+        }
+        return Promise.resolve(json(404, {}));
+      }),
+    });
+
+    render(<AttendeesPanel event={EVENT} viewer={managerViewer} />);
+    await screen.findByText("Ada Lovelace");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(await screen.findByText(/Event is full/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Ada Lovelace" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Remove" }));
+
+    await waitFor(() => {
+      const remCall = calls.find((c) => c.path === "/events/evt_1/roster/remove");
+      expect(remCall?.body).toEqual({ memberId: "m_1" });
+    });
+  });
+});

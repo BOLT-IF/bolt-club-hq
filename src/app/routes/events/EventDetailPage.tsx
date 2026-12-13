@@ -17,6 +17,65 @@ type State =
   | { readonly kind: "error" }
   | ({ readonly kind: "ready" } & EventWithViewer);
 
+function CalendarMetaIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect width="18" height="18" x="3" y="4" rx="2" ry="2" />
+      <line x1="16" x2="16" y1="2" y2="6" />
+      <line x1="8" x2="8" y1="2" y2="6" />
+      <line x1="3" x2="21" y1="10" y2="10" />
+    </svg>
+  );
+}
+
+function MapPinMetaIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
+      <circle cx="12" cy="10" r="3" />
+    </svg>
+  );
+}
+
+function FeeMetaIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect width="20" height="14" x="2" y="5" rx="2" />
+      <line x1="2" x2="22" y1="10" y2="10" />
+    </svg>
+  );
+}
+
 export function EventDetailPage() {
   const { slug = "" } = useRouteParams();
   const [state, setState] = useState<State>({ kind: "loading" });
@@ -108,29 +167,10 @@ export function EventDetailPage() {
 
   return (
     <article aria-labelledby="event-title" className="bcq-event">
-      <header className="bcq-event__header">
-        <h1 id="event-title" className="bcq-page__title">
-          {event.title}
-        </h1>
-        <p className="bcq-event__when">
-          {formatWhen(event.startsAt, event.endsAt)}
-          {event.location ? (
-            <>
-              {" · "}
-              <span className="bcq-event__location">{event.location}</span>
-            </>
-          ) : null}
-        </p>
-        {event.adhocFee > 0 ? (
-          <p className="bcq-event__fee">
-            {event.kind === "member_oneoff"
-              ? `${String(event.adhocFee)} kr · Settled Directly With Organizer (Not Billed by BOLT IF)`
-              : `${String(event.adhocFee)} kr · Billed via BOLT HQ`}
-          </p>
-        ) : null}
-        <div className="bcq-event__header-actions">
+      <header className="bcq-event-hero">
+        <div className="bcq-event-hero__top">
           <div className="bcq-event__chips">
-            <StatusChip>{formatText}</StatusChip>
+            <StatusChip tone="neutral">{formatText}</StatusChip>
             {event.kind === "member_oneoff" ? (
               <StatusChip tone="neutral">Member-Organized</StatusChip>
             ) : null}
@@ -139,16 +179,54 @@ export function EventDetailPage() {
             ) : null}
             {event.status === "cancelled" ? <StatusChip tone="danger">Cancelled</StatusChip> : null}
             {event.readOnly && event.status !== "cancelled" ? (
-              <StatusChip>Past Event</StatusChip>
+              <StatusChip tone="neutral">Past Event</StatusChip>
             ) : null}
           </div>
           <Slot name="ShareSlot" event={event} viewer={viewer} />
         </div>
+
+        <h1 id="event-title" className="bcq-event-hero__title">
+          {event.title}
+        </h1>
+
+        <ul className="bcq-event-hero__meta" aria-label="Event details">
+          <li className="bcq-event-hero__meta-row">
+            <span className="bcq-event-hero__meta-icon bcq-event-hero__meta-icon--amber">
+              <CalendarMetaIcon />
+            </span>
+            <span className="bcq-event-hero__meta-primary">
+              {formatWhen(event.startsAt, event.endsAt)}
+            </span>
+          </li>
+          {event.location ? (
+            <li className="bcq-event-hero__meta-row">
+              <span className="bcq-event-hero__meta-icon">
+                <MapPinMetaIcon />
+              </span>
+              <span className="bcq-event-hero__meta-text">{event.location}</span>
+            </li>
+          ) : null}
+          {event.adhocFee > 0 ? (
+            <li className="bcq-event-hero__meta-row">
+              <span className="bcq-event-hero__meta-icon">
+                <FeeMetaIcon />
+              </span>
+              <div className="bcq-event-hero__meta-stack">
+                <span className="bcq-event-hero__meta-primary">{event.adhocFee} kr</span>
+                <span className="bcq-event-hero__meta-sub">
+                  {event.kind === "member_oneoff"
+                    ? "Settled directly with organizer"
+                    : "Ad-hoc fee · Billed via BOLT HQ"}
+                </span>
+              </div>
+            </li>
+          ) : null}
+        </ul>
       </header>
 
       <Slot name="RsvpSlot" event={event} viewer={viewer} />
-      {viewer.canManage ? <Slot name="OrganizerToolsSlot" event={event} viewer={viewer} /> : null}
       {viewer.canSeeAttendees ? <Slot name="AttendeesSlot" event={event} viewer={viewer} /> : null}
+      {viewer.canManage ? <Slot name="OrganizerToolsSlot" event={event} viewer={viewer} /> : null}
     </article>
   );
 }

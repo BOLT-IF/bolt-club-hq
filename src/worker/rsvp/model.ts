@@ -459,15 +459,22 @@ export interface EventAttendeeView {
   requestedAt: string;
 }
 
+export interface DeclinedMemberView {
+  memberId: string;
+  displayName: string;
+}
+
 export interface EventAttendeesView {
   eventId: string;
   capacity: number;
   attendees: EventAttendeeView[];
+  declined: DeclinedMemberView[];
 }
 
 /**
  * Member-visible attendee list: confirmed members in order of when they said yes,
- * followed by requested (not yet confirmed) members in order of when they said yes.
+ * followed by requested (not yet confirmed) members in order of when they said yes,
+ * plus members who explicitly declined ("Not going").
  */
 export async function getEventAttendees(
   db: Db,
@@ -525,9 +532,20 @@ export async function getEventAttendees(
     }
   }
 
+  const declined = await db
+    .select({
+      memberId: rsvp.memberId,
+      displayName: member.displayName,
+    })
+    .from(rsvp)
+    .innerJoin(member, eq(member.id, rsvp.memberId))
+    .where(and(eq(rsvp.eventId, eventId), eq(rsvp.status, "declined")))
+    .orderBy(asc(member.displayName), asc(rsvp.id));
+
   return {
     eventId: e.id,
     capacity: e.capacity,
     attendees: [...confirmed, ...requested],
+    declined,
   };
 }

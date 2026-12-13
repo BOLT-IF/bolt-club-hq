@@ -53,10 +53,16 @@ export interface EventAttendeeView {
   readonly requestedAt: string;
 }
 
+export interface DeclinedMemberView {
+  readonly memberId: string;
+  readonly displayName: string;
+}
+
 export interface EventAttendeesView {
   readonly eventId: string;
   readonly capacity: number;
   readonly attendees: readonly EventAttendeeView[];
+  readonly declined: readonly DeclinedMemberView[];
 }
 
 export async function getEventAttendees(
@@ -71,6 +77,7 @@ export async function getEventAttendees(
     eventId: res.eventId ?? eventId,
     capacity: res.capacity ?? 0,
     attendees: Array.isArray(res.attendees) ? res.attendees : [],
+    declined: Array.isArray(res.declined) ? res.declined : [],
   };
 }
 

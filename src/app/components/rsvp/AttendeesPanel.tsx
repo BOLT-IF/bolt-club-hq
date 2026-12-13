@@ -78,7 +78,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
   }
 
   const { data } = state;
-  const { attendees } = data;
+  const { attendees, declined } = data;
   const capacity = data.capacity || event.capacity;
   const confirmedSpots = attendees
     .filter((a) => a.status === "confirmed")
@@ -98,7 +98,9 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
       </div>
 
       {attendees.length === 0 ? (
-        <p className="bcq-rsvp__hint">No one has RSVP&apos;d yet.</p>
+        <p className="bcq-rsvp__hint">
+          {declined.length > 0 ? "No one is going yet." : "No one has RSVP'd yet."}
+        </p>
       ) : (
         <ol className="bcq-attendees__list" aria-label="Attendees">
           {attendees.map((row, index) => {
@@ -130,6 +132,22 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
           })}
         </ol>
       )}
+
+      {declined.length > 0 ? (
+        <div className="bcq-attendees__declined">
+          <h3 className="bcq-attendees__subhead">Not Going ({declined.length})</h3>
+          <ul className="bcq-attendees__list" aria-label="Not Going">
+            {declined.map((row) => (
+              <li key={row.memberId} className="bcq-attendees__item">
+                <span className="bcq-attendees__name bcq-attendees__name--declined">
+                  {row.displayName}
+                </span>
+                <StatusChip tone="neutral">Not Going</StatusChip>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </section>
   );
 }

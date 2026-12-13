@@ -25,6 +25,7 @@ export type SeriesValues = Pick<
   | "adhocFee"
   | "maxGuestsDefault"
   | "rsvpCloseOffsetMin"
+  | "autoPromoteCutoffMin"
 >;
 
 interface FormState {
@@ -40,6 +41,7 @@ interface FormState {
   adhocFee: string;
   maxGuestsDefault: string;
   rsvpCloseOffsetMin: string;
+  autoPromoteCutoffMin: string;
 }
 
 const EMPTY: FormState = {
@@ -55,6 +57,7 @@ const EMPTY: FormState = {
   adhocFee: "",
   maxGuestsDefault: "1",
   rsvpCloseOffsetMin: "1440",
+  autoPromoteCutoffMin: "",
 };
 
 function fromSeries(s: SeriesRow): FormState {
@@ -71,6 +74,7 @@ function fromSeries(s: SeriesRow): FormState {
     adhocFee: String(s.adhocFee),
     maxGuestsDefault: String(s.maxGuestsDefault),
     rsvpCloseOffsetMin: String(s.rsvpCloseOffsetMin),
+    autoPromoteCutoffMin: s.autoPromoteCutoffMin === null ? "" : String(s.autoPromoteCutoffMin),
   };
 }
 
@@ -96,14 +100,15 @@ function diff(form: FormState, base: FormState): Record<string, unknown> | null 
     if (n === null) return null;
     out[key] = n;
   }
-  if (form.discountedPassPrice !== base.discountedPassPrice) {
-    const trimmed = form.discountedPassPrice.trim();
+  for (const key of ["discountedPassPrice", "autoPromoteCutoffMin"] as const) {
+    if (form[key] === base[key]) continue;
+    const trimmed = form[key].trim();
     if (trimmed === "") {
-      out.discountedPassPrice = null;
+      out[key] = null;
     } else {
       const n = toWhole(trimmed);
       if (n === null) return null;
-      out.discountedPassPrice = n;
+      out[key] = n;
     }
   }
   return out;
@@ -312,6 +317,13 @@ export function SeriesFormSheet({
             onChange={set("rsvpCloseOffsetMin")}
           />
         </div>
+        <TextField
+          label="Auto-Promote Cutoff (Minutes Before Start)"
+          type="number"
+          placeholder="Club default"
+          value={form.autoPromoteCutoffMin}
+          onChange={set("autoPromoteCutoffMin")}
+        />
 
         {!initial && eligibleCandidates && eligibleCandidates.length > 0 ? (
           <div className="bcq-terms-field">

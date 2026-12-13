@@ -308,6 +308,7 @@ export default new Hono<AppEnv>()
           adhocFee: s.adhocFee,
           maxGuestsDefault: s.maxGuestsDefault,
           rsvpCloseOffsetMin: s.rsvpCloseOffsetMin,
+          autoPromoteCutoffMin: s.autoPromoteCutoffMin,
           shareSlug: randomSlug(),
           skipDates: [],
           skipDatesLocked: false,

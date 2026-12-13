@@ -1,7 +1,15 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 
-import { clubSettings, event, guest, rsvp } from "../../../db/schema";
+import {
+  clubSettings,
+  event,
+  guest,
+  member,
+  rsvp,
+  series,
+  seriesCaptain,
+} from "../../../db/schema";
 import { promote } from "../../domain/allocation";
 import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
@@ -101,12 +109,39 @@ async function emitRsvpChanged(
   });
 }
 
-async function getCutoffMinutes(tx: Tx): Promise<number> {
-  const [settings] = await tx
+async function getCutoffMinutes(db: Db | Tx, e: Pick<EventRow, "seriesId">): Promise<number> {
+  if (e.seriesId) {
+    const [ser] = await db
+      .select({ cutoff: series.autoPromoteCutoffMin })
+      .from(series)
+      .where(eq(series.id, e.seriesId));
+    if (ser?.cutoff !== null && ser?.cutoff !== undefined) return ser.cutoff;
+  }
+  const [settings] = await db
     .select({ cutoff: clubSettings.autoPromoteCutoffMin })
     .from(clubSettings)
     .where(eq(clubSettings.id, 1));
   return settings?.cutoff ?? DEFAULT_CUTOFF_MIN;
+}
+
+async function contactNamesForEvent(
+  db: Db | Tx,
+  e: Pick<EventRow, "seriesId" | "createdBy">,
+): Promise<string[]> {
+  if (e.seriesId) {
+    const captains = await db
+      .select({ displayName: member.displayName })
+      .from(seriesCaptain)
+      .innerJoin(member, eq(member.id, seriesCaptain.memberId))
+      .where(and(eq(seriesCaptain.seriesId, e.seriesId), eq(member.status, "active")))
+      .orderBy(asc(member.displayName));
+    if (captains.length > 0) return captains.map((c) => c.displayName);
+  }
+  const [creator] = await db
+    .select({ displayName: member.displayName })
+    .from(member)
+    .where(and(eq(member.id, e.createdBy), eq(member.status, "active")));
+  return creator ? [creator.displayName] : [];
 }
 
 async function runPromotionAndRefill(
@@ -117,7 +152,7 @@ async function runPromotionAndRefill(
   newlyConfirmed = 0,
 ): Promise<void> {
   const now = clock.now();
-  const cutoffMinutes = await getCutoffMinutes(tx);
+  const cutoffMinutes = await getCutoffMinutes(tx, e);
   const { roster, memberById, guestById } = await loadRoster(tx, e);
 
   const result = promote({
@@ -236,7 +271,12 @@ async function runPromotionAndRefill(
 }
 
 type PostCloseError =
-  "not_found" | "rsvp_not_closed" | "event_ended" | "guest_limit" | "no_active_rsvp";
+  | "not_found"
+  | "rsvp_not_closed"
+  | "rsvp_cutoff_frozen"
+  | "event_ended"
+  | "guest_limit"
+  | "no_active_rsvp";
 
 type PostCloseResult =
   { ok: true; rsvp: RsvpView } | { ok: false; error: PostCloseError; max?: number };
@@ -263,6 +303,13 @@ export async function putLateRsvp(
       return { ok: false, error: "guest_limit", max: e.maxGuestsPerMember } as const;
     }
 
+    const existing = await findRsvp(tx, e.id, input.memberId);
+    const reopening = !existing || !isActive(existing.status);
+    const cutoffMin = await getCutoffMinutes(tx, e);
+    if (reopening && now.getTime() >= e.startsAt.getTime() - cutoffMin * 60_000) {
+      return { ok: false, error: "rsvp_cutoff_frozen" } as const;
+    }
+
     const isPrepaid =
       e.kind === "series"
         ? await prepaid.isPrepaid({ memberId: input.memberId, eventId: e.id, tx })
@@ -270,12 +317,10 @@ export async function putLateRsvp(
     const tier = rsvpTier(e, isPrepaid);
 
     const { roster: initialRoster } = await loadRoster(tx, e);
-    const existing = await findRsvp(tx, e.id, input.memberId);
-    const reopening = !existing || !isActive(existing.status);
     const previousStatus = existing?.status ?? null;
     const before = existing ? toView(existing, await guestsOf(tx, existing.id)) : null;
 
-    // If joining into an open spot when the waitlist is empty (even past cutoff), confirm immediately.
+    // Outside cutoff: if joining into an open spot when the waitlist is empty, confirm immediately.
     const canImmediateConfirm =
       reopening &&
       initialRoster.waitlist.length === 0 &&
@@ -523,11 +568,10 @@ export default new Hono<AppEnv>()
     const waitlistCount =
       activeRsvps.filter((r) => r.status !== "confirmed").length +
       activeGuests.filter((g) => g.status !== "confirmed").length;
-    const [settings] = await c.var.db
-      .select({ cutoff: clubSettings.autoPromoteCutoffMin })
-      .from(clubSettings)
-      .where(eq(clubSettings.id, 1));
-    const cutoffMin = settings?.cutoff ?? DEFAULT_CUTOFF_MIN;
+    const [cutoffMin, contactNames] = await Promise.all([
+      getCutoffMinutes(c.var.db, e),
+      contactNamesForEvent(c.var.db, e),
+    ]);
     const isPastCutoff = now.getTime() >= e.startsAt.getTime() - cutoffMin * 60_000;
 
     return c.json({
@@ -535,6 +579,7 @@ export default new Hono<AppEnv>()
       freeSpots: Math.max(0, e.capacity - confirmedCount),
       waitlistCount,
       isPastCutoff,
+      contactNames,
     });
   })
   .put(LATE_PATH, requireGuard("member"), idempotent(`PUT /api/v1${LATE_PATH}`), async (c) => {

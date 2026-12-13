@@ -10,6 +10,7 @@ import {
   notification,
   rsvp,
   series,
+  seriesCaptain,
   term,
 } from "../../../db/schema";
 import { FixedClock } from "../core/clock";
@@ -653,6 +654,72 @@ describe("post-close RSVP, cancel, promotion, refill (S4.4a)", () => {
       await putLate(ev.id, m3.clerkUserId);
       expect(await balanceOf(m2.id)).toBe(0);
       expect(await balanceOf(m1.id)).toBe(240);
+    });
+
+    it("freezes new joins inside cutoff with 409 rsvp_cutoff_frozen, uses series cutoff, and returns contactNames", async () => {
+      const captain = await makeMember(t.db, { displayName: "Captain Astrid" });
+      const existingMember = await makeMember(t.db);
+      const newcomer = await makeMember(t.db);
+      const [trm] = await t.db
+        .insert(term)
+        .values({
+          id: "term_cut",
+          name: "Term",
+          startsOn: "2027-03-01",
+          endsOn: "2027-06-01",
+          status: "active",
+        })
+        .returning();
+      const [ser] = await t.db
+        .insert(series)
+        .values({
+          id: "ser_cut",
+          termId: trm!.id,
+          name: "Thursday Mixed",
+          format: "Mixed Doubles",
+          weekday: 4,
+          startTime: "19:00",
+          durationMin: 90,
+          capacity: 4,
+          passPrice: 1200,
+          adhocFee: 120,
+          maxGuestsDefault: 2,
+          rsvpCloseOffsetMin: 1440,
+          autoPromoteCutoffMin: 60, // 1h override (shorter than club 3h default)
+          shareSlug: "thu-cut",
+          passCap: 4,
+        })
+        .returning();
+      await t.db.insert(seriesCaptain).values({ seriesId: ser!.id, memberId: captain.id });
+      const ev = await addEvent({ seriesId: ser!.id, capacity: 4, maxGuestsPerMember: 2 });
+
+      await putPre(ev.id, existingMember.clerkUserId);
+      clock.set(at(25));
+      await closeEvent(t.db, clock, ev.id);
+
+      // At at(46) (2h before start): inside club 3h default, but OUTSIDE series 1h cutoff.
+      clock.set(at(46));
+      const beforeSeriesCutoff = await app().request(
+        `/events/${ev.id}/rsvp/postclose`,
+        { headers: { [TEST_IDENTITY_HEADER]: newcomer.clerkUserId } },
+        testEnv,
+      );
+      expect(beforeSeriesCutoff.status).toBe(200);
+      expect(
+        await beforeSeriesCutoff.json<{ isPastCutoff: boolean; contactNames: string[] }>(),
+      ).toMatchObject({
+        isPastCutoff: false,
+        contactNames: ["Captain Astrid"],
+      });
+
+      // At at(47.5) (30 min before start): inside series 1h cutoff -> new join frozen, guest edit still allowed.
+      clock.set(at(47.5));
+      const frozenRes = await putLate(ev.id, newcomer.clerkUserId);
+      expect(frozenRes.status).toBe(409);
+      expect(await frozenRes.json<{ error: string }>()).toEqual({ error: "rsvp_cutoff_frozen" });
+
+      const editRes = await putLate(ev.id, existingMember.clerkUserId, ["Guest A"]);
+      expect(editRes.status).toBe(200);
     });
 
     it("rejects late RSVP and late-cancel once the event has started (startsAt <= now)", async () => {

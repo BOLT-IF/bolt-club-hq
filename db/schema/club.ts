@@ -68,6 +68,7 @@ export const series = pgTable("series", {
   adhocFee: integer("adhoc_fee").notNull(),
   maxGuestsDefault: integer("max_guests_default").notNull().default(0),
   rsvpCloseOffsetMin: integer("rsvp_close_offset_min").notNull().default(1440),
+  autoPromoteCutoffMin: integer("auto_promote_cutoff_min"),
   shareSlug: text("share_slug").notNull().unique(),
   skipDates: date("skip_dates").array().notNull().default([]),
   skipDatesLocked: boolean("skip_dates_locked").notNull().default(false),

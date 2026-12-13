@@ -65,6 +65,7 @@ const seriesRow = (over: Record<string, unknown> = {}) => ({
   adhocFee: 120,
   maxGuestsDefault: 1,
   rsvpCloseOffsetMin: 1440,
+  autoPromoteCutoffMin: null,
   shareSlug: "abcdefgh12",
   skipDates: [],
   skipDatesLocked: false,

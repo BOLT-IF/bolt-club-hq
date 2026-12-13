@@ -1,0 +1,1 @@
+ALTER TABLE "series" ADD COLUMN "auto_promote_cutoff_min" integer;

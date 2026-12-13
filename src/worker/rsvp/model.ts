@@ -558,7 +558,7 @@ export async function getEventAttendees(
     );
 
   const declined: DeclinedMemberView[] = notGoingRows
-    .map((row) => ({
+    .map((row): DeclinedMemberView => ({
       memberId: row.memberId,
       displayName: row.displayName,
       status: row.status === "declined" ? "declined" : "cancelled",

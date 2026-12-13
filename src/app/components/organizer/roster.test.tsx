@@ -112,7 +112,7 @@ describe("OrganizerRosterPanel", () => {
 
     const select = screen.getByLabelText<HTMLSelectElement>("Member to add");
     fireEvent.change(select, { target: { value: "m_2" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add Member" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
 
     await waitFor(() => {
       const addCall = calls.find((c) => c.path === "/events/evt_1/roster/add");
@@ -178,7 +178,7 @@ describe("OrganizerRosterPanel", () => {
     render(<OrganizerRosterPanel event={EVENT} viewer={managerViewer} />);
     await screen.findByText(/Event is full/i);
 
-    const addButton = screen.getByRole<HTMLButtonElement>("button", { name: "Add Member" });
+    const addButton = screen.getByRole<HTMLButtonElement>("button", { name: "Add" });
     expect(addButton.disabled).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Remove Ada Lovelace" }));

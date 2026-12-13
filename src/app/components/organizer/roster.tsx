@@ -38,6 +38,46 @@ function errorMessage(err: unknown): string {
   return "Could not update the roster. Please try again.";
 }
 
+function UserPlusIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <line x1="19" x2="19" y1="8" y2="14" />
+      <line x1="22" x2="16" y1="11" y2="11" />
+    </svg>
+  );
+}
+
+function RemoveIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M18 6 6 18" />
+      <path d="m6 6 12 12" />
+    </svg>
+  );
+}
+
 export function OrganizerRosterPanel({ event, viewer }: SlotProps) {
   const canEdit =
     viewer.canManage &&
@@ -180,11 +220,12 @@ export function OrganizerRosterPanel({ event, viewer }: SlotProps) {
 
       <div className="bcq-roster__add">
         <label className="bcq-roster__label" htmlFor="bcq-roster-select">
-          Member to add
+          Add Member
         </label>
         <div className="bcq-roster__controls">
           <select
             id="bcq-roster-select"
+            aria-label="Member to add"
             className="bcq-roster__select"
             value={effectiveSelectedId}
             onChange={(e) => {
@@ -193,9 +234,7 @@ export function OrganizerRosterPanel({ event, viewer }: SlotProps) {
             disabled={busy || isFull || addableMembers.length === 0}
           >
             <option value="">
-              {addableMembers.length === 0
-                ? "All active members are confirmed"
-                : "Select a member…"}
+              {addableMembers.length === 0 ? "All active members confirmed" : "Select a member…"}
             </option>
             {addableMembers.map((m) => (
               <option key={m.id} value={m.id}>
@@ -205,11 +244,12 @@ export function OrganizerRosterPanel({ event, viewer }: SlotProps) {
             ))}
           </select>
           <Button
-            variant="primary"
+            variant={effectiveSelectedId ? "primary" : "secondary"}
             onClick={() => void handleAdd()}
             disabled={busy || isFull || !effectiveSelectedId}
           >
-            Add Member
+            <UserPlusIcon />
+            <span>Add</span>
           </Button>
         </div>
         {isFull ? (
@@ -247,17 +287,19 @@ export function OrganizerRosterPanel({ event, viewer }: SlotProps) {
                 <StatusChip tone={row.status === "confirmed" ? "success" : "neutral"}>
                   {row.status === "confirmed" ? "Confirmed" : "Requested"}
                 </StatusChip>
-                <Button
-                  variant="subtle"
-                  size="sm"
+                <button
+                  type="button"
+                  className="bcq-roster__remove-btn"
                   aria-label={`Remove ${row.displayName}`}
                   onClick={() => {
                     setRemoveTarget(row);
                   }}
                   disabled={busy}
                 >
-                  Remove
-                </Button>
+                  <span className="bcq-roster__remove-circle">
+                    <RemoveIcon />
+                  </span>
+                </button>
               </div>
             </li>
           ))}

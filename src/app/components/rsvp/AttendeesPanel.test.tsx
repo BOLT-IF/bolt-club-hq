@@ -135,4 +135,66 @@ describe("AttendeesPanel", () => {
     );
     expect(container.innerHTML).toBe("");
   });
+
+  it("renders declined members in a separate Not Going section without affecting spot count or rank", async () => {
+    configureApiClient({
+      fetch: vi.fn(() =>
+        Promise.resolve(
+          json(200, {
+            eventId: "evt_1",
+            capacity: 4,
+            attendees: [
+              {
+                memberId: "m_1",
+                displayName: "Ada Lovelace",
+                status: "confirmed",
+                guestCount: 0,
+                requestedAt: "2026-06-01T10:00:00Z",
+              },
+            ],
+            declined: [
+              { memberId: "m_2", displayName: "Grace Hopper" },
+              { memberId: "m_3", displayName: "Linus Torvalds" },
+            ],
+          }),
+        ),
+      ),
+    });
+
+    render(<AttendeesPanel event={EVENT} viewer={memberViewer} />);
+    await screen.findByText("Ada Lovelace");
+
+    expect(screen.getByText("1 / 4")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Not Going (2)" })).toBeTruthy();
+
+    const declinedList = screen.getByRole("list", { name: "Not Going" });
+    const declinedItems = declinedList.querySelectorAll("li");
+    expect(declinedItems.length).toBe(2);
+    expect(declinedItems[0]?.textContent).toContain("Grace Hopper");
+    expect(declinedItems[0]?.textContent).toContain("Not Going");
+    expect(declinedItems[1]?.textContent).toContain("Linus Torvalds");
+    expect(declinedItems[1]?.textContent).toContain("Not Going");
+  });
+
+  it("renders Not Going section even when no one is attending yet", async () => {
+    configureApiClient({
+      fetch: vi.fn(() =>
+        Promise.resolve(
+          json(200, {
+            eventId: "evt_1",
+            capacity: 4,
+            attendees: [],
+            declined: [{ memberId: "m_2", displayName: "Grace Hopper" }],
+          }),
+        ),
+      ),
+    });
+
+    render(<AttendeesPanel event={EVENT} viewer={memberViewer} />);
+    await screen.findByText("Grace Hopper");
+
+    expect(screen.getByText("0 / 4")).toBeTruthy();
+    expect(screen.getByText("No one is going yet.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Not Going (1)" })).toBeTruthy();
+  });
 });

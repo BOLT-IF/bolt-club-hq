@@ -127,3 +127,16 @@
   font-variant-numeric: tabular-nums;
   color: var(--bcq-muted);
 }
+.bcq-attendees__declined {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--bcq-line);
+}
+.bcq-attendees__subhead {
+  margin: 0 0 0.25rem;
+  font: 600 0.8125rem/1.25 var(--bcq-font);
+  color: var(--bcq-muted);
+}
+.bcq-attendees__name--declined {
+  color: var(--bcq-muted);
+}

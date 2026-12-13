@@ -568,6 +568,7 @@ describe("rsvp routes (S4.2)", () => {
           status: string;
           guestCount: number;
         }>;
+        declined: Array<{ memberId: string; displayName: string }>;
       }>();
       expect(body.capacity).toBe(4);
       expect(body.attendees.map((a) => [a.displayName, a.status, a.guestCount])).toEqual([
@@ -576,6 +577,62 @@ describe("rsvp routes (S4.2)", () => {
         ["First Requested", "requested", 0],
         ["Second Requested", "requested", 0],
       ]);
+      expect(body.declined).toEqual([]);
+    });
+
+    it("GET /events/:id/attendees lists declined members separately and removes them if they re-RSVP", async () => {
+      const e = await addEvent({ capacity: 4, kind: "series" });
+      const m1 = await makeMember(t.db, { displayName: "Zara" });
+      const m2 = await makeMember(t.db, { displayName: "Adam" });
+      const m3 = await makeMember(t.db, { displayName: "Cancelled User" });
+
+      await put(e.id, m3.clerkUserId);
+      await del(e.id, m3.clerkUserId);
+
+      await app().request(
+        `/events/${e.id}/rsvp/decline`,
+        {
+          method: "POST",
+          headers: { [TEST_IDENTITY_HEADER]: m1.clerkUserId, "Idempotency-Key": "att-dec-1" },
+        },
+        testEnv,
+      );
+      await app().request(
+        `/events/${e.id}/rsvp/decline`,
+        {
+          method: "POST",
+          headers: { [TEST_IDENTITY_HEADER]: m2.clerkUserId, "Idempotency-Key": "att-dec-2" },
+        },
+        testEnv,
+      );
+
+      const res1 = await app().request(
+        `/events/${e.id}/attendees`,
+        { headers: { [TEST_IDENTITY_HEADER]: m1.clerkUserId } },
+        testEnv,
+      );
+      expect(res1.status).toBe(200);
+      const body1 = await res1.json<{
+        attendees: Array<{ memberId: string; displayName: string }>;
+        declined: Array<{ memberId: string; displayName: string }>;
+      }>();
+      expect(body1.attendees).toEqual([]);
+      expect(body1.declined.map((d) => d.displayName)).toEqual(["Adam", "Zara"]);
+
+      // Adam changes his mind and RSVPs -> leaves declined, joins attendees.
+      await put(e.id, m2.clerkUserId);
+      const res2 = await app().request(
+        `/events/${e.id}/attendees`,
+        { headers: { [TEST_IDENTITY_HEADER]: m1.clerkUserId } },
+        testEnv,
+      );
+      expect(res2.status).toBe(200);
+      const body2 = await res2.json<{
+        attendees: Array<{ displayName: string }>;
+        declined: Array<{ displayName: string }>;
+      }>();
+      expect(body2.attendees.map((a) => a.displayName)).toEqual(["Adam"]);
+      expect(body2.declined.map((d) => d.displayName)).toEqual(["Zara"]);
     });
   });
 });

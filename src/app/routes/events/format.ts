@@ -16,3 +16,22 @@ export function formatWhen(startsAt: string, endsAt: string): string {
   });
   return `${day}, ${time.format(new Date(startsAt))}–${time.format(new Date(endsAt))}`;
 }
+
+/** Compact RSVP timestamp in club time, e.g. "1 Mar, 11:05". Returns "" on invalid input. */
+export function formatRsvpAt(iso: string | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const day = new Intl.DateTimeFormat("en-GB", {
+    day: "numeric",
+    month: "short",
+    timeZone: TZ,
+  }).format(d);
+  const time = new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone: TZ,
+  }).format(d);
+  return `${day}, ${time}`;
+}

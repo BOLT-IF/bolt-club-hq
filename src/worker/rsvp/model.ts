@@ -462,6 +462,7 @@ export interface EventAttendeeView {
 export interface DeclinedMemberView {
   memberId: string;
   displayName: string;
+  respondedAt: string;
 }
 
 export interface EventAttendeesView {
@@ -532,15 +533,23 @@ export async function getEventAttendees(
     }
   }
 
-  const declined = await db
+  const declinedRows = await db
     .select({
       memberId: rsvp.memberId,
       displayName: member.displayName,
+      requestedAt: rsvp.requestedAt,
+      cancelledAt: rsvp.cancelledAt,
     })
     .from(rsvp)
     .innerJoin(member, eq(member.id, rsvp.memberId))
     .where(and(eq(rsvp.eventId, eventId), eq(rsvp.status, "declined")))
     .orderBy(asc(member.displayName), asc(rsvp.id));
+
+  const declined: DeclinedMemberView[] = declinedRows.map((row) => ({
+    memberId: row.memberId,
+    displayName: row.displayName,
+    respondedAt: (row.cancelledAt ?? row.requestedAt).toISOString(),
+  }));
 
   return {
     eventId: e.id,

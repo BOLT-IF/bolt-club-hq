@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ApiError, apiFetch, newIdempotencyKey } from "../../api/client";
+import { formatRsvpAt } from "../../routes/events/format";
 import type { SlotProps } from "../../routes/events/slots";
 import { AddMemberSheet } from "../organizer/AddMemberSheet";
 import { ConfirmDialog, ErrorState, Skeleton, SpotsBar, StatusChip } from "../ui";
@@ -12,6 +13,11 @@ import {
   type EventAttendeesView,
 } from "./api";
 import "./rsvp.css";
+
+const LARGE_LIST_THRESHOLD = 10;
+const PREVIEW_COUNT = 8;
+
+type ActiveTab = "going" | "declined";
 
 type State =
   | { readonly kind: "loading" }
@@ -58,13 +64,39 @@ function RemoveIcon() {
   );
 }
 
+function SearchIcon() {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="11" cy="11" r="8" />
+      <path d="m21 21-4.3-4.3" />
+    </svg>
+  );
+}
+
 /**
- * Member-visible attendee list (`AttendeesSlot`): confirmed first, then requested, in order of
- * saying yes. Organizers (`viewer.canManage`) on editable events get inline Add Member and Remove
- * controls directly inside this unified roster card.
+ * Adaptive attendee roster (`AttendeesSlot`):
+ * - Scales smoothly from small sessions (4–10) to large club sessions (25–35+):
+ *   segmented tabs separate Going vs Not Going when declined responses exist;
+ *   rosters over 10 rows automatically gain an inline quick filter and progressive
+ *   disclosure ("Show all N") so Organizer Tools stays within one short scroll.
+ * - Shows a compact Stockholm RSVP timestamp on every row.
+ * - Organizers (`viewer.canManage`) on editable events get inline `+ Add` and `×` remove controls.
  */
 export function AttendeesPanel({ event, viewer }: SlotProps) {
   const [state, setState] = useState<State>({ kind: "loading" });
+  const [tabChoice, setTabChoice] = useState<ActiveTab | null>(null);
+  const [filter, setFilter] = useState("");
+  const [expanded, setExpanded] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [removeTarget, setRemoveTarget] = useState<EventAttendeeView | null>(null);
   const [removing, setRemoving] = useState(false);
@@ -114,6 +146,41 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
     };
   }, [viewer.canSeeAttendees, event.status, event.id, load]);
 
+  const readyData = state.kind === "ready" ? state.data : null;
+  const attendees = useMemo(() => readyData?.attendees ?? [], [readyData]);
+  const declined = useMemo(() => readyData?.declined ?? [], [readyData]);
+
+  const activeTab: ActiveTab = useMemo(() => {
+    if (declined.length === 0) return "going";
+    if (tabChoice) return tabChoice;
+    return attendees.length === 0 ? "declined" : "going";
+  }, [attendees.length, declined.length, tabChoice]);
+
+  const rankedAttendees = useMemo(
+    () =>
+      attendees.map((row, index) => ({
+        row,
+        rank: index + 1,
+        isSplit:
+          index > 0 && attendees[index - 1]?.status === "confirmed" && row.status === "requested",
+      })),
+    [attendees],
+  );
+
+  const normalizedFilter = filter.trim().toLowerCase();
+
+  const filteredGoing = useMemo(() => {
+    if (!normalizedFilter) return rankedAttendees;
+    return rankedAttendees.filter((entry) =>
+      entry.row.displayName.toLowerCase().includes(normalizedFilter),
+    );
+  }, [rankedAttendees, normalizedFilter]);
+
+  const filteredDeclined = useMemo(() => {
+    if (!normalizedFilter) return declined;
+    return declined.filter((row) => row.displayName.toLowerCase().includes(normalizedFilter));
+  }, [declined, normalizedFilter]);
+
   if (!viewer.canSeeAttendees || event.status === "cancelled") return null;
 
   if (state.kind === "loading") {
@@ -140,11 +207,35 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
   }
 
   const { data } = state;
-  const { attendees, declined } = data;
   const capacity = data.capacity || event.capacity;
   const confirmedSpots = attendees
     .filter((a) => a.status === "confirmed")
     .reduce((sum, a) => sum + 1 + a.guestCount, 0);
+
+  const showTabs = declined.length > 0;
+  const activeCount = activeTab === "going" ? attendees.length : declined.length;
+  const isLargeActiveList = activeCount > LARGE_LIST_THRESHOLD;
+  const isFiltering = normalizedFilter.length > 0;
+
+  const visibleGoing =
+    isLargeActiveList && !expanded && !isFiltering
+      ? filteredGoing.slice(0, PREVIEW_COUNT)
+      : filteredGoing;
+  const visibleDeclined =
+    isLargeActiveList && !expanded && !isFiltering
+      ? filteredDeclined.slice(0, PREVIEW_COUNT)
+      : filteredDeclined;
+
+  const hiddenCount =
+    activeTab === "going"
+      ? filteredGoing.length - visibleGoing.length
+      : filteredDeclined.length - visibleDeclined.length;
+
+  const handleTabSwitch = (next: ActiveTab) => {
+    setTabChoice(next);
+    setFilter("");
+    setExpanded(false);
+  };
 
   const handleConfirmRemove = async () => {
     if (!removeTarget || removing) return;
@@ -205,6 +296,63 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
 
       {capacity > 0 ? <SpotsBar taken={confirmedSpots} total={capacity} /> : null}
 
+      {showTabs ? (
+        <div className="bcq-attendees__tabs" role="tablist" aria-label="Roster filter">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "going"}
+            className={
+              activeTab === "going"
+                ? "bcq-attendees__tab bcq-attendees__tab--active"
+                : "bcq-attendees__tab"
+            }
+            onClick={() => {
+              handleTabSwitch("going");
+            }}
+          >
+            Going ({attendees.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "declined"}
+            className={
+              activeTab === "declined"
+                ? "bcq-attendees__tab bcq-attendees__tab--active"
+                : "bcq-attendees__tab"
+            }
+            onClick={() => {
+              handleTabSwitch("declined");
+            }}
+          >
+            Not Going ({declined.length})
+          </button>
+        </div>
+      ) : null}
+
+      {isLargeActiveList ? (
+        <div className="bcq-attendees__search">
+          <span className="bcq-attendees__search-icon">
+            <SearchIcon />
+          </span>
+          <input
+            type="search"
+            aria-label="Filter attendees"
+            className="bcq-attendees__search-input"
+            placeholder={
+              activeTab === "going"
+                ? `Find among ${String(attendees.length)} going…`
+                : `Find among ${String(declined.length)} not going…`
+            }
+            value={filter}
+            onChange={(e) => {
+              setFilter(e.target.value);
+            }}
+          />
+        </div>
+      ) : null}
+
       {rosterError ? (
         <p role="alert" className="bcq-rsvp__error">
           {rosterError}
@@ -216,76 +364,122 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
         </p>
       ) : null}
 
-      {attendees.length === 0 ? (
-        <p className="bcq-rsvp__hint">
-          {declined.length > 0 ? "No one is going yet." : "No one has RSVP'd yet."}
-        </p>
+      {activeTab === "going" ? (
+        attendees.length === 0 ? (
+          <p className="bcq-rsvp__hint">
+            {declined.length > 0 ? "No one is going yet." : "No one has RSVP'd yet."}
+          </p>
+        ) : visibleGoing.length === 0 ? (
+          <p className="bcq-rsvp__hint">No matching players found</p>
+        ) : (
+          <>
+            <ol className="bcq-attendees__list" aria-label="Attendees">
+              {visibleGoing.map(({ row, rank, isSplit }) => {
+                const timestamp = formatRsvpAt(row.requestedAt);
+                const itemClass =
+                  isSplit && !isFiltering
+                    ? "bcq-attendees__item bcq-attendees__item--split"
+                    : "bcq-attendees__item";
+                return (
+                  <li key={row.memberId} className={itemClass}>
+                    <div className="bcq-attendees__left">
+                      <span className="bcq-attendees__rank">{rank}</span>
+                      <div className="bcq-attendees__name-wrap">
+                        <span className="bcq-attendees__name">{row.displayName}</span>
+                        {timestamp || row.guestCount > 0 ? (
+                          <span className="bcq-attendees__meta">
+                            {timestamp ? <time dateTime={row.requestedAt}>{timestamp}</time> : null}
+                            {timestamp && row.guestCount > 0 ? " · " : null}
+                            {row.guestCount > 0 ? (
+                              <span className="bcq-attendees__guests-inline">
+                                +{row.guestCount} {row.guestCount === 1 ? "guest" : "guests"}
+                              </span>
+                            ) : null}
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div className="bcq-attendees__right">
+                      <StatusChip tone={row.status === "confirmed" ? "success" : "neutral"}>
+                        {row.status === "confirmed" ? "Confirmed" : "Requested"}
+                      </StatusChip>
+                      {canManageRoster ? (
+                        <button
+                          type="button"
+                          className="bcq-attendees__remove-btn"
+                          aria-label={`Remove ${row.displayName}`}
+                          onClick={() => {
+                            setRosterError(null);
+                            setRosterNotice(null);
+                            setRemoveTarget(row);
+                          }}
+                          disabled={removing}
+                        >
+                          <span className="bcq-attendees__remove-circle">
+                            <RemoveIcon />
+                          </span>
+                        </button>
+                      ) : null}
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+            {isLargeActiveList && !isFiltering ? (
+              <button
+                type="button"
+                className="bcq-attendees__toggle"
+                onClick={() => {
+                  setExpanded((v) => !v);
+                }}
+              >
+                {hiddenCount > 0 ? `Show all ${String(attendees.length)}` : "Show fewer"}
+              </button>
+            ) : null}
+          </>
+        )
       ) : (
-        <ol className="bcq-attendees__list" aria-label="Attendees">
-          {attendees.map((row, index) => {
-            const isFirstRequestedAfterConfirmed =
-              index > 0 &&
-              attendees[index - 1]?.status === "confirmed" &&
-              row.status === "requested";
-            const itemClass = isFirstRequestedAfterConfirmed
-              ? "bcq-attendees__item bcq-attendees__item--split"
-              : "bcq-attendees__item";
-            return (
-              <li key={row.memberId} className={itemClass}>
-                <div className="bcq-attendees__left">
-                  <span className="bcq-attendees__rank">{index + 1}</span>
-                  <div className="bcq-attendees__name-wrap">
-                    <span className="bcq-attendees__name">{row.displayName}</span>
-                    {row.guestCount > 0 ? (
-                      <span className="bcq-attendees__guests">
-                        +{row.guestCount} {row.guestCount === 1 ? "guest" : "guests"}
-                      </span>
-                    ) : null}
-                  </div>
-                </div>
-                <div className="bcq-attendees__right">
-                  <StatusChip tone={row.status === "confirmed" ? "success" : "neutral"}>
-                    {row.status === "confirmed" ? "Confirmed" : "Requested"}
-                  </StatusChip>
-                  {canManageRoster ? (
-                    <button
-                      type="button"
-                      className="bcq-attendees__remove-btn"
-                      aria-label={`Remove ${row.displayName}`}
-                      onClick={() => {
-                        setRosterError(null);
-                        setRosterNotice(null);
-                        setRemoveTarget(row);
-                      }}
-                      disabled={removing}
-                    >
-                      <span className="bcq-attendees__remove-circle">
-                        <RemoveIcon />
-                      </span>
-                    </button>
-                  ) : null}
-                </div>
-              </li>
-            );
-          })}
-        </ol>
+        <>
+          {attendees.length === 0 ? <p className="bcq-rsvp__hint">No one is going yet.</p> : null}
+          {visibleDeclined.length === 0 ? (
+            <p className="bcq-rsvp__hint">No matching players found</p>
+          ) : (
+            <>
+              <ul className="bcq-attendees__list" aria-label="Not Going">
+                {visibleDeclined.map((row) => {
+                  const timestamp = formatRsvpAt(row.respondedAt);
+                  return (
+                    <li key={row.memberId} className="bcq-attendees__item">
+                      <div className="bcq-attendees__name-wrap">
+                        <span className="bcq-attendees__name bcq-attendees__name--declined">
+                          {row.displayName}
+                        </span>
+                        {timestamp ? (
+                          <span className="bcq-attendees__meta">
+                            <time dateTime={row.respondedAt}>{timestamp}</time>
+                          </span>
+                        ) : null}
+                      </div>
+                      <StatusChip tone="neutral">Not Going</StatusChip>
+                    </li>
+                  );
+                })}
+              </ul>
+              {isLargeActiveList && !isFiltering ? (
+                <button
+                  type="button"
+                  className="bcq-attendees__toggle"
+                  onClick={() => {
+                    setExpanded((v) => !v);
+                  }}
+                >
+                  {hiddenCount > 0 ? `Show all ${String(declined.length)}` : "Show fewer"}
+                </button>
+              ) : null}
+            </>
+          )}
+        </>
       )}
-
-      {declined.length > 0 ? (
-        <div className="bcq-attendees__declined">
-          <h3 className="bcq-attendees__subhead">Not Going ({declined.length})</h3>
-          <ul className="bcq-attendees__list" aria-label="Not Going">
-            {declined.map((row) => (
-              <li key={row.memberId} className="bcq-attendees__item">
-                <span className="bcq-attendees__name bcq-attendees__name--declined">
-                  {row.displayName}
-                </span>
-                <StatusChip tone="neutral">Not Going</StatusChip>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
 
       {canManageRoster ? (
         <>

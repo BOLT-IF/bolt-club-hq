@@ -136,7 +136,7 @@ describe("AttendeesPanel", () => {
     expect(container.innerHTML).toBe("");
   });
 
-  it("renders declined members in a separate Not Going section without affecting spot count or rank", async () => {
+  it("renders declined members in a segmented Not Going tab with timestamps without affecting spot count", async () => {
     configureApiClient({
       fetch: vi.fn(() =>
         Promise.resolve(
@@ -153,8 +153,16 @@ describe("AttendeesPanel", () => {
               },
             ],
             declined: [
-              { memberId: "m_2", displayName: "Grace Hopper" },
-              { memberId: "m_3", displayName: "Linus Torvalds" },
+              {
+                memberId: "m_2",
+                displayName: "Grace Hopper",
+                respondedAt: "2026-06-01T11:15:00Z",
+              },
+              {
+                memberId: "m_3",
+                displayName: "Linus Torvalds",
+                respondedAt: "2026-06-01T12:30:00Z",
+              },
             ],
           }),
         ),
@@ -165,18 +173,22 @@ describe("AttendeesPanel", () => {
     await screen.findByText("Ada Lovelace");
 
     expect(screen.getByText("1 / 4")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Not Going (2)" })).toBeTruthy();
+    // Stockholm time (UTC+2 in June): 10:00Z -> 12:00
+    expect(screen.getByText("1 Jun, 12:00")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Not Going (2)" }));
 
     const declinedList = screen.getByRole("list", { name: "Not Going" });
     const declinedItems = declinedList.querySelectorAll("li");
     expect(declinedItems.length).toBe(2);
     expect(declinedItems[0]?.textContent).toContain("Grace Hopper");
+    expect(declinedItems[0]?.textContent).toContain("1 Jun, 13:15");
     expect(declinedItems[0]?.textContent).toContain("Not Going");
     expect(declinedItems[1]?.textContent).toContain("Linus Torvalds");
     expect(declinedItems[1]?.textContent).toContain("Not Going");
   });
 
-  it("renders Not Going section even when no one is attending yet", async () => {
+  it("defaults to Not Going tab when no one is attending yet", async () => {
     configureApiClient({
       fetch: vi.fn(() =>
         Promise.resolve(
@@ -195,6 +207,57 @@ describe("AttendeesPanel", () => {
 
     expect(screen.getByText("0 / 4")).toBeTruthy();
     expect(screen.getByText("No one is going yet.")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Not Going (1)" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Not Going (1)" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+  });
+
+  it("scales for large 25+ rosters with progressive disclosure and rank-preserving search", async () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({
+      memberId: `m_${String(i + 1)}`,
+      displayName: i === 13 ? "Björn Borg" : `Player ${String(i + 1)}`,
+      status: i < 22 ? ("confirmed" as const) : ("requested" as const),
+      guestCount: 0,
+      requestedAt: new Date(Date.UTC(2026, 5, 1, 8, i)).toISOString(),
+    }));
+
+    configureApiClient({
+      fetch: vi.fn(() =>
+        Promise.resolve(
+          json(200, {
+            eventId: "evt_1",
+            capacity: 25,
+            attendees: many,
+            declined: [],
+          }),
+        ),
+      ),
+    });
+
+    render(<AttendeesPanel event={{ ...EVENT, capacity: 25 }} viewer={memberViewer} />);
+    await screen.findByText("Player 1");
+
+    // Collapsed to first 8 by default, with "Show all 25" toggle
+    const list = screen.getByRole("list", { name: "Attendees" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(8);
+    expect(screen.queryByText("Björn Borg")).toBeNull();
+
+    // Quick search finds rank #14 immediately and keeps true rank
+    const search = screen.getByLabelText("Filter attendees");
+    fireEvent.change(search, { target: { value: "Björn" } });
+    const filteredItems = within(screen.getByRole("list", { name: "Attendees" })).getAllByRole(
+      "listitem",
+    );
+    expect(filteredItems).toHaveLength(1);
+    expect(filteredItems[0]?.textContent).toContain("14");
+    expect(filteredItems[0]?.textContent).toContain("Björn Borg");
+
+    // Clearing search and clicking "Show all 25" reveals the full list
+    fireEvent.change(search, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Show all 25" }));
+    expect(
+      within(screen.getByRole("list", { name: "Attendees" })).getAllByRole("listitem"),
+    ).toHaveLength(25);
+    expect(screen.getByRole("button", { name: "Show fewer" })).toBeTruthy();
   });
 });

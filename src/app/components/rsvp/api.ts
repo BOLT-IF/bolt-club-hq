@@ -56,6 +56,7 @@ export interface EventAttendeeView {
 export interface DeclinedMemberView {
   readonly memberId: string;
   readonly displayName: string;
+  readonly respondedAt?: string;
 }
 
 export interface EventAttendeesView {

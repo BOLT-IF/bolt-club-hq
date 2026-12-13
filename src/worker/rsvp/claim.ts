@@ -137,7 +137,7 @@ export async function claimSpot(
   return db.transaction(async (tx) => {
     const [e] = await tx.select().from(event).where(eq(event.id, input.eventId)).for("update");
     if (!e) return { ok: false, error: "not_found" } as const;
-    if (e.status === "cancelled" || e.status === "completed" || e.endsAt <= now) {
+    if (e.status === "cancelled" || e.status === "completed" || e.startsAt <= now) {
       return { ok: false, error: "event_ended" } as const;
     }
     if (e.status !== "closed") {

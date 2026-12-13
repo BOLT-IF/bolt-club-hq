@@ -17,7 +17,7 @@ const ERRORS: Record<string, string> = {
   no_seat: "Someone else claimed that spot just before you.",
   not_offered: "This spot is no longer offered.",
   host_not_confirmed: "You must be confirmed before claiming a spot for your guest.",
-  event_ended: "This event has already ended.",
+  event_ended: "This event has already started.",
   rsvp_not_closed: "RSVPs have not closed yet.",
   idempotency_key_in_progress: "Still claiming your spot. Try again in a moment.",
 };

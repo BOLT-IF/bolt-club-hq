@@ -35,7 +35,7 @@ const TONE: Record<RsvpStatus, StatusTone> = {
 
 const ERRORS: Record<string, string> = {
   rsvp_not_closed: "RSVPs have not closed yet.",
-  event_ended: "This event has already ended.",
+  event_ended: "This event has already started.",
   guest_limit: "That's more guests than this event allows.",
   invalid_body: "Please check the guest names.",
   no_active_rsvp: "You don't have an active RSVP to cancel.",

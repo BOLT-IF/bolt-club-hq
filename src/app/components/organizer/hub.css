@@ -1,0 +1,28 @@
+.bcq-org-hub {
+  margin-top: 0.25rem;
+}
+
+.bcq-org-hub__num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Flatten card chrome when an existing organizer panel is presented inside a BottomSheet. */
+.bcq-sheet-embed > section {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+.bcq-sheet-embed .bcq-attendance__title,
+.bcq-sheet-embed .bcq-event-edit__title,
+.bcq-sheet-embed .bcq-roster-link__title,
+.bcq-sheet-embed .bcq-rsvp__title {
+  display: none;
+}
+
+.bcq-sheet-embed .bcq-event-edit__head,
+.bcq-sheet-embed .bcq-roster-link__head {
+  margin-bottom: 0;
+}

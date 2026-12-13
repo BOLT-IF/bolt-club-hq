@@ -4,8 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { configureApiClient } from "../../api/client";
 import type { EventDetail, EventViewer } from "../../api/events";
+import { AttendeesPanel } from "../rsvp/AttendeesPanel";
 import { RSVP_UPDATED_EVENT } from "../rsvp/api";
-import { OrganizerRosterPanel } from "./roster";
+import { OrganizerToolsHub } from "./hub";
 
 const EVENT: EventDetail = {
   id: "evt_1",
@@ -13,7 +14,7 @@ const EVENT: EventDetail = {
   seriesId: "ser_1",
   kind: "series",
   title: "Thursday Doubles",
-  format: "Doubles",
+  format: "Mixed Doubles",
   startsAt: "2027-04-01T19:00:00.000Z",
   endsAt: "2027-04-01T20:30:00.000Z",
   location: "Hall A",
@@ -34,25 +35,55 @@ const json = (status: number, body: unknown) =>
     headers: { "Content-Type": "application/json" },
   });
 
-describe("OrganizerRosterPanel", () => {
+describe("OrganizerToolsHub & integrated AttendeesPanel roster controls", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
   });
 
-  it("renders nothing for non-managers or read-only / cancelled events", () => {
+  it("hides OrganizerToolsHub for plain members and cancelled events", () => {
     const { container: c1 } = render(
-      <OrganizerRosterPanel event={EVENT} viewer={{ canManage: false, canSeeAttendees: true }} />,
+      <OrganizerToolsHub event={EVENT} viewer={{ canManage: false, canSeeAttendees: true }} />,
     );
     expect(c1.innerHTML).toBe("");
 
     const { container: c2 } = render(
-      <OrganizerRosterPanel event={{ ...EVENT, readOnly: true }} viewer={managerViewer} />,
+      <OrganizerToolsHub event={{ ...EVENT, status: "cancelled" }} viewer={managerViewer} />,
     );
     expect(c2.innerHTML).toBe("");
   });
 
-  it("lets an organizer add a member when a spot is open and notifies RSVP_UPDATED_EVENT", async () => {
+  it("renders a compact grouped list and opens Bottom Sheets for each tool", async () => {
+    configureApiClient({
+      fetch: vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const path = url.replace(/^\/api\/v1/, "");
+        if (path === "/events/evt_1/attendance") {
+          return Promise.resolve(
+            json(200, {
+              eventId: "evt_1",
+              lockedForOrganizer: false,
+              canEdit: true,
+              hasUnmarked: false,
+              attendees: [],
+            }),
+          );
+        }
+        return Promise.resolve(json(200, { players: [], url: null }));
+      }),
+    });
+
+    render(<OrganizerToolsHub event={EVENT} viewer={managerViewer} />);
+    expect(screen.getByText("Organizer Tools")).toBeTruthy();
+    expect(screen.getByText("2 spots")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Event Capacity/i }));
+    expect(await screen.findByRole("dialog", { name: "Event Capacity" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Update Capacity" })).toBeTruthy();
+  });
+
+  it("lets an organizer add a member from the searchable Add Member sheet inside AttendeesPanel", async () => {
     const calls: Array<{ method: string; path: string; body?: unknown; key: string | null }> = [];
     configureApiClient({
       fetch: vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -81,7 +112,6 @@ describe("OrganizerRosterPanel", () => {
                   requestedAt: "2027-04-01T10:00:00Z",
                 },
               ],
-              declined: [],
             }),
           );
         }
@@ -89,8 +119,9 @@ describe("OrganizerRosterPanel", () => {
           return Promise.resolve(
             json(200, {
               members: [
-                { id: "m_1", displayName: "Ada Lovelace", status: "active", role: "member" },
-                { id: "m_2", displayName: "Grace Hopper", status: "active", role: "member" },
+                { id: "m_1", displayName: "Ada Lovelace", status: "active" },
+                { id: "m_2", displayName: "Grace Hopper", status: "active" },
+                { id: "m_3", displayName: "Linus Torvalds", status: "active" },
               ],
             }),
           );
@@ -107,16 +138,18 @@ describe("OrganizerRosterPanel", () => {
     const onUpdated = vi.fn();
     window.addEventListener(RSVP_UPDATED_EVENT, onUpdated);
 
-    render(<OrganizerRosterPanel event={EVENT} viewer={managerViewer} />);
+    render(<AttendeesPanel event={EVENT} viewer={managerViewer} />);
     await screen.findByText("Ada Lovelace");
 
-    const select = screen.getByLabelText<HTMLSelectElement>("Member to add");
-    fireEvent.change(select, { target: { value: "m_2" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    const search = await screen.findByLabelText("Search members");
+    fireEvent.change(search, { target: { value: "Grace" } });
+
+    expect(screen.queryByText("Linus Torvalds")).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: /Grace Hopper/i }));
 
     await waitFor(() => {
       const addCall = calls.find((c) => c.path === "/events/evt_1/roster/add");
-      expect(addCall).toBeDefined();
       expect(addCall?.body).toEqual({ memberId: "m_2" });
       expect(addCall?.key).toBeTruthy();
       expect(onUpdated).toHaveBeenCalled();
@@ -125,7 +158,7 @@ describe("OrganizerRosterPanel", () => {
     window.removeEventListener(RSVP_UPDATED_EVENT, onUpdated);
   });
 
-  it("blocks adding when event is full and allows removing an active member after confirmation", async () => {
+  it("shows full notice in Add Member sheet when full and supports inline Remove with confirmation", async () => {
     const calls: Array<{ method: string; path: string; body?: unknown }> = [];
     configureApiClient({
       fetch: vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -152,19 +185,11 @@ describe("OrganizerRosterPanel", () => {
                   requestedAt: "2027-04-01T10:00:00Z",
                 },
               ],
-              declined: [],
             }),
           );
         }
         if (method === "GET" && path === "/members") {
-          return Promise.resolve(
-            json(200, {
-              members: [
-                { id: "m_1", displayName: "Ada Lovelace", status: "active", role: "member" },
-                { id: "m_2", displayName: "Grace Hopper", status: "active", role: "member" },
-              ],
-            }),
-          );
+          return Promise.resolve(json(200, { members: [] }));
         }
         if (method === "POST" && path === "/events/evt_1/roster/remove") {
           return Promise.resolve(
@@ -175,11 +200,12 @@ describe("OrganizerRosterPanel", () => {
       }),
     });
 
-    render(<OrganizerRosterPanel event={EVENT} viewer={managerViewer} />);
-    await screen.findByText(/Event is full/i);
+    render(<AttendeesPanel event={EVENT} viewer={managerViewer} />);
+    await screen.findByText("Ada Lovelace");
 
-    const addButton = screen.getByRole<HTMLButtonElement>("button", { name: "Add" });
-    expect(addButton.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(await screen.findByText(/Event is full/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Remove Ada Lovelace" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm Remove" }));

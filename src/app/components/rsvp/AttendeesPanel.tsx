@@ -1,54 +1,116 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { ApiError, apiFetch, newIdempotencyKey } from "../../api/client";
 import type { SlotProps } from "../../routes/events/slots";
-import { ErrorState, Skeleton, StatusChip } from "../ui";
-import { getEventAttendees, RSVP_UPDATED_EVENT, type EventAttendeesView } from "./api";
+import { AddMemberSheet } from "../organizer/AddMemberSheet";
+import { ConfirmDialog, ErrorState, Skeleton, SpotsBar, StatusChip } from "../ui";
+import {
+  getEventAttendees,
+  notifyRsvpUpdated,
+  RSVP_UPDATED_EVENT,
+  type EventAttendeeView,
+  type EventAttendeesView,
+} from "./api";
 import "./rsvp.css";
 
-type LoadState =
+type State =
   | { readonly kind: "loading" }
   | { readonly kind: "error" }
   | { readonly kind: "ready"; readonly data: EventAttendeesView };
 
-/** Member-visible attendee list (`AttendeesSlot`): confirmed first, then requested, in order of saying yes. */
+function UserPlusIcon() {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <line x1="19" x2="19" y1="8" y2="14" />
+      <line x1="22" x2="16" y1="11" y2="11" />
+    </svg>
+  );
+}
+
+function RemoveIcon() {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M18 6 6 18" />
+      <path d="m6 6 12 12" />
+    </svg>
+  );
+}
+
+/**
+ * Member-visible attendee list (`AttendeesSlot`): confirmed first, then requested, in order of
+ * saying yes. Organizers (`viewer.canManage`) on editable events get inline Add Member and Remove
+ * controls directly inside this unified roster card.
+ */
 export function AttendeesPanel({ event, viewer }: SlotProps) {
-  const [state, setState] = useState<LoadState>({ kind: "loading" });
-  const controllerRef = useRef<AbortController | null>(null);
+  const [state, setState] = useState<State>({ kind: "loading" });
+  const [addOpen, setAddOpen] = useState(false);
+  const [removeTarget, setRemoveTarget] = useState<EventAttendeeView | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const [rosterNotice, setRosterNotice] = useState<string | null>(null);
+  const [rosterError, setRosterError] = useState<string | null>(null);
+  const removeKeyRef = useRef(newIdempotencyKey());
 
-  const load = useCallback(() => {
-    controllerRef.current?.abort();
-    const controller = new AbortController();
-    controllerRef.current = controller;
-    const { signal } = controller;
+  const canManageRoster =
+    viewer.canManage &&
+    !event.readOnly &&
+    event.status !== "cancelled" &&
+    event.status !== "completed";
 
-    getEventAttendees(event.id, signal)
-      .then((data) => {
-        if (!signal.aborted) setState({ kind: "ready", data });
-      })
-      .catch(() => {
-        if (!signal.aborted) setState({ kind: "error" });
-      });
-  }, [event.id]);
+  const load = useCallback(
+    (signal?: AbortSignal) => {
+      getEventAttendees(event.id, signal)
+        .then((data) => {
+          setState({ kind: "ready", data });
+        })
+        .catch(() => {
+          if (!signal?.aborted) setState({ kind: "error" });
+        });
+    },
+    [event.id],
+  );
 
   useEffect(() => {
     if (!viewer.canSeeAttendees || event.status === "cancelled") return;
-    load();
+    const ctrl = new AbortController();
+    load(ctrl.signal);
     return () => {
-      controllerRef.current?.abort();
+      ctrl.abort();
     };
   }, [viewer.canSeeAttendees, event.status, load]);
 
   useEffect(() => {
     if (!viewer.canSeeAttendees || event.status === "cancelled") return;
-    const onUpdated = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ eventId?: string } | undefined>).detail;
-      if (!detail?.eventId || detail.eventId === event.id) {
+    const onUpdate = (e: Event) => {
+      const detail = (e as CustomEvent<{ eventId?: string }>).detail;
+      if (!detail.eventId || detail.eventId === event.id) {
         load();
       }
     };
-    window.addEventListener(RSVP_UPDATED_EVENT, onUpdated);
+    window.addEventListener(RSVP_UPDATED_EVENT, onUpdate);
     return () => {
-      window.removeEventListener(RSVP_UPDATED_EVENT, onUpdated);
+      window.removeEventListener(RSVP_UPDATED_EVENT, onUpdate);
     };
   }, [viewer.canSeeAttendees, event.status, event.id, load]);
 
@@ -57,7 +119,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
   if (state.kind === "loading") {
     return (
       <section className="bcq-rsvp bcq-attendees" aria-label="Attendees">
-        <Skeleton lines={3} />
+        <Skeleton label="Loading attendees" lines={3} />
       </section>
     );
   }
@@ -84,18 +146,75 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
     .filter((a) => a.status === "confirmed")
     .reduce((sum, a) => sum + 1 + a.guestCount, 0);
 
+  const handleConfirmRemove = async () => {
+    if (!removeTarget || removing) return;
+    setRemoving(true);
+    setRosterError(null);
+    setRosterNotice(null);
+    try {
+      await apiFetch(`/events/${encodeURIComponent(event.id)}/roster/remove`, {
+        method: "POST",
+        body: { memberId: removeTarget.memberId },
+        idempotencyKey: removeKeyRef.current,
+      });
+      removeKeyRef.current = newIdempotencyKey();
+      setRosterNotice(`Removed ${removeTarget.displayName}.`);
+      setRemoveTarget(null);
+      notifyRsvpUpdated(event.id);
+    } catch (err) {
+      setRemoveTarget(null);
+      const code = err instanceof ApiError ? (err.body as { error?: string } | null)?.error : null;
+      setRosterError(
+        code === "event_read_only"
+          ? "This event can no longer be modified."
+          : "Could not remove member. Please try again.",
+      );
+    } finally {
+      setRemoving(false);
+    }
+  };
+
   return (
     <section className="bcq-rsvp bcq-attendees" aria-labelledby="attendees-heading">
       <div className="bcq-rsvp__head">
-        <h2 id="attendees-heading" className="bcq-rsvp__title">
-          Attendees
-        </h2>
-        <StatusChip tone="neutral">
-          <span className="bcq-attendees__count">
-            {confirmedSpots} / {capacity}
-          </span>
-        </StatusChip>
+        <div className="bcq-attendees__title-group">
+          <h2 id="attendees-heading" className="bcq-rsvp__title">
+            Attendees
+          </h2>
+          <StatusChip tone="neutral">
+            <span className="bcq-attendees__count">
+              {confirmedSpots} / {capacity}
+            </span>
+          </StatusChip>
+        </div>
+        {canManageRoster ? (
+          <button
+            type="button"
+            className="bcq-attendees__add-btn"
+            onClick={() => {
+              setRosterError(null);
+              setRosterNotice(null);
+              setAddOpen(true);
+            }}
+          >
+            <UserPlusIcon />
+            <span>Add</span>
+          </button>
+        ) : null}
       </div>
+
+      {capacity > 0 ? <SpotsBar taken={confirmedSpots} total={capacity} /> : null}
+
+      {rosterError ? (
+        <p role="alert" className="bcq-rsvp__error">
+          {rosterError}
+        </p>
+      ) : null}
+      {rosterNotice ? (
+        <p role="status" className="bcq-attendees__notice">
+          {rosterNotice}
+        </p>
+      ) : null}
 
       {attendees.length === 0 ? (
         <p className="bcq-rsvp__hint">
@@ -124,9 +243,28 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
                     ) : null}
                   </div>
                 </div>
-                <StatusChip tone={row.status === "confirmed" ? "success" : "neutral"}>
-                  {row.status === "confirmed" ? "Confirmed" : "Requested"}
-                </StatusChip>
+                <div className="bcq-attendees__right">
+                  <StatusChip tone={row.status === "confirmed" ? "success" : "neutral"}>
+                    {row.status === "confirmed" ? "Confirmed" : "Requested"}
+                  </StatusChip>
+                  {canManageRoster ? (
+                    <button
+                      type="button"
+                      className="bcq-attendees__remove-btn"
+                      aria-label={`Remove ${row.displayName}`}
+                      onClick={() => {
+                        setRosterError(null);
+                        setRosterNotice(null);
+                        setRemoveTarget(row);
+                      }}
+                      disabled={removing}
+                    >
+                      <span className="bcq-attendees__remove-circle">
+                        <RemoveIcon />
+                      </span>
+                    </button>
+                  ) : null}
+                </div>
               </li>
             );
           })}
@@ -147,6 +285,42 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
             ))}
           </ul>
         </div>
+      ) : null}
+
+      {canManageRoster ? (
+        <>
+          {addOpen ? (
+            <AddMemberSheet
+              open
+              event={event}
+              attendees={attendees}
+              confirmedSpots={confirmedSpots}
+              capacity={capacity}
+              onClose={() => {
+                setAddOpen(false);
+              }}
+              onAdded={(name) => {
+                setRosterNotice(`Added ${name}.`);
+              }}
+            />
+          ) : null}
+          <ConfirmDialog
+            open={removeTarget !== null}
+            title="Remove member"
+            description={
+              removeTarget
+                ? `Remove ${removeTarget.displayName} from ${event.title}? Any event charge will be reversed.`
+                : ""
+            }
+            confirmLabel="Confirm Remove"
+            destructive
+            busy={removing}
+            onCancel={() => {
+              setRemoveTarget(null);
+            }}
+            onConfirm={() => void handleConfirmRemove()}
+          />
+        </>
       ) : null}
     </section>
   );

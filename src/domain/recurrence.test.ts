@@ -19,6 +19,7 @@ describe("zonedTimeToUtc (Europe/Stockholm)", () => {
   it("moves a skipped spring time forward and takes the first of a repeated autumn time", () => {
     expect(zonedTimeToUtc("2027-03-28", "02:30").toISOString()).toBe("2027-03-28T01:30:00.000Z");
     expect(zonedTimeToUtc("2027-10-31", "02:30").toISOString()).toBe("2027-10-31T00:30:00.000Z");
+    expect(zonedTimeToUtc("2026-10-25", "02:30").toISOString()).toBe("2026-10-25T00:30:00.000Z");
   });
 });
 

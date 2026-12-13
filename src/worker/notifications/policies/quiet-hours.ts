@@ -1,6 +1,13 @@
 import { eq } from "drizzle-orm";
 
 import { clubSettings } from "../../../../db/schema";
+import {
+  DAY_MS,
+  dateToDayMs,
+  dayMsToDate,
+  localParts,
+  zonedTimeToUtc,
+} from "../../../domain/stockholm";
 import type { NotificationPolicy } from "../policy";
 
 /** `HH:MM`, 24 h, Stockholm wall-clock time (the S2.3 `club_settings.quiet_hours` shape). */
@@ -12,44 +19,9 @@ export interface QuietHours {
 /** PLAN A9: 22:00-08:00. Used until the club saves settings (S2.3 default). */
 export const DEFAULT_QUIET_HOURS: QuietHours = { start: "22:00", end: "08:00" };
 
-const ZONE = "Europe/Stockholm";
-
-const stockholm = new Intl.DateTimeFormat("en-GB", {
-  timeZone: ZONE,
-  hourCycle: "h23",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-});
-
-/** Stockholm wall-clock parts of an instant. */
-function localParts(at: Date): { y: number; m: number; d: number; minutes: number } {
-  const p = Object.fromEntries(stockholm.formatToParts(at).map((x) => [x.type, x.value]));
-  return {
-    y: Number(p.year),
-    m: Number(p.month),
-    d: Number(p.day),
-    minutes: Number(p.hour) * 60 + Number(p.minute),
-  };
-}
-
 function toMinutes(hhmm: string): number | null {
   const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm);
   return match ? Number(match[1]) * 60 + Number(match[2]) : null;
-}
-
-/** The UTC instant of Stockholm wall time `minutes` on local date y-m-d (DST-safe). */
-function stockholmInstant(y: number, m: number, d: number, minutes: number): Date {
-  // Guess as if UTC, then correct by the zone offset at the guess (twice covers DST edges).
-  let guess = Date.UTC(y, m - 1, d, 0, minutes);
-  for (let i = 0; i < 2; i++) {
-    const p = localParts(new Date(guess));
-    const asUtc = Date.UTC(p.y, p.m - 1, p.d, 0, p.minutes);
-    guess += Date.UTC(y, m - 1, d, 0, minutes) - asUtc;
-  }
-  return new Date(guess);
 }
 
 /**
@@ -64,15 +36,16 @@ export function quietUntil(now: Date, window: QuietHours | null): Date | null {
   if (start === null || end === null || start === end) return null;
 
   const local = localParts(now);
-  const t = local.minutes;
+  const t = toMinutes(local.time);
+  if (t === null) return null;
   const crossesMidnight = start > end;
   const inside = crossesMidnight ? t >= start || t < end : t >= start && t < end;
   if (!inside) return null;
 
   // Ends today, unless we are in the evening part of a window that crosses midnight.
   const endsTomorrow = crossesMidnight && t >= start;
-  const day = new Date(Date.UTC(local.y, local.m - 1, local.d + (endsTomorrow ? 1 : 0)));
-  return stockholmInstant(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), end);
+  const endDate = endsTomorrow ? dayMsToDate(dateToDayMs(local.date) + DAY_MS) : local.date;
+  return zonedTimeToUtc(endDate, window.end);
 }
 
 function asQuietHours(value: unknown): QuietHours | null {

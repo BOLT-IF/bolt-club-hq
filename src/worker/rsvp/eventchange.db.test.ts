@@ -59,7 +59,7 @@ describe("event cancellation + material changes (S4.4c)", () => {
     return app().request(path, init, testEnv);
   };
 
-  async function seedSeries(createdBy: string) {
+  async function seedSeries(createdBy: string, over: { startsAt?: Date; endsAt?: Date } = {}) {
     await t.db
       .insert(term)
       .values({
@@ -98,8 +98,8 @@ describe("event cancellation + material changes (S4.4c)", () => {
         createdBy,
         title: "Thursday Mixed",
         format: "Mixed Doubles",
-        startsAt: at(48),
-        endsAt: at(50),
+        startsAt: over.startsAt ?? at(48),
+        endsAt: over.endsAt ?? at(50),
         rsvpCloseAt: at(24),
         location: "Hall X",
         capacity: 6,
@@ -173,7 +173,7 @@ describe("event cancellation + material changes (S4.4c)", () => {
     const admin = await makeMember(t.db, { role: "admin" });
     const alice = await makeMember(t.db);
     const bob = await makeMember(t.db);
-    const ev = await seedSeries(admin.id);
+    const ev = await seedSeries(admin.id, { startsAt: at(72), endsAt: at(74) });
 
     await send("PUT", `/events/${ev.id}/rsvp`, alice.clerkUserId, { body: { guests: [] } });
     await send("PUT", `/events/${ev.id}/rsvp`, bob.clerkUserId, { body: { guests: [] } });
@@ -202,7 +202,7 @@ describe("event cancellation + material changes (S4.4c)", () => {
     expect(freeCancelRes.status).toBe(200);
     expect(await netEventCharges(ev.id)).toBe(120);
 
-    // Outside 24h window (at +50h? Event ends at +50h, so check at +49h -> wait: 25 + 24 = 49h!).
+    // Outside 24h window (25 + 24 = 49h, before startsAt = 72h).
     clock.set(at(49));
     const normalCancelRes = await send(
       "POST",

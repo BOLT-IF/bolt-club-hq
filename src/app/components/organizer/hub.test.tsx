@@ -81,6 +81,11 @@ describe("OrganizerToolsHub & integrated AttendeesPanel roster controls", () => 
     fireEvent.click(screen.getByRole("button", { name: /Event Capacity/i }));
     expect(await screen.findByRole("dialog", { name: "Event Capacity" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Update Capacity" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    fireEvent.click(screen.getByRole("button", { name: /Roster & Draw Link/i }));
+    expect(await screen.findByRole("dialog", { name: "Roster & Draw" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Copy list/i })).toBeTruthy();
   });
 
   it("lets an organizer add a member from the searchable Add Member sheet inside AttendeesPanel", async () => {

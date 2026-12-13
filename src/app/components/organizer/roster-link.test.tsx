@@ -32,16 +32,41 @@ afterEach(() => {
 });
 
 describe("RosterLinkPanel (S8.3)", () => {
-  it("hides the panel for regular members and non-closed events", () => {
+  it("hides the panel for regular members and cancelled events, and works on scheduled events", async () => {
     const { container: c1 } = render(
       <RosterLinkPanel event={closedEvent} viewer={{ canManage: false, canSeeAttendees: true }} />,
     );
     expect(c1.firstChild).toBeNull();
 
     const { container: c2 } = render(
-      <RosterLinkPanel event={{ ...closedEvent, status: "scheduled" }} viewer={managerViewer} />,
+      <RosterLinkPanel event={{ ...closedEvent, status: "cancelled" }} viewer={managerViewer} />,
     );
     expect(c2.firstChild).toBeNull();
+
+    configureApiClient({
+      fetch: (input) => {
+        if (input === "/api/v1/events/evt_1/roster-link") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                rosterAppUrl: null,
+                url: null,
+                textList: "Alice",
+                players: [{ name: "Alice", short: "Alice", guest: false }],
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response("not found", { status: 404 }));
+      },
+    });
+
+    render(
+      <RosterLinkPanel event={{ ...closedEvent, status: "scheduled" }} viewer={managerViewer} />,
+    );
+    expect(await screen.findByText(/1 confirmed player so far/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Copy list/i })).toBeTruthy();
   });
 
   it("hides Open in roster generator when rosterAppUrl is unset, keeping Copy list", async () => {

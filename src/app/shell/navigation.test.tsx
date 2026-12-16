@@ -111,6 +111,7 @@ describe("navigation registry", () => {
       "Invites & Join Requests",
       "Terms & Series",
       "Club Finances",
+      "Bulk Actions",
       "Reminders",
       "Broadcast",
       "Polls",
@@ -181,5 +182,50 @@ describe("AdminIndex grouped hub", () => {
       const pollsLink = screen.getByRole("link", { name: /Polls/ });
       expect(within(pollsLink).getByText("1 Active")).toBeTruthy();
     });
+  });
+});
+
+describe("AdminIndex Bulk Actions row", () => {
+  function setWide(wide: boolean) {
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query.includes("min-width") ? wide : false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+  }
+
+  function quietApi() {
+    configureApiClient({
+      fetch: vi.fn(() => Promise.resolve(new Response("{}", { status: 404 }))),
+    });
+  }
+
+  it("links to /admin/bulk from OPERATIONS on wide screens", () => {
+    setWide(true);
+    quietApi();
+    render(<AdminIndex isAdmin />);
+
+    const link = screen.getByRole("link", { name: /Bulk Actions/ });
+    expect(link.getAttribute("href")).toBe("/admin/bulk");
+    expect(link.closest(".bcq-admin-group")?.textContent).toContain("OPERATIONS");
+  });
+
+  it("shows a non-navigating row with Open on a computer on narrow screens", () => {
+    setWide(false);
+    quietApi();
+    render(<AdminIndex isAdmin />);
+
+    const row = screen.getByRole("link", { name: /Bulk Actions/ });
+    expect(row.getAttribute("href")).toBeNull();
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    expect(within(row).getByText("Open on a computer")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Club Finances/ }).getAttribute("href")).toBe(
+      "/admin/money",
+    );
   });
 });

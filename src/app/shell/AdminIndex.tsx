@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import { apiFetch } from "../api/client";
 import { navigate } from "../lib/navigate";
+import { useWideScreen } from "../lib/useWideScreen";
 import { listPolls } from "../routes/polls/api";
 import { adminIndex, type NavLink } from "./navigation";
 
@@ -16,12 +17,15 @@ const SECTIONS: ReadonlyArray<{
   readonly ids: readonly string[];
 }> = [
   { title: "PEOPLE", ids: ["admin-members", "admin-approvals"] },
-  { title: "OPERATIONS", ids: ["admin-terms", "admin-money"] },
+  { title: "OPERATIONS", ids: ["admin-terms", "admin-money", "admin-bulk"] },
   { title: "COMMUNICATION", ids: ["admin-reminders", "admin-broadcast", "admin-polls"] },
   { title: "SYSTEM", ids: ["admin-settings", "admin-audit"] },
 ];
 
 const PRIMARY_OPERATIONS = new Set(["admin-terms", "admin-money"]);
+
+/** Spreadsheet tools that only open on wide screens (Bulk Actions, DECISIONS: desktop-only by design). */
+const DESKTOP_ONLY = new Set(["admin-bulk"]);
 
 function ChevronRightIcon() {
   return (
@@ -86,6 +90,16 @@ function sectionIcon(id: string): ReactNode {
         <svg {...props}>
           <path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1" />
           <path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4" />
+        </svg>
+      );
+    case "admin-bulk":
+      return (
+        <svg {...props}>
+          <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
+          <polyline points="14 2 14 8 20 8" />
+          <line x1="8" y1="13" x2="16" y2="13" />
+          <line x1="8" y1="17" x2="16" y2="17" />
+          <line x1="12" y1="11" x2="12" y2="19" />
         </svg>
       );
     case "admin-reminders":
@@ -160,6 +174,7 @@ export function AdminIndex({
   readonly isAdmin: boolean;
   readonly items?: readonly NavLink[];
 }) {
+  const wide = useWideScreen();
   const [counts, setCounts] = useState<AdminCounts>({
     members: null,
     pendingRequests: null,
@@ -226,33 +241,52 @@ export function AdminIndex({
               <ul className="bcq-admin-group__card">
                 {sectionItems.map((item) => (
                   <li key={item.id} className="bcq-admin-group__item">
-                    <a
-                      href={item.path}
-                      className="bcq-admin-row"
-                      onClick={(event) => {
-                        if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0)
-                          return;
-                        event.preventDefault();
-                        navigate(item.path);
-                      }}
-                    >
+                    {DESKTOP_ONLY.has(item.id) && !wide ? (
                       <span
-                        className={
-                          PRIMARY_OPERATIONS.has(item.id)
-                            ? "bcq-admin-row__icon bcq-admin-row__icon--amber"
-                            : "bcq-admin-row__icon"
-                        }
+                        role="link"
+                        aria-disabled="true"
+                        className="bcq-admin-row bcq-admin-row--disabled"
                       >
-                        {sectionIcon(item.id)}
-                      </span>
-                      <span className="bcq-admin-row__label">{item.label}</span>
-                      <span className="bcq-admin-row__trailing">
-                        {renderBadge(item.id, counts)}
-                        <span className="bcq-admin-row__chevron">
-                          <ChevronRightIcon />
+                        <span className="bcq-admin-row__icon">{sectionIcon(item.id)}</span>
+                        <span className="bcq-admin-row__label">{item.label}</span>
+                        <span className="bcq-admin-row__trailing">
+                          <span className="bcq-admin-row__note">Open on a computer</span>
                         </span>
                       </span>
-                    </a>
+                    ) : (
+                      <a
+                        href={item.path}
+                        className="bcq-admin-row"
+                        onClick={(event) => {
+                          if (
+                            event.metaKey ||
+                            event.ctrlKey ||
+                            event.shiftKey ||
+                            event.button !== 0
+                          )
+                            return;
+                          event.preventDefault();
+                          navigate(item.path);
+                        }}
+                      >
+                        <span
+                          className={
+                            PRIMARY_OPERATIONS.has(item.id)
+                              ? "bcq-admin-row__icon bcq-admin-row__icon--amber"
+                              : "bcq-admin-row__icon"
+                          }
+                        >
+                          {sectionIcon(item.id)}
+                        </span>
+                        <span className="bcq-admin-row__label">{item.label}</span>
+                        <span className="bcq-admin-row__trailing">
+                          {renderBadge(item.id, counts)}
+                          <span className="bcq-admin-row__chevron">
+                            <ChevronRightIcon />
+                          </span>
+                        </span>
+                      </a>
+                    )}
                   </li>
                 ))}
               </ul>

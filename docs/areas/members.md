@@ -61,3 +61,27 @@ Frontend: `/join`, `/join/:token`, `/join/event/:slug`, `/join/series/:slug`. Th
 Code: `src/worker/importer/` (`routes.ts`, `service.ts`, `validate.ts`).
 
 - `POST /admin/members/import` (`admin` guard + `Idempotency-Key`): validates all `{ rows }` upfront (400 `invalid_import_rows` on any malformed row, no partial import), pre-provisions new members with `clerk_user_id = "preprovisioned:<memberId>"` and audits `member.import`, matches existing members by case-insensitive email, and records non-zero `openingBalanceSek` via `createLedgerService().adjust` with `reason: "opening_balance"` and key `import-opening:<memberId>`.
+
+## Bulk Actions (`/admin/bulk`)
+
+Code: `src/app/routes/admin/bulk/` — `csv.ts` (parser), `plan.ts` (column specs, validation, `buildPlan`), `run.ts` (writes), `BulkPage.tsx` + `Bulk*.tsx` (UI). No server code: it calls `GET /me`, `GET /admin/members`, `POST /admin/members/import` and `POST /admin/adjustments` with the admin's own session.
+
+- **Flow:** pick a mode (**Import Members** or **Add Charges**) → upload or paste a CSV → review every row (Ready / Already a Member / Warning / Error; confirm is disabled while any row has an error) → confirm → results with **Retry Failed**.
+- **Desktop only by design:** below 768px (`WIDE_SCREEN_QUERY` in `src/app/lib/useWideScreen.ts`) the page shows "Open on a Computer" with a Copy Link button, and the Admin hub row reads "Open on a computer" instead of navigating. The server's admin guard is the security boundary, not the screen size.
+- **Import** always sends `openingBalanceSek: 0`; dues go in through Add Charges. Rows whose email already exists are skipped client-side. One request, all-or-nothing (server rule); key `bulk-import:<sha256(body)>`.
+- **Charges** are one `POST /admin/adjustments` (`type: "charge"`, `reason: "manual"`) per row, sequential, key `bulk-charge:<sha256(memberId|amountSek|note)>`. Re-running a file never charges twice (replays show "Already Charged", detected via `Idempotent-Replayed` through `apiFetch`'s `onResponse`). A deliberate identical second charge needs a different note. The server scopes keys per admin, so one admin should run a given file.
+- **Errors caught before writing:** unknown/erased email, the admin's own email (self-ledger guard), non-whole-kronor amounts, missing notes, duplicate rows, bad payment references, unknown/missing columns, > 500 rows. Inactive and pending members are warnings, not errors.
+
+### CSV formats
+
+Header row first; column order doesn't matter; header names ignore case, spaces, `_` and `-`; comma or semicolon separated; up to 500 rows; unknown columns are an error.
+
+| Mode | Column | Required? | Rule |
+|---|---|---|---|
+| Import Members | `displayName` | Required | 1–80 characters |
+| | `email` | Required | Sign-in address, unique in the file |
+| | `rosterName` | Optional | ≤ 40 characters; blank = first word of the name |
+| | `paymentRef` | Optional | 3–40 of A–Z, 0–9, `-`; blank = generated |
+| Add Charges | `email` | Required | An existing member's email |
+| | `amountSek` (or `amount`, `amountKr`, `kr`) | Required | Whole kronor above 0 |
+| | `note` | Required | ≤ 500 characters; shown on the member's ledger |

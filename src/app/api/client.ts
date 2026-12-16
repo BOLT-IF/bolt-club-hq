@@ -37,6 +37,8 @@ export interface ApiRequestOptions {
   readonly redirectOnUnauthorized?: boolean;
   /** Set true for public endpoints (like /config) so they never wait on Clerk token loading. */
   readonly skipAuth?: boolean;
+  /** Called once with the raw Response (headers, status) before the body is read. */
+  readonly onResponse?: (response: Response) => void;
 }
 
 let config: ApiClientConfig = {};
@@ -94,6 +96,7 @@ export async function apiFetch<T = void>(
 
   const doFetch = config.fetch ?? ((input, requestInit) => globalThis.fetch(input, requestInit));
   const response = await doFetch(`${API_BASE}${path}`, init);
+  options.onResponse?.(response);
 
   if (response.status === 401 && options.redirectOnUnauthorized !== false) {
     (config.onUnauthorized ?? defaultOnUnauthorized)(currentLocation());

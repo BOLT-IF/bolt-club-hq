@@ -2,6 +2,13 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-16: In-app Bulk Actions for the club-wide rollout; first desktop-only screen
+
+- **Decision (Ashok, 2026-12-16):** the wider rollout reuses S11.2 pre-provisioning (members link on first verified-email sign-in) instead of a new email-invite / shell-account feature. An admin screen `/admin/bulk` (**Import Members**, **Add Charges**) drives it from a CSV with upload → review → confirm → results. It runs on the admin's own session — no copied tokens, no API keys, no CLI. No server changes: it composes `GET /me`, `GET /admin/members`, `POST /admin/members/import`, `POST /admin/adjustments`.
+- **Desktop-only by design (a first for this mobile-first PWA):** spreadsheet work belongs on a big screen, so below 768px the page shows "Open on a Computer" with Copy Link and the Admin hub row says "Open on a computer". Screen width is a UX choice, not security — the server's admin guard is unchanged. Hiding the row entirely on phones was rejected (admins would never learn it exists).
+- **Semantics:** import always uses `openingBalanceSek: 0` (dues go in as charges). Charges are manual (`reason: "manual"`), one sequential request per row, keyed `bulk-charge:<sha256(memberId|amountSek|note)>`, so re-running a file never double-charges and a deliberate identical second charge needs a different note; keys are per admin server-side, so one admin should run a given file. Any error row blocks confirm (no partial runs); inactive/pending members are warnings. `apiFetch` gains `onResponse` so the UI can read `Idempotent-Replayed` and show "Already Charged".
+- **Deferred:** an admin "link sign-in to existing member" action for email mismatches — build only if mismatches exceed a handful after rollout.
+
 ## 2026-12-13: Event attendees list — 3-segment view including waitlist, offered, and cancellations
 
 - **Decision (Ashok, 2026-12-13):** `GET /api/v1/events/:id/attendees` returns all active queue states (`confirmed`, `offered`, `requested`, `waitlisted`) plus `declined` and `cancelled`/`late_cancelled` (surfaced cleanly as `status: "cancelled"` without public penalty distinction, sorted newest-first with `respondedAt`). The UI groups them into dynamic segments (`Confirmed`, `Waitlist`/`Requested`, `Not Going`) with progressive disclosure (`> 10` rows) and compact Stockholm timestamps.

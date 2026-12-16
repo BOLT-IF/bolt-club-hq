@@ -80,6 +80,25 @@ describe("apiFetch", () => {
     expect(isClientOutdated()).toBe(true);
   });
 
+  it("hands the raw Response to onResponse once, before the body is read", async () => {
+    const response = new Response(JSON.stringify({ ok: true }), {
+      status: 201,
+      headers: { "content-type": "application/json", "Idempotent-Replayed": "true" },
+    });
+    configureApiClient({ fetch: vi.fn(() => Promise.resolve(response)) });
+    const seen: { replayed: string | null; bodyUsed: boolean }[] = [];
+    const onResponse = vi.fn((r: Response) => {
+      seen.push({ replayed: r.headers.get("Idempotent-Replayed"), bodyUsed: r.bodyUsed });
+    });
+
+    await expect(apiFetch("/admin/adjustments", { method: "POST", onResponse })).resolves.toEqual({
+      ok: true,
+    });
+    expect(onResponse).toHaveBeenCalledTimes(1);
+    expect(onResponse).toHaveBeenCalledWith(response);
+    expect(seen).toEqual([{ replayed: "true", bodyUsed: false }]);
+  });
+
   it("generates distinct idempotency keys", () => {
     const a = newIdempotencyKey();
     const b = newIdempotencyKey();

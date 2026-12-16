@@ -84,6 +84,7 @@ export const adminIndex: readonly NavLink[] = [
   },
   { id: "admin-terms", label: "Terms & Series", path: "/admin/terms", requiresAdmin: true },
   { id: "admin-money", label: "Club Finances", path: "/admin/money", requiresAdmin: true },
+  { id: "admin-bulk", label: "Bulk Actions", path: "/admin/bulk", requiresAdmin: true },
   { id: "admin-reminders", label: "Reminders", path: "/admin/reminders", requiresAdmin: true },
   { id: "admin-broadcast", label: "Broadcast", path: "/admin/broadcast", requiresAdmin: true },
   { id: "admin-polls", label: "Polls", path: "/admin/polls", requiresAdmin: true },

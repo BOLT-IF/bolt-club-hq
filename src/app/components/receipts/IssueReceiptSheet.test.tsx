@@ -147,7 +147,7 @@ describe("IssueReceiptSheet — validation", () => {
 
   it("blocks a description over 120 characters and shows a counter past 100", () => {
     setup();
-    const first = screen.getByLabelText<HTMLInputElement>("Line 1 Description");
+    const first = screen.getByLabelText<HTMLTextAreaElement>("Line 1 Description");
     expect(first.maxLength).toBe(120);
     expect(screen.queryByText(/\/120/)).toBeNull();
     fireEvent.change(first, { target: { value: "a".repeat(101) } });
@@ -157,6 +157,25 @@ describe("IssueReceiptSheet — validation", () => {
     expect(screen.getByText("121/120")).toBeTruthy();
     expect(first.getAttribute("aria-invalid")).toBe("true");
     expect(issueBtn().disabled).toBe(true);
+  });
+
+  it("descriptions are auto-growing textareas (1 row, 120 max) so long wording stays visible", () => {
+    setup();
+    const first = screen.getByLabelText<HTMLTextAreaElement>("Line 2 Description");
+    expect(first.tagName).toBe("TEXTAREA");
+    expect(first.rows).toBe(1);
+    expect(first.maxLength).toBe(120);
+    expect(first.className).toContain("bcq-rcpt-desc");
+    expect(first.className).toContain("bcq-rcpt-input");
+  });
+
+  it("Enter does not add a newline and pasted newlines become spaces", () => {
+    setup();
+    const first = screen.getByLabelText<HTMLTextAreaElement>("Line 1 Description");
+    const notPrevented = fireEvent.keyDown(first, { key: "Enter" });
+    expect(notPrevented).toBe(false);
+    fireEvent.change(first, { target: { value: "Medlemsavgift\nVårtermin\r\n2027" } });
+    expect(first.value).toBe("Medlemsavgift Vårtermin 2027");
   });
 
   it("blocks an empty description", () => {
@@ -330,7 +349,7 @@ describe("IssueReceiptSheet — errors and refresh", () => {
     const alert = await screen.findByRole("alert");
     expect(within(alert).getByText("Couldn't issue the receipt")).toBeTruthy();
     expect(address().value).toBe("Storgatan 12");
-    expect(screen.getByLabelText<HTMLInputElement>("Line 1 Description").value).toBe("Edited");
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Line 1 Description").value).toBe("Edited");
     fireEvent.click(within(alert).getByRole("button", { name: "Try Again" }));
     await waitFor(() => {
       expect(onSubmit).toHaveBeenCalledTimes(2);

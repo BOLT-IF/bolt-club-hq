@@ -11,7 +11,9 @@ export interface PeriodListProps {
 }
 
 function subtitleFor(period: ReceiptPeriodOption): string {
-  if (period.availableCount === 0 && period.alreadyOnReceipts.length > 0) {
+  if (period.availableCount === 0) {
+    // A period can exist with only unpaid items: nothing to receipt yet, and nothing receipted either.
+    if (period.alreadyOnReceipts.length === 0) return "Nothing ready yet";
     const numbers = period.alreadyOnReceipts.map((a) => a.number);
     const last = numbers[numbers.length - 1] ?? "";
     const joined = numbers.length === 1 ? last : `${numbers.slice(0, -1).join(", ")} and ${last}`;

@@ -1,3 +1,5 @@
+import { useLayoutEffect, useRef } from "react";
+
 import type { ReceiptLine } from "../../../domain/receipts/types";
 import { formatKr } from "./format";
 
@@ -21,6 +23,57 @@ export function lineCalculation(line: ReceiptLine): string {
 export function isValidDescription(value: string): boolean {
   const trimmed = value.trim();
   return trimmed.length >= 1 && trimmed.length <= MAX_DESCRIPTION;
+}
+
+/** Descriptions are single-line on the PDF, so any newline (typed or pasted) becomes a space. */
+export function singleLine(value: string): string {
+  return value.replace(/\s*[\r\n]+\s*/g, " ");
+}
+
+interface DescriptionFieldProps {
+  readonly id: string;
+  readonly value: string;
+  readonly invalid: boolean;
+  readonly describedBy: string | undefined;
+  readonly onChange: (value: string) => void;
+}
+
+/**
+ * Auto-growing textarea (1 row, up to 3 via CSS max-height) so a long description such as
+ * "Terminsavgift för badmintonspel, Vårtermin 2027" stays fully visible while editing.
+ */
+function DescriptionField({ id, value, invalid, describedBy, onChange }: DescriptionFieldProps) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    if (el.scrollHeight > 0) {
+      // scrollHeight excludes the border; the box is border-box.
+      el.style.height = `${String(el.scrollHeight + (el.offsetHeight - el.clientHeight))}px`;
+    }
+  }, [value]);
+  return (
+    <textarea
+      id={id}
+      ref={ref}
+      rows={1}
+      className="bcq-rcpt-input bcq-rcpt-desc"
+      value={value}
+      maxLength={MAX_DESCRIPTION}
+      autoComplete="off"
+      enterKeyHint="done"
+      spellCheck
+      aria-invalid={invalid ? "true" : undefined}
+      aria-describedby={describedBy}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && !event.nativeEvent.isComposing) event.preventDefault();
+      }}
+      onChange={(event) => {
+        onChange(singleLine(event.target.value));
+      }}
+    />
+  );
 }
 
 /**
@@ -47,17 +100,13 @@ export function LineEditor({ lines, descriptions, onChange }: LineEditorProps) {
               <label className="bcq-visually-hidden" htmlFor={inputId}>
                 {`Line ${String(index + 1)} Description`}
               </label>
-              <input
+              <DescriptionField
                 id={inputId}
-                type="text"
-                className="bcq-rcpt-input"
                 value={value}
-                maxLength={MAX_DESCRIPTION}
-                autoComplete="off"
-                aria-invalid={invalid ? "true" : undefined}
-                aria-describedby={showCounter ? counterId : undefined}
-                onChange={(event) => {
-                  onChange(index, event.target.value);
+                invalid={invalid}
+                describedBy={showCounter ? counterId : undefined}
+                onChange={(next) => {
+                  onChange(index, next);
                 }}
               />
               <div className="bcq-rcpt-line__foot">

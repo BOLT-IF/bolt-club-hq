@@ -41,6 +41,17 @@ describe("PeriodList", () => {
     expect(screen.getByText("1 item · 120 kr ready")).toBeTruthy();
   });
 
+  it("a period with nothing available and nothing already receipted reads 'Nothing ready yet'", () => {
+    render(<PeriodList periods={PERIODS} onSelect={vi.fn()} />);
+    expect(screen.getByText("Nothing ready yet")).toBeTruthy();
+    expect(screen.queryByText(/0 items/)).toBeNull();
+    expect(screen.queryByText(/\b0 kr ready/)).toBeNull();
+    const row = screen.getByText("2025").closest("li");
+    expect(row?.querySelector("button")).toBeNull();
+    expect(row?.querySelector(".bcq-grouped-row__chevron")).toBeNull();
+    expect(row?.querySelector(".bcq-rcpt-muted")).not.toBeNull();
+  });
+
   it("only rows with something available are tappable, and tapping reports the option", () => {
     const onSelect = vi.fn();
     render(<PeriodList periods={PERIODS} onSelect={onSelect} />);

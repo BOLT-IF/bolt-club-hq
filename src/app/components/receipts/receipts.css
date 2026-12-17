@@ -22,11 +22,12 @@
   color: var(--bcq-muted);
 }
 
-/* Segmented control: three 44px chips in one recessed track */
+/* Segmented control: three equal-width 44px chips in one recessed track.
+   Labels never wrap: at 320px the chips are ~93px wide, so the font is clamped to 14-15px. */
 .bcq-rcpt-seg {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.25rem;
+  gap: 0.125rem;
   padding: 0.25rem;
   border-radius: var(--bcq-radius-sm);
   background: #eef0f3;
@@ -36,11 +37,16 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  min-width: 0;
   min-height: var(--bcq-touch);
-  padding: 0 0.25rem;
+  padding: 0 0.125rem;
   border-radius: 0.5rem;
   color: var(--bcq-muted);
-  font: 600 0.8125rem/1.1 var(--bcq-font);
+  font-family: var(--bcq-font);
+  font-weight: 600;
+  font-size: clamp(0.875rem, 3.6vw, 0.9375rem);
+  line-height: 1.1;
+  letter-spacing: -0.01em;
   white-space: nowrap;
   text-align: center;
   cursor: pointer;
@@ -249,6 +255,14 @@
 }
 .bcq-rcpt-textarea {
   resize: none;
+}
+/* Auto-growing, single-line description: 1 row up to 3, then scrolls. Height is set from JS. */
+.bcq-rcpt-desc {
+  display: block;
+  resize: none;
+  overflow-y: auto;
+  max-height: calc(3 * 1.4 * 1rem + 1.25rem + 2px);
+  overflow-wrap: anywhere;
 }
 .bcq-rcpt-error {
   margin: 0;

@@ -9,7 +9,7 @@ import { clubFeeSeasonYear, swedishSeason, termLabel } from "./labels";
 import { clubFeePeriod, type ChargeAttribution } from "./period";
 import { RECEIPT_TEXT } from "./strings";
 import type { ReceiptLine } from "./types";
-import { MAX_LINE_DESCRIPTION, validateLineDescription } from "./validation";
+import { toLineDescription, validateLineDescription } from "./validation";
 
 /** A charge selected for a statement, with its period attribution. */
 export interface StatementItem {
@@ -30,9 +30,13 @@ interface Group {
 
 const pad = (n: number, width: number): string => String(n).padStart(width, "0");
 
-function manualDescription(note: string): string {
-  const text = note.trim().slice(0, MAX_LINE_DESCRIPTION).trimEnd();
-  return text === "" ? RECEIPT_TEXT.otherFee : text;
+function groupMeta(
+  item: StatementItem,
+  context: ReceiptContext,
+): Omit<Group, "items"> & { key: string } {
+  const meta = groupOf(item, context);
+  // Every default must pass validateLineDescription unchanged (bulk issue sends defaults back).
+  return { ...meta, description: toLineDescription(meta.description, RECEIPT_TEXT.otherFee) };
 }
 
 function groupOf(
@@ -55,7 +59,7 @@ function groupOf(
       key: `manual:${entry.id}`,
       rank: 2,
       sortKey: `${pad(entry.createdAt, 15)}:${entry.id}`,
-      description: manualDescription(entry.note),
+      description: toLineDescription(entry.note, RECEIPT_TEXT.otherFee),
     };
   }
   const termId = item.attribution.termId;
@@ -122,7 +126,7 @@ export function buildLines(
 ): ReceiptLine[] {
   const groups = new Map<string, Group>();
   for (const item of items) {
-    const { key, ...meta } = groupOf(item, context);
+    const { key, ...meta } = groupMeta(item, context);
     const group = groups.get(key);
     if (group) group.items.push(item);
     else groups.set(key, { ...meta, items: [item] });

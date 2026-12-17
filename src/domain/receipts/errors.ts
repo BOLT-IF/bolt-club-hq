@@ -6,7 +6,9 @@ export type ReceiptErrorCode =
   | "invalid_payer"
   | "invalid_lines"
   | "receipt_total_mismatch"
-  | "receipt_sequence_exhausted";
+  | "receipt_sequence_exhausted"
+  /** Input contract broken: two ledger rows share an id (a caller bug, not a user error). */
+  | "duplicate_row_id";
 
 export class ReceiptError extends Error {
   readonly code: ReceiptErrorCode;

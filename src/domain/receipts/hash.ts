@@ -2,7 +2,7 @@
  * Canonical JSON and sha256 (plan §4.6 preview hash, §4.7 state hash). Uses Web Crypto
  * (`crypto.subtle`), available in Workers, browsers and Node ≥ 19, so these are async.
  */
-import type { ReceiptPeriodRef } from "./types";
+import type { ReceiptLine, ReceiptPeriodRef } from "./types";
 
 type Json = string | number | boolean | null | readonly Json[] | { readonly [key: string]: Json };
 
@@ -34,18 +34,38 @@ const byFirst = (
   return x < y ? -1 : x > y ? 1 : 0;
 };
 
+/** What a preview hash covers: the period, its frozen label, the entries and the line layout. */
+export interface PreviewHashInput {
+  ref: ReceiptPeriodRef;
+  periodLabel: string;
+  entries: readonly { ledgerEntryId: string; receiptableSek: number }[];
+  /** The server's DEFAULT lines, in order (before the issuer edits descriptions). */
+  lines: readonly ReceiptLine[];
+}
+
 /**
- * sha256 of `{ period: "kind:key", entries: [[entryId, receiptableSek], …] }` with entries
- * sorted by id. Detects ledger changes between preview and issue (409 `preview_stale`).
+ * sha256 of `{ period: "kind:key", label, entries: [[entryId, receiptableSek], …] sorted by
+ * id, lines: [[description, unitPriceSek, quantity], …] in order }`. Detects any change
+ * between preview and issue (409 `preview_stale`), including term edits that regroup,
+ * reorder or relabel lines, so edited descriptions always land on the lines they were typed for.
  */
-export async function previewHash(
-  ref: ReceiptPeriodRef,
-  entries: readonly { ledgerEntryId: string; receiptableSek: number }[],
-): Promise<string> {
-  const pairs = entries
+export async function previewHash(input: PreviewHashInput): Promise<string> {
+  const entries = input.entries
     .map((e): readonly [string, number] => [e.ledgerEntryId, e.receiptableSek])
     .sort(byFirst);
-  return sha256Hex(canonicalJson({ period: `${ref.kind}:${ref.key}`, entries: pairs }));
+  const lines = input.lines.map((l): readonly [string, number, number] => [
+    l.description,
+    l.unitPriceSek,
+    l.quantity,
+  ]);
+  return sha256Hex(
+    canonicalJson({
+      period: `${input.ref.kind}:${input.ref.key}`,
+      label: input.periodLabel,
+      entries,
+      lines,
+    }),
+  );
 }
 
 /** sha256 of the sorted `[entryId, status, receiptableSek]` triples (plan §4.7). */

@@ -112,7 +112,7 @@ export function makeLedger() {
         reversesEntryId: target.id,
         createdAt: at(iso),
       }),
-    /** A partial reversal (e.g. a pass revocation of the un-waived part). */
+    /** A partial reversal of `amountSek` kronor (opposite sign to the target), e.g. a pass revocation. */
     partialReverse: (
       target: ReceiptLedgerRow,
       amountSek: number,
@@ -121,7 +121,7 @@ export function makeLedger() {
     ): ReceiptLedgerRow =>
       add({
         kind: "reversal",
-        amountSek: -amountSek,
+        amountSek: target.amountSek > 0 ? -amountSek : amountSek,
         reason,
         reversesEntryId: target.id,
         createdAt: at(iso),

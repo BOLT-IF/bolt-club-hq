@@ -35,22 +35,38 @@ function dateValid(year: number, month: number, day: number): boolean {
   return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === realDay;
 }
 
-/** YY → YYYY: the latest year ≤ issueYear ending in YY; one more century back for "+" (100+). */
-function fullYear(yy: number, separator: string, issueYear: number): number {
-  const year = issueYear - ((((issueYear - yy) % 100) + 100) % 100);
-  return separator === "+" ? year - 100 : year;
+/** `YYYY-MM-DD` of a birth date (a samordningsnummer's day minus 60), for comparisons. */
+function birthDate(year: number, mmdd: string): string {
+  const day = Number(mmdd.slice(2));
+  const realDay = day > 60 ? day - 60 : day;
+  return `${String(year).padStart(4, "0")}-${mmdd.slice(0, 2)}-${String(realDay).padStart(2, "0")}`;
 }
 
 /**
+ * YY → YYYY for the short form: the most recent year ending in YY whose birth date is not
+ * after the issue date; one more century back for "+" (aged 100 or more).
+ */
+function fullYear(yy: number, mmdd: string, separator: string, issuedOn: string): number {
+  const issueYear = Number(issuedOn.slice(0, 4));
+  let year = issueYear - ((((issueYear - yy) % 100) + 100) % 100);
+  if (birthDate(year, mmdd) > issuedOn) year -= 100;
+  return separator === "+" ? year - 100 : year;
+}
+
+const ISSUED_ON = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
  * Optional personnummer (or samordningsnummer). Accepts `YYYYMMDD-XXXX`, `YYYYMMDDXXXX`,
- * `YYMMDD-XXXX` and `YYMMDD+XXXX`; checks the date and the Luhn digit; returns
- * `YYYYMMDD-XXXX`, or null for blank input. `issueYear` is the Stockholm year of issue from
- * the injected Clock (century rule). Throws `personnummer_invalid`.
+ * `YYMMDD-XXXX` and `YYMMDD+XXXX`; checks the date (never after `issuedOn`) and the Luhn
+ * digit; returns `YYYYMMDD-XXXX`, or null for blank input. `issuedOn` is the Stockholm date
+ * of issue (`receiptIssueDate(clock.now()).issuedOn`), which drives the century rule.
+ * Throws `personnummer_invalid`.
  */
 export function normalizePersonnummer(
   raw: string | null | undefined,
-  issueYear: number,
+  issuedOn: string,
 ): string | null {
+  if (!ISSUED_ON.test(issuedOn)) throw new Error(`normalizePersonnummer: bad date ${issuedOn}`);
   const text = (raw ?? "").trim();
   if (text === "") return null;
 
@@ -66,8 +82,8 @@ export function normalizePersonnummer(
     last4 = tail;
   } else if (short) {
     const [, yy = "", mm = "", dd = "", separator = "", tail = ""] = short;
-    year = fullYear(Number(yy), separator, issueYear);
     mmdd = `${mm}${dd}`;
+    year = fullYear(Number(yy), mmdd, separator, issuedOn);
     last4 = tail;
   } else {
     throw invalid("unsupported format");
@@ -76,35 +92,91 @@ export function normalizePersonnummer(
   if (!dateValid(year, Number(mmdd.slice(0, 2)), Number(mmdd.slice(2)))) {
     throw invalid("not a valid date");
   }
+  if (birthDate(year, mmdd) > issuedOn) throw invalid("birth date is in the future");
   const yy = String(year % 100).padStart(2, "0");
   if (!luhnValid(`${yy}${mmdd}${last4}`)) throw invalid("check digit does not match");
   return `${String(year).padStart(4, "0")}${mmdd}-${last4}`;
 }
 
-/** 1–80 characters after trimming. Throws `invalid_payer`. */
+/** A lone (unpaired) UTF-16 surrogate: the string is not well-formed Unicode. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+/** Control characters (C0, DEL, C1) and the Unicode line/paragraph separators. */
+const CONTROL = /[\p{Cc}\u2028\u2029]/u;
+/** As CONTROL, but allows `\n` (address lines). */
+const CONTROL_EXCEPT_NEWLINE = /(?!\n)[\p{Cc}\u2028\u2029]/u;
+
+export function isWellFormed(text: string): boolean {
+  return !LONE_SURROGATE.test(text);
+}
+
+/** Length in Unicode code points (an emoji counts once). */
+export function codePointLength(text: string): number {
+  return Array.from(text).length;
+}
+
+/** The first `max` code points of `text`; never splits a surrogate pair. */
+export function clampCodePoints(text: string, max: number): string {
+  return Array.from(text).slice(0, max).join("");
+}
+
+const LONE_SURROGATES = new RegExp(LONE_SURROGATE.source, "g");
+const CONTROLS = new RegExp(CONTROL.source, "gu");
+
+/**
+ * Turns free text (a manual note, a term name) into a default line description that always
+ * passes `validateLineDescription`: lone surrogates become U+FFFD, control characters
+ * (including newlines) become spaces, whitespace runs collapse, and the result is clamped to
+ * 120 code points. Returns `fallback` when nothing printable is left.
+ */
+export function toLineDescription(text: string, fallback: string): string {
+  const cleaned = text
+    .replace(LONE_SURROGATES, "\uFFFD")
+    .replace(CONTROLS, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const clamped = clampCodePoints(cleaned, MAX_LINE_DESCRIPTION).trimEnd();
+  return clamped === "" ? fallback : clamped;
+}
+
+/** 1–80 code points after trimming, well-formed, no control characters. Throws `invalid_payer`. */
 export function validatePayerName(name: string): string {
   const trimmed = name.trim();
-  if (trimmed.length < 1 || trimmed.length > MAX_PAYER_NAME) {
-    throw new ReceiptError("invalid_payer", "payer name must be 1–80 characters");
+  const length = codePointLength(trimmed);
+  if (length < 1 || length > MAX_PAYER_NAME || !isWellFormed(trimmed) || CONTROL.test(trimmed)) {
+    throw new ReceiptError("invalid_payer", "payer name must be 1–80 plain characters");
   }
   return trimmed;
 }
 
-/** Optional; at most 160 characters and 3 lines after trimming. Null when blank. Throws `invalid_payer`. */
+/**
+ * Optional; at most 160 code points and 3 lines after trimming (`\r\n` / `\r` become `\n`,
+ * the only control character allowed). Null when blank. Throws `invalid_payer`.
+ */
 export function validateAddress(address: string | null | undefined): string | null {
   const trimmed = (address ?? "").replace(/\r\n?/g, "\n").trim();
   if (trimmed === "") return null;
-  if (trimmed.length > MAX_ADDRESS || trimmed.split("\n").length > MAX_ADDRESS_LINES) {
+  if (
+    codePointLength(trimmed) > MAX_ADDRESS ||
+    trimmed.split("\n").length > MAX_ADDRESS_LINES ||
+    !isWellFormed(trimmed) ||
+    CONTROL_EXCEPT_NEWLINE.test(trimmed)
+  ) {
     throw new ReceiptError("invalid_payer", "address must be at most 160 characters and 3 lines");
   }
   return trimmed;
 }
 
-/** 1–120 characters after trimming. Throws `invalid_lines`. */
+/** 1–120 code points after trimming, well-formed, no control characters. Throws `invalid_lines`. */
 export function validateLineDescription(text: string): string {
   const trimmed = text.trim();
-  if (trimmed.length < 1 || trimmed.length > MAX_LINE_DESCRIPTION) {
-    throw new ReceiptError("invalid_lines", "a line description must be 1–120 characters");
+  const length = codePointLength(trimmed);
+  if (
+    length < 1 ||
+    length > MAX_LINE_DESCRIPTION ||
+    !isWellFormed(trimmed) ||
+    CONTROL.test(trimmed)
+  ) {
+    throw new ReceiptError("invalid_lines", "a line description must be 1–120 plain characters");
   }
   return trimmed;
 }

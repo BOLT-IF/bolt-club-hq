@@ -23,11 +23,12 @@ Pure functions with no DB access and no clock. Import everything from `src/domai
 - **API:**
   - `listPeriodOptions(input, { minYear })` → `ReceiptPeriodOption[]`;
   - `parsePeriodRef(kind, key, context)` throws `invalid_period`;
-  - `buildPreview(input, ref, name)` → `{ preview, statement }` (async; sha256 `previewHash`; throws `nothing_to_receipt`). Issue takes `statement.entries` as its `receipt_entry` rows;
-  - `applyLineDescriptions`, `validatePayerName`, `validateAddress`, `normalizePersonnummer(raw, issueYear)`, `formatReceiptNumber(year, seq)`, `receiptIssueDate(clock.now())`;
-  - `reviewState({ rows, entries, reviewAckHash })` → `{ needsReview, stateHash, detail }` (async);
+  - `buildPreview(input, ref, name)` → `{ preview, statement }` (async; throws `nothing_to_receipt`). `previewHash` covers the entries, the label and the default line layout, so any change in between gives `preview_stale`. Issue takes `statement.entries` as its `receipt_entry` rows;
+  - `applyLineDescriptions`, `validatePayerName`, `validateAddress`, `normalizePersonnummer(raw, issuedOn)`, `formatReceiptNumber(year, seq)`, and `receiptIssueDate(clock.now())` → `{ issuedOn, year }`;
+  - `reviewState({ rows, entries, reviewAckHash })` → `{ needsReview, stateHash, detail }` (async). It flags when the receiptable amount today differs from the stored amount in either direction, but not for a period move;
+  - `memberReceiptedWithinCash(rows, activeEntries)` → `{ receiptedSek, cashSek, ok }`. Refuse Keep As Is with 409 `over_cash` when `ok` is false;
   - `formatCurrency` / `formatDateSwedish` and `RECEIPT_STRINGS` for the PDF.
-- **Errors:** `ReceiptError.code` ∈ `invalid_period`, `nothing_to_receipt`, `personnummer_invalid`, `invalid_payer`, `invalid_lines`, `receipt_total_mismatch`, `receipt_sequence_exhausted`.
+- **Errors:** `ReceiptError.code` ∈ `invalid_period`, `nothing_to_receipt`, `personnummer_invalid`, `invalid_payer`, `invalid_lines`, `receipt_total_mismatch`, `receipt_sequence_exhausted`, `duplicate_row_id` (a caller bug: two ledger rows share an id).
 
 ## Rules already in force
 - **The ledger is never written by receipts code.** Receipts only reference ledger rows.

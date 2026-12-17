@@ -127,6 +127,16 @@ export function assertHasEntries(statement: Statement): void {
   }
 }
 
+/** The preview hash of a statement: period, label, entries and default lines (`previewHash`). */
+export function statementHash(statement: Statement): Promise<string> {
+  return previewHash({
+    ref: statement.ref,
+    periodLabel: statement.periodLabel,
+    entries: statement.entries,
+    lines: statement.lines,
+  });
+}
+
 /**
  * The `ReceiptPreview` payload (plan §5/§6). Throws `nothing_to_receipt` when nothing is
  * available; issue (§6.1) recomputes the same preview and compares `previewHash`.
@@ -143,7 +153,7 @@ export async function buildPreview(
     periodLabel: statement.periodLabel,
     lines: statement.lines,
     totalSek: statement.totalSek,
-    previewHash: await previewHash(ref, statement.entries),
+    previewHash: await statementHash(statement),
     alreadyOnReceipts: statement.alreadyOnReceipts,
     excluded: statement.excluded,
     payerDefaults: { name: payerName },

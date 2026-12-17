@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { reviewState } from "./review";
+import { memberReceiptedWithinCash, reviewState } from "./review";
 import { makeLedger } from "./test-fixtures";
 
 describe("reviewState (S12.1 test 11)", () => {
@@ -69,6 +69,46 @@ describe("reviewState (S12.1 test 11)", () => {
     expect(state.needsReview).toBe(false);
   });
 
+  it("flags in both directions: a receiptable amount that GREW since issue also needs review", async () => {
+    const L = makeLedger();
+    const pass = L.charge("pass", 1200, "2027-01-15T10:00:00Z", { passId: "p-vt27" });
+    const waiver = L.adjust(-200, "2027-01-16T10:00:00Z", "waiver");
+    L.pay(1000, "2027-01-20T10:00:00Z");
+    const entries = [{ ledgerEntryId: pass.id, amountSek: 1000 }];
+    expect((await reviewState({ rows: L.rows, entries, reviewAckHash: null })).needsReview).toBe(
+      false,
+    );
+
+    // The waiver is undone and the member pays the 200 kr in cash: 1200 kr is now receiptable.
+    L.reverse(waiver, "2027-02-01T10:00:00Z");
+    L.pay(200, "2027-02-02T10:00:00Z");
+    const state = await reviewState({ rows: L.rows, entries, reviewAckHash: null });
+    expect(state.needsReview).toBe(true);
+    expect(state.detail[0]).toMatchObject({ status: "paid", wasSek: 1000, nowSek: 1200 });
+  });
+
+  it("a period move alone (paidAt crossing into another year) is not flagged", async () => {
+    const L = makeLedger();
+    const fee = L.charge("adhoc", 120, "2026-12-10T19:00:00Z", { eventId: "ev-ht26" });
+    const december = L.pay(120, "2026-12-20T10:00:00Z");
+    const entries = [{ ledgerEntryId: fee.id, amountSek: 120 }];
+    const before = await reviewState({ rows: L.rows, entries, reviewAckHash: null });
+
+    // The December payment bounces and is paid again in January: paidAt is now 2027.
+    L.reverse(december, "2027-01-03T10:00:00Z");
+    L.pay(120, "2027-01-04T10:00:00Z");
+    const after = await reviewState({ rows: L.rows, entries, reviewAckHash: null });
+    expect(after.needsReview).toBe(false);
+    expect(after.stateHash).toBe(before.stateHash);
+  });
+
+  it("throws duplicate_row_id when ledger ids repeat", async () => {
+    const { L, entries } = issued();
+    await expect(
+      reviewState({ rows: [...L.rows, L.rows[0]!], entries, reviewAckHash: null }),
+    ).rejects.toThrow(/duplicate_row_id/);
+  });
+
   it("the state hash does not depend on the order of entries or rows", async () => {
     const { L, entries } = issued();
     const a = await reviewState({ rows: L.rows, entries, reviewAckHash: null });
@@ -78,5 +118,49 @@ describe("reviewState (S12.1 test 11)", () => {
       reviewAckHash: null,
     });
     expect(b.stateHash).toBe(a.stateHash);
+  });
+});
+
+describe("memberReceiptedWithinCash (over-receipt guard for Keep As Is)", () => {
+  it("A+B receipted, A reversed, the freed cash pays C and C is receipted → not ok", () => {
+    const L = makeLedger();
+    const a = L.charge("adhoc", 120, "2027-02-10T19:00:00Z", { eventId: "ev-vt27" });
+    const b = L.charge("adhoc", 120, "2027-02-17T19:00:00Z", { eventId: "ev-vt27" });
+    L.pay(240, "2027-02-18T10:00:00Z");
+    const first = [
+      { ledgerEntryId: a.id, amountSek: 120 },
+      { ledgerEntryId: b.id, amountSek: 120 },
+    ];
+    expect(memberReceiptedWithinCash(L.rows, first)).toEqual({
+      receiptedSek: 240,
+      cashSek: 240,
+      ok: true,
+    });
+
+    L.reverse(a, "2027-03-01T10:00:00Z");
+    const c = L.charge("adhoc", 120, "2027-03-03T19:00:00Z", { eventId: "ev-vt27" });
+    const all = [...first, { ledgerEntryId: c.id, amountSek: 120 }];
+    expect(memberReceiptedWithinCash(L.rows, all)).toEqual({
+      receiptedSek: 360,
+      cashSek: 240,
+      ok: false,
+    });
+  });
+
+  it("cash is live payments only: reversed payments and partial refunds do not count", () => {
+    const L = makeLedger();
+    L.charge("pass", 1200, "2027-01-15T10:00:00Z", { passId: "p-vt27" });
+    const bounced = L.pay(500, "2027-01-16T10:00:00Z");
+    L.reverse(bounced, "2027-01-17T10:00:00Z");
+    const paid = L.pay(1200, "2027-01-18T10:00:00Z");
+    L.partialReverse(paid, 100, "2027-01-19T10:00:00Z", "manual");
+    L.adjust(-300, "2027-01-20T10:00:00Z", "manual", "Goodwill");
+    L.adjust(-50, "2027-01-20T11:00:00Z", "opening_balance");
+    expect(memberReceiptedWithinCash(L.rows, [{ amountSek: 1100 }])).toEqual({
+      receiptedSek: 1100,
+      cashSek: 1100,
+      ok: true,
+    });
+    expect(memberReceiptedWithinCash(L.rows, [{ amountSek: 1101 }]).ok).toBe(false);
   });
 });

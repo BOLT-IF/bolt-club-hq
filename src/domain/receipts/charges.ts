@@ -6,6 +6,7 @@
 import { chargeCovers, itemize, paidAtFromCover, type ItemStatus } from "../ledger/itemize";
 import type { LedgerReason } from "../ledger/types";
 import type { ReceiptInput, ReceiptLedgerRow } from "./context";
+import { ReceiptError } from "./errors";
 
 /** Ledger reasons a receipt may cover (⚑5: never `opening_balance`). */
 export const RECEIPTABLE_REASONS: ReadonlySet<LedgerReason> = new Set([
@@ -45,11 +46,25 @@ export function isChargeLike(row: ReceiptLedgerRow): boolean {
   );
 }
 
+/** Throws `duplicate_row_id` unless every ledger row id is unique (FIFO keys on ids). */
+export function assertUniqueRowIds(rows: readonly { id: string }[]): void {
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (seen.has(row.id))
+      throw new ReceiptError("duplicate_row_id", `ledger row ${row.id} appears twice`);
+    seen.add(row.id);
+  }
+}
+
 /**
  * Classifies every charge-like entry of the member, oldest first by (createdAt, id).
  * Payments, credits, reversals and `opening_balance` entries are not listed.
+ *
+ * Input contract: `input.rows` is the member's COMPLETE ledger (every kind), each row once
+ * with a unique id; amounts are whole kronor. Throws `duplicate_row_id` otherwise.
  */
 export function classifyCharges(input: ReceiptInput): ClassifiedCharge[] {
+  assertUniqueRowIds(input.rows);
   const covers = chargeCovers(input.rows);
   const onReceipt = new Map(
     input.activeReceiptEntries.map((e) => [e.ledgerEntryId, e.receiptNumber] as const),

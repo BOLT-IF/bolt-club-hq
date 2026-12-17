@@ -166,6 +166,35 @@ describe("notify (production NotifyPort)", () => {
     expect(rows.map((r) => r.memberId)).toEqual([admin.id]);
   });
 
+  it("push: false writes the inbox row and never queues a push (S12.0)", async () => {
+    const m = await makeMember(t.db);
+    const port = createNotifyPort({ db: t.db, clock, policies: [] });
+    await port.notify({ ...input(m.id, { category: "payment_status" }), push: false });
+    expect(await t.db.select().from(notification)).toHaveLength(1);
+    expect(await t.db.select().from(outboundPush)).toHaveLength(0);
+  });
+
+  it("push: false skips the policy chain (there is no push to decide on)", async () => {
+    const m = await makeMember(t.db);
+    const evaluate = vi.fn(() => Promise.resolve({ action: "allow" as const }));
+    const spy: NotificationPolicy = { id: "spy", order: 10, evaluate };
+    await createNotifyPort({ db: t.db, clock, policies: [spy] }).notify({
+      ...input(m.id),
+      push: false,
+    });
+    expect(evaluate).not.toHaveBeenCalled();
+    expect(await t.db.select().from(notification)).toHaveLength(1);
+  });
+
+  it("push: true behaves like the default and queues a push", async () => {
+    const m = await makeMember(t.db);
+    await createNotifyPort({ db: t.db, clock, policies: [] }).notify({
+      ...input(m.id),
+      push: true,
+    });
+    expect(await t.db.select().from(outboundPush)).toHaveLength(1);
+  });
+
   it("rejects an unknown category", async () => {
     const m = await makeMember(t.db);
     await expect(

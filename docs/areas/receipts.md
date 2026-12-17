@@ -21,3 +21,13 @@ Period receipts ("Kvitto") for fees a member has fully paid, replacing the separ
 The in-app privacy screen is hidden (`FLAG_PRIVACY` off), so privacy requests are handled by hand:
 - **Access request:** the member's receipts are in the `receipts` array of their export (`GET /me/export`).
 - **Deletion request:** erasing the member leaves their issued receipts unchanged, including name, address and personnummer, because the club must keep accounting records for 7 years. Say so when replying to the member.
+
+## UI kit (S12.4, `src/app/components/receipts/`)
+Presentational components only: every action is a callback, nothing fetches, nothing imports the API layer. Screens (S12.6 member, S12.7 admin) own data, `usePreparedPdf` and the personnummer validator. Import from `components/receipts` (`index.ts`).
+
+- **Get a receipt:** `PeriodKindTabs` (segmented control), `PeriodList` (only rows with items available are tappable), `ExcludedNote` (unpaid plus partly paid, no kr figure). `ReceiptSection` is the labelled section wrapper.
+- **Receipts list:** `ReceiptList` + `ReceiptRow`. Active rows open the sheet. The closed `Past Receipts (N)` disclosure holds status-only rows (⚑4): a replaced row calls `onOpenReplacement(newId)`; a voided row is inert, with no chevron and no total.
+- **Issue and reissue:** `IssueReceiptSheet` (`mode="issue" | "reissue"`) composed of `LineEditor` (editable wording, read-only amounts) and `PayerFields`. `validatePersonnummer` is a prop. `onSubmit` returns a promise: resolve = issued, reject = the error shows in the footer and every typed value stays. `rememberPayer={false}` for admin issue-for-member (no toggle, no storage read or write).
+- **Receipt sheet:** `ReceiptSheet` with `pdf={{ status, onSave, onRetry }}` and `touch`. `onSave` runs synchronously in the tap handler (iOS user-gesture rule, plan §7.4). Non-active receipts never show a PDF button. `adminSlot` takes `{ banner, headerAction, summaryExtra, review }`.
+- **Helpers:** `StatusPill`, `periodLabelForUi()` (Swedish label to English), `formatKr()`, `formatIssuedDate()`, and `useRememberedPayer()` / `clearRememberedPayer()` (localStorage `bcq.receipt-payer.v1`, `{ address, personnummer }`). Call `clearRememberedPayer()` on sign-out.
+- **Styling:** `receipts.css` builds on the `ui.css` tokens (`bcq-rcpt-*` classes). Money is `tabular-nums`, receipt numbers are `font-mono`, targets are 44 px, inputs are 16 px.

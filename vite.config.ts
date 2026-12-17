@@ -73,7 +73,9 @@ export default defineConfig({
       registerType: "prompt",
       injectManifest: {
         globPatterns: ["**/*.{js,css,html,png,svg,webmanifest}"],
-        globIgnores: ["**/sw.js", "**/workbox-*.js"],
+        // receipts/**: receipt PDF fonts and logo (E12) load on demand when a member opens a
+        // receipt; precaching them would cost every install for a rarely used screen.
+        globIgnores: ["**/sw.js", "**/workbox-*.js", "receipts/**"],
       },
       manifest: {
         name: "BOLT HQ",

@@ -74,7 +74,9 @@ describe("payer and line text bounds (§4.6)", () => {
   it("address is optional, at most 160 characters and 3 lines", () => {
     expect(validateAddress("")).toBeNull();
     expect(validateAddress(null)).toBeNull();
-    expect(validateAddress(" Storgatan 1\n123 45 Sollentuna ")).toBe("Storgatan 1\n123 45 Sollentuna");
+    expect(validateAddress(" Storgatan 1\n123 45 Sollentuna ")).toBe(
+      "Storgatan 1\n123 45 Sollentuna",
+    );
     expect(validateAddress("a\nb\nc")).toBe("a\nb\nc");
     expect(code(() => validateAddress("a\nb\nc\nd"))).toBe("invalid_payer");
     expect(code(() => validateAddress("x".repeat(161)))).toBe("invalid_payer");

@@ -29,15 +29,24 @@ const opArb: fc.Arbitrary<Op> = fc.oneof(
   },
   {
     weight: 4,
-    arbitrary: fc.record({ t: fc.constant("pay" as const), amount: fc.integer({ min: 1, max: 1500 }) }),
+    arbitrary: fc.record({
+      t: fc.constant("pay" as const),
+      amount: fc.integer({ min: 1, max: 1500 }),
+    }),
   },
   {
     weight: 1,
-    arbitrary: fc.record({ t: fc.constant("waive" as const), amount: fc.integer({ min: 1, max: 300 }) }),
+    arbitrary: fc.record({
+      t: fc.constant("waive" as const),
+      amount: fc.integer({ min: 1, max: 300 }),
+    }),
   },
   {
     weight: 1,
-    arbitrary: fc.record({ t: fc.constant("goodwill" as const), amount: fc.integer({ min: 1, max: 300 }) }),
+    arbitrary: fc.record({
+      t: fc.constant("goodwill" as const),
+      amount: fc.integer({ min: 1, max: 300 }),
+    }),
   },
   { weight: 1, arbitrary: fc.record({ t: fc.constant("reverse" as const), pick: fc.nat(1000) }) },
 );
@@ -58,7 +67,7 @@ function replay(ops: readonly Op[]) {
           op.reason === "pass"
             ? { passId: "p-vt27" }
             : op.reason === "adhoc" || op.reason === "guest"
-              ? { eventId: EVENTS[i % EVENTS.length] }
+              ? { eventId: EVENTS[i % EVENTS.length] ?? null }
               : op.reason === "manual"
                 ? { note: `Note ${String(i)}` }
                 : {};

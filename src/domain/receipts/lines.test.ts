@@ -117,8 +117,14 @@ describe("grouping into lines (S12.1 test 6)", () => {
 
   it("assertLinesTotal throws receipt_total_mismatch when the lines do not add up", () => {
     const lines = [{ description: "x", unitPriceSek: 120, quantity: 2, sumSek: 240 }];
-    expect(() => assertLinesTotal(lines, 240)).not.toThrow();
-    expect(() => assertLinesTotal(lines, 239)).toThrow(ReceiptError);
-    expect(() => assertLinesTotal(lines, 239)).toThrow(/receipt_total_mismatch/);
+    expect(() => {
+      assertLinesTotal(lines, 240);
+    }).not.toThrow();
+    expect(() => {
+      assertLinesTotal(lines, 239);
+    }).toThrow(ReceiptError);
+    expect(() => {
+      assertLinesTotal(lines, 239);
+    }).toThrow(/receipt_total_mismatch/);
   });
 });

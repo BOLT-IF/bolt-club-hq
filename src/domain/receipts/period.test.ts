@@ -2,7 +2,15 @@ import { describe, expect, it } from "vitest";
 
 import { attributeCharge, inPeriod } from "./period";
 import { classifyCharges } from "./charges";
-import { FALL_2026, FALL_2027, SPRING_2027, at, baseContext, input, makeLedger } from "./test-fixtures";
+import {
+  FALL_2026,
+  FALL_2027,
+  SPRING_2027,
+  at,
+  baseContext,
+  input,
+  makeLedger,
+} from "./test-fixtures";
 
 function attributionOf(L: ReturnType<typeof makeLedger>, id: string, ctx = baseContext()) {
   const charge = classifyCharges(input(L.rows, ctx)).find((c) => c.entry.id === id);
@@ -107,7 +115,10 @@ describe("period attribution (S12.1 test 4)", () => {
     const L = makeLedger();
     const fee = L.charge("club_fee", 200, "2027-09-01T10:00:00Z");
     L.pay(200, "2027-09-02T10:00:00Z");
-    const ctx = { ...ctx0, clubFees: [{ ledgerEntryId: fee.id, clubYear: 2027, season: "fall" as const }] };
+    const ctx = {
+      ...ctx0,
+      clubFees: [{ ledgerEntryId: fee.id, clubYear: 2027, season: "fall" as const }],
+    };
     expect(attributionOf(L, fee.id, ctx)).toMatchObject({ termId: "t-legacy", clubYear: 2027 });
   });
 
@@ -115,7 +126,11 @@ describe("period attribution (S12.1 test 4)", () => {
     const L = makeLedger();
     const m = L.charge("manual", 300, "2027-04-01T10:00:00Z", { note: "Shuttles" });
     L.pay(300, "2027-04-02T10:00:00Z");
-    expect(attributionOf(L, m.id)).toEqual({ termId: SPRING_2027.id, clubYear: 2026, paidYear: 2027 });
+    expect(attributionOf(L, m.id)).toEqual({
+      termId: SPRING_2027.id,
+      clubYear: 2026,
+      paidYear: 2027,
+    });
   });
 
   it("manual outside any term: no term, club year inferred from createdAt", () => {
@@ -131,6 +146,22 @@ describe("period attribution (S12.1 test 4)", () => {
     L.pay(1000, "2026-12-10T10:00:00Z");
     L.adjust(-200, "2027-01-08T10:00:00Z", "waiver");
     expect(attributionOf(L, pass.id)).toMatchObject({ paidYear: 2026 });
+  });
+
+  it("prepaid credit counts from when the charge exists: Dec 2026 payment, Jan 2027 charges → 2027", () => {
+    const L = makeLedger();
+    L.pay(2000, "2026-12-28T10:00:00Z");
+    const a = L.charge("adhoc", 120, "2027-01-14T19:00:00Z", { eventId: "ev-vt27" });
+    const b = L.charge("pass", 1200, "2027-01-15T10:00:00Z", { passId: "p-vt27" });
+    expect(attributionOf(L, a.id).paidYear).toBe(2027);
+    expect(attributionOf(L, b.id).paidYear).toBe(2027);
+  });
+
+  it("a charge created 2026-12-20 and paid 2027-01-05 lands in calendar year 2027", () => {
+    const L = makeLedger();
+    const fee = L.charge("adhoc", 120, "2026-12-20T10:00:00Z", { eventId: "ev-ht26" });
+    L.pay(120, "2027-01-05T10:00:00Z");
+    expect(attributionOf(L, fee.id).paidYear).toBe(2027);
   });
 
   it("period membership: term, club year and calendar year", () => {

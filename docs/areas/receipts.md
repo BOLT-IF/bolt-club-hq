@@ -2,7 +2,7 @@
 
 Period receipts ("Kvitto") for fees a member has fully paid, replacing the separate KvittoMaker app. The full spec is in [`docs/plans/RECEIPTS-PLAN-v6.md`](../plans/RECEIPTS-PLAN-v6.md); section numbers below refer to it. Decisions are in `docs/DECISIONS.md` (2026-12-17). Flag: `receipts` (`FLAG_RECEIPTS`). It is `"off"` in production and preview until the treasurer check (H2) and real-device QA (H4) pass, and receipts also need `FLAG_MONEY`.
 
-**Status:** S12.0 contract merged. S12.1–S12.9 not built yet. S12.9 completes this doc.
+**Status:** S12.0 contract merged. S12.1 domain built. S12.2–S12.9 not built yet. S12.9 completes this doc.
 
 ## Data (migration `0013_receipts`, `db/schema/receipts.ts`)
 - `receipt`: one issued receipt, frozen at issue. Only `status`, `status_changed_*`, `void_reason` and `review_ack_*` change afterwards. Rows are never deleted. `layout_version` records which PDF layout draws it (§7.5).
@@ -10,6 +10,24 @@ Period receipts ("Kvitto") for fees a member has fully paid, replacing the separ
 - `receipt_number_seq`: gap-free counter per Stockholm year, giving numbers `YYYYNNNN` (e.g. `20270001`).
 - `club_settings.receipt_*`: the recipient ("Betalningsmottagare") block, seeded with KvittoMaker's values and snapshotted onto each receipt.
 - Shared types: `src/domain/receipts/types.ts`. Current layout version: `src/domain/receipts/layout-version.ts`.
+
+## Domain (S12.1, `src/domain/receipts/`)
+Pure functions with no DB access and no clock. Import everything from `src/domain/receipts/index.ts`.
+- **Input:** `ReceiptInput = { rows, context, activeReceiptEntries }`, built from one read (§6.1):
+  - `rows`: all of the member's ledger rows, plus `note`, `eventId` and `passId`;
+  - `context`: terms, series, events, passes and `club_fee` rows, plain arrays keyed by id (see `context.ts`);
+  - `activeReceiptEntries`: active `receipt_entry` rows, each with its receipt number.
+- **Cash only** (DECISIONS 2026-12-17):
+  - a receipt amount is `amountSek − nonCashCoverSek`; waivers, revocations and goodwill or opening-balance credit never count as paid;
+  - `paidAt` is `max(charge.createdAt, last cash payment)`, and calendar-year statements use it.
+- **API:**
+  - `listPeriodOptions(input, { minYear })` → `ReceiptPeriodOption[]`;
+  - `parsePeriodRef(kind, key, context)` throws `invalid_period`;
+  - `buildPreview(input, ref, name)` → `{ preview, statement }` (async; sha256 `previewHash`; throws `nothing_to_receipt`). Issue takes `statement.entries` as its `receipt_entry` rows;
+  - `applyLineDescriptions`, `validatePayerName`, `validateAddress`, `normalizePersonnummer(raw, issueYear)`, `formatReceiptNumber(year, seq)`, `receiptIssueDate(clock.now())`;
+  - `reviewState({ rows, entries, reviewAckHash })` → `{ needsReview, stateHash, detail }` (async);
+  - `formatCurrency` / `formatDateSwedish` and `RECEIPT_STRINGS` for the PDF.
+- **Errors:** `ReceiptError.code` ∈ `invalid_period`, `nothing_to_receipt`, `personnummer_invalid`, `invalid_payer`, `invalid_lines`, `receipt_total_mismatch`, `receipt_sequence_exhausted`.
 
 ## Rules already in force
 - **The ledger is never written by receipts code.** Receipts only reference ledger rows.

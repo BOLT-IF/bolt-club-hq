@@ -43,7 +43,7 @@ function byTimeThenId(a: LedgerRow, b: LedgerRow): number {
 
 /**
  * Sort by (createdAt, id), then drop exactly-cancelled pairs — the preprocessing
- * `itemize` and `waiverCoverSek` share, so the two can never drift apart.
+ * `itemize`, `waiverCoverSek` and `chargeCovers` share, so they can never drift apart.
  */
 function sortedLiveRows<R extends LedgerRow>(
   rows: readonly R[],
@@ -124,6 +124,89 @@ export function waiverCoverSek(rows: readonly LedgerRow[], targetId: string): nu
     if (toAllocate === 0) break;
   }
   return Math.min(waiverCover, target.amountSek);
+}
+
+/** How a debit's allocated kronor were covered (S12.1 receipts; cash = `kind: "payment"` only). */
+export interface ChargeCover {
+  /** Kronor of credit the FIFO allocation matched to this debit (equals itemize's allocatedSek). */
+  allocatedSek: number;
+  /** Of those, kronor from non-cash credit: waivers, partial reversals, negative adjustments. */
+  nonCashSek: number;
+  /** createdAt of the payment that supplied the debit's last cash kronor, or null if none did. */
+  lastCashAt: number | null;
+}
+
+const isCash = (row: LedgerRow): boolean => row.kind === "payment";
+
+/**
+ * One FIFO walk over the live rows — the same `sortedLiveRows` and credit cursor as
+ * `waiverCoverSek` — recording which credits cover each live debit. Entries cancelled by an
+ * exact reversal (and the reversals themselves) have no entry in the map.
+ */
+export function chargeCovers(rows: readonly LedgerRow[]): Map<string, ChargeCover> {
+  const { live } = sortedLiveRows(rows);
+  const debits = live.filter((row) => row.amountSek > 0);
+  const credits = live.filter((row) => row.amountSek < 0);
+  const debitTotal = debits.reduce((sum, row) => sum + row.amountSek, 0);
+  const creditTotal = credits.reduce((sum, row) => sum - row.amountSek, 0);
+  let toAllocate = Math.min(debitTotal, creditTotal);
+
+  const covers = new Map<string, ChargeCover>();
+  let ci = 0;
+  let cu = 0; // kronor of credits[ci] already consumed by the cursor
+  for (const debit of debits) {
+    const cover: ChargeCover = { allocatedSek: 0, nonCashSek: 0, lastCashAt: null };
+    covers.set(debit.id, cover);
+    let left = Math.min(debit.amountSek, toAllocate);
+    toAllocate -= left;
+    while (left > 0 && ci < credits.length) {
+      const credit = credits[ci];
+      if (credit === undefined) break;
+      const use = Math.min(-credit.amountSek - cu, left);
+      cover.allocatedSek += use;
+      if (isCash(credit)) cover.lastCashAt = credit.createdAt;
+      else cover.nonCashSek += use;
+      left -= use;
+      cu += use;
+      if (cu >= -credit.amountSek) {
+        ci += 1;
+        cu = 0;
+      }
+    }
+  }
+  return covers;
+}
+
+/**
+ * Kronor of NON-cash credit the FIFO allocation applied to the charge `targetId`: waivers,
+ * partial reversals (e.g. a pass revocation), negative manual or opening-balance
+ * adjustments. Only `kind: "payment"` is cash, so a receipt carries
+ * `amountSek − nonCashCoverSek` (DECISIONS 2026-12-17, "S12.1 receipts count cash payments only").
+ */
+export function nonCashCoverSek(rows: readonly LedgerRow[], targetId: string): number {
+  return chargeCovers(rows).get(targetId)?.nonCashSek ?? 0;
+}
+
+/**
+ * When a charge became paid, for receipts (D14): `max(charge.createdAt, createdAt of the
+ * payment that supplied its last cash kronor)` — prepaid credit counts from the moment the
+ * charge exists. Null unless the charge is fully settled (itemize status `paid`) and at
+ * least one kronor of it was cash.
+ */
+export function paidAt(rows: readonly LedgerRow[], chargeId: string): number | null {
+  const target = rows.find((row) => row.id === chargeId);
+  if (target === undefined) return null;
+  return paidAtFromCover(target, chargeCovers(rows).get(chargeId));
+}
+
+/** `paidAt` for a charge whose cover is already known (one `chargeCovers` walk for many charges). */
+export function paidAtFromCover(
+  target: Pick<LedgerRow, "amountSek" | "createdAt">,
+  cover: ChargeCover | undefined,
+): number | null {
+  if (cover === undefined || cover.lastCashAt === null) return null;
+  if (cover.allocatedSek !== target.amountSek) return null;
+  return Math.max(target.createdAt, cover.lastCashAt);
 }
 
 /**

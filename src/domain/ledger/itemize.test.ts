@@ -281,4 +281,10 @@ describe("paidAt (S12.1 test 1)", () => {
     expect(paidAt(rows, a.id)).toBe(20);
     expect(paidAt(rows, b.id)).toBe(30);
   });
+
+  it("prepaid credit: a charge created after the payment is paid when it is created", () => {
+    const pay = row("payment", -500, 10);
+    const later = row("charge", 120, 50);
+    expect(paidAt([pay, later], later.id)).toBe(50);
+  });
 });

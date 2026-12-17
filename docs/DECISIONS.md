@@ -18,6 +18,33 @@ Answers from the integrator while building `src/app/components/receipts/` (plan 
 
 ## 2026-12-17 · S12.2 receipt block merge semantics
 `PUT /admin/settings` treats `receipt` as a partial: omitted block or omitted fields keep the saved values (other settings fields remain full-replace). Empty or invalid receipt fields are rejected (400, `receipt.<field>`), never nulled, because the columns are NOT NULL. The Org. Number input is plain text (no numeric keypad) since it contains a hyphen. Endpoints are `/admin/settings` (the story text says `/settings`).
+## 2026-12-17: S12.1 receipts count cash payments only
+
+- **Decision (integrator, confirmed by Ashok, 2026-12-17; recorded in RECEIPTS-PLAN v6, PR #230):** a receipt is proof of money paid, so only `kind = "payment"` credit can back it.
+- **Receiptable amount** = `amountSek − nonCashCoverSek` (new in `src/domain/ledger/itemize.ts`, using the same FIFO cursor and `sortedLiveRows` as `waiverCoverSek`, which is unchanged). Non-cash credit is waivers, partial reversals (`revocation` or any other reason), negative manual adjustments (goodwill) and **negative opening balances** (consistent with ⚑5). Plan §4.1 subtracted waivers only.
+  - Example: a 1200 kr pass gets a 200 kr waiver (partial reversal), then `revokePass` reverses the un-waived 1000 kr with reason `revocation`. That is also a partial reversal, so it doesn't cancel the charge. `itemize` now calls the charge `paid`, but no cash covered it, so its receiptable amount is 0 and it is excluded as waived. The literal §4.1 rule would have receipted 1000 kr that nobody paid.
+- **`paidAt`** = `max(charge.createdAt, createdAt of the payment that supplied the charge's last cash kronor)`, and the charge must be fully settled (status `paid`). This is what D14's "the date the charge became fully paid" means; §4.2's wording was imprecise. Effects:
+  - paid 1000 kr in December 2026, then waived 200 kr in January 2027 → calendar year 2026 (waivers don't move the date);
+  - prepaid 2000 kr on 2026-12-28, with the charges created in January 2027 → 2027 (credit held on account counts once the charge exists);
+  - charge created 2026-12-20 and paid 2027-01-05 → 2027.
+- **`reviewState` (§4.7)** uses the same formula, so a later revocation or goodwill credit that replaces cash cover flags the receipt.
+- **Needs review flags in both directions (integrator ruling, after review of #231):** a linked entry needs review when it is no longer `paid`, or when its current receiptable amount is **different from** the stored `receipt_entry.amount_sek`, higher as well as lower. Example: a waiver is reversed and the remainder paid in cash, so the charge is now worth more on a receipt. The admin can void and issue a new statement that captures the full amount. A period move alone (paidAt crossing into another year after issue) is **not** flagged: the receipt stays valid as issued.
+- **Over-receipt guard (integrator ruling):** `memberReceiptedWithinCash(rows, activeEntries)` compares the sum of the member's active `receipt_entry` amounts with the live cash they have paid. That is live `kind = "payment"` rows, minus live positive partial reversals of payments. S12.5 refuses **Keep As Is** with 409 `over_cash` when `ok` is false. Example: A and B are receipted, A is reversed, and the freed cash pays C, which is then receipted. Each receipt looks fine on its own, but together they state 120 kr more than was paid.
+- **The preview hash covers the layout:** `previewHash` hashes the period, the Swedish `periodLabel`, the sorted `[entryId, receiptableSek]` pairs, and every default line's `[description, unitPriceSek, quantity]` in order. A term edit between preview and issue (dates that regroup lines, or a renamed season-less term) therefore gives 409 `preview_stale` instead of putting edited descriptions on the wrong lines.
+- **Personnummer century rule:** the short form takes the issue **date** (`receiptIssueDate(clock.now()).issuedOn`), not just the year. `-` picks the most recent century whose birth date is not after the issue date (`271224-0007` issued on 2027-06-15 → 1927), and `+` goes one more century back. A birth date after the issue date is rejected in every form.
+- **Smaller S12.1 choices (no amount changes):**
+  - an entry whose receiptable amount was reduced gets its own line and is never merged with full-price entries of the same unit price;
+  - `excluded.unpaidSek` is the kronor still owed across unpaid and partly paid charges;
+  - on calendar-year statements, an unpaid charge counts in the Stockholm year it was created (info line only);
+  - overlapping terms resolve to the earliest `startsOn`;
+  - a club fee with no `club_fee` row falls back to the club year and season of the charge date;
+  - a missing series, event or pass row falls back to the date rule (the term containing the event's or charge's Stockholm date) instead of throwing, so one dangling reference can't hide a member's receipts page;
+  - `listPeriodOptions` lists every term, club year and calendar year holding at least one paid charge with a receiptable amount above 0, whether it is available or already on an active receipt. Waived-only and unpaid-only periods aren't listed. The optional `minYear` filter keeps periods whose last calendar year is ≥ `minYear` (term: year of `endsOn`; club year Y: Y+1). The order is terms, then club years, then calendar years, newest first within each kind;
+  - every default line description is cleaned and clamped to 120 code points, so it always passes `validateLineDescription` unchanged (bulk issue sends the defaults back). Control characters and newlines become spaces, lone surrogates become U+FFFD, and the text is never cut inside a surrogate pair;
+  - text bounds count code points, not UTF-16 units. The payer name and line descriptions reject control characters and malformed Unicode; the address allows `\n` only, up to 3 lines;
+  - `classifyCharges`, `reviewState` and `memberReceiptedWithinCash` throw `duplicate_row_id` when two ledger rows share an id (a caller bug);
+  - `formatDateSwedish("YYYY-MM-DD")` formats that calendar day directly, so a receipt date never shifts with the device's time zone.
+
 ## 2026-12-17: Receipts (Kvitto) in BOLT HQ, epic E12 (S12.0 contract)
 
 - **Decision (Ashok, 2026-12-17):** KvittoMaker's receipt generator moves into BOLT HQ as **period statements**. Spec: `docs/plans/RECEIPTS-PLAN-v5.md` (v1–v4 and the discarded content sit beside it).

@@ -2,8 +2,6 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
-## 2026-12-17 · S12.2 receipt block merge semantics
-`PUT /admin/settings` treats `receipt` as a partial: omitted block or omitted fields keep the saved values (other settings fields remain full-replace). Empty or invalid receipt fields are rejected (400, `receipt.<field>`), never nulled, because the columns are NOT NULL. The Org. Number input is plain text (no numeric keypad) since it contains a hyphen. Endpoints are `/admin/settings` (the story text says `/settings`).
 ## 2026-12-17: S12.4 UI kit copy and API details
 
 Answers from the integrator while building `src/app/components/receipts/` (plan §8.1, §9 S12.4). Presentational only: no fetching, no API imports.
@@ -18,6 +16,8 @@ Answers from the integrator while building `src/app/components/receipts/` (plan 
 - **`IssueReceiptSheet.onSubmit`** returns a promise: resolve = issued (the sheet then writes or clears `bcq.receipt-payer.v1` according to the toggle); reject = failed (storage untouched, the sheet stays open with every typed value, and the error message is shown with `Try Again`). An `error` prop shows an error from the caller. `rememberPayer={false}` (admin issue-for-member) hides the toggle and never reads or writes storage, so there is no prefill either.
 - **Personnummer validation** is injected (`validatePersonnummer` prop); S12.6 wires in the S12.1 validator.
 
+## 2026-12-17 · S12.2 receipt block merge semantics
+`PUT /admin/settings` treats `receipt` as a partial: omitted block or omitted fields keep the saved values (other settings fields remain full-replace). Empty or invalid receipt fields are rejected (400, `receipt.<field>`), never nulled, because the columns are NOT NULL. The Org. Number input is plain text (no numeric keypad) since it contains a hyphen. Endpoints are `/admin/settings` (the story text says `/settings`).
 ## 2026-12-17: Receipts (Kvitto) in BOLT HQ, epic E12 (S12.0 contract)
 
 - **Decision (Ashok, 2026-12-17):** KvittoMaker's receipt generator moves into BOLT HQ as **period statements**. Spec: `docs/plans/RECEIPTS-PLAN-v5.md` (v1–v4 and the discarded content sit beside it).

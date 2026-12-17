@@ -244,3 +244,134 @@ describe("club settings routes", () => {
     }
   });
 });
+
+describe("club settings receipt block (S12.2)", () => {
+  let t: TestDatabase;
+  const SEEDED = {
+    orgName: "BOLT Idrottsförening",
+    orgNr: "802552-8749",
+    addressLine1: "Krögers Promenad 1",
+    addressLine2: "Sollentuna 191 37",
+    email: "styrelsen.boltif@gmail.com",
+    reference: "Ashok Bommisetti",
+  };
+  const base = {
+    clubName: "BOLT IF",
+    bank: null,
+    paymentInstructions: null,
+    quietHours: null,
+    autoPromoteCutoffMin: 180,
+  };
+
+  beforeEach(async () => {
+    t = await createTestDatabase();
+    configureRequestDeps({
+      db: () => Promise.resolve(t.db),
+      clock: new FixedClock("2027-01-01T10:00:00Z"),
+    });
+  });
+  afterEach(async () => {
+    configureRequestDeps({});
+    await t.close();
+  });
+
+  const as = (id?: string): Record<string, string> => (id ? { [TEST_IDENTITY_HEADER]: id } : {});
+  const get = (path: string, who?: string) =>
+    settingsRoutes.request(path, { headers: as(who) }, testEnv);
+  const put = (payload: unknown, who?: string) =>
+    settingsRoutes.request(
+      "/admin/settings",
+      {
+        method: "PUT",
+        headers: { ...as(who), "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      testEnv,
+    );
+
+  it("returns the seeded receipt block before anything is saved", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const settings = await (
+      await get("/admin/settings", admin.clerkUserId)
+    ).json<{ receipt: unknown }>();
+    expect(settings.receipt).toEqual(SEEDED);
+  });
+
+  it("saves a full receipt block, trimmed, and serves it back", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const receipt = { ...SEEDED, orgName: "  Nya Klubben  ", reference: " Kim Ek " };
+    const res = await put({ ...base, receipt }, admin.clerkUserId);
+    expect(res.status).toBe(200);
+    const saved = await (
+      await get("/admin/settings", admin.clerkUserId)
+    ).json<{ receipt: unknown }>();
+    expect(saved.receipt).toEqual({ ...SEEDED, orgName: "Nya Klubben", reference: "Kim Ek" });
+    const [row] = await t.db.select().from(clubSettings);
+    expect(row?.receiptOrgName).toBe("Nya Klubben");
+    expect(row?.receiptReference).toBe("Kim Ek");
+  });
+
+  it("merges a partial receipt block and keeps the rest", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    expect((await put({ ...base, receipt: { email: "a@b.se" } }, admin.clerkUserId)).status).toBe(
+      200,
+    );
+    const saved = await (
+      await get("/admin/settings", admin.clerkUserId)
+    ).json<{ receipt: unknown }>();
+    expect(saved.receipt).toEqual({ ...SEEDED, email: "a@b.se" });
+  });
+
+  it("keeps the saved receipt when a PUT omits the block", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    await put({ ...base, receipt: { orgName: "Kept" } }, admin.clerkUserId);
+    await put({ ...base, clubName: "Other" }, admin.clerkUserId);
+    const saved = await (
+      await get("/admin/settings", admin.clerkUserId)
+    ).json<{ receipt: { orgName: string } }>();
+    expect(saved.receipt.orgName).toBe("Kept");
+  });
+
+  it.each([
+    ["empty orgName", { orgName: "  " }, "receipt.orgName"],
+    ["long orgName", { orgName: "x".repeat(81) }, "receipt.orgName"],
+    ["bad orgNr", { orgNr: "8025528749" }, "receipt.orgNr"],
+    ["short orgNr", { orgNr: "80255-8749" }, "receipt.orgNr"],
+    ["empty address 1", { addressLine1: "" }, "receipt.addressLine1"],
+    ["long address 2", { addressLine2: "x".repeat(81) }, "receipt.addressLine2"],
+    ["bad email", { email: "not-an-email" }, "receipt.email"],
+    ["empty reference", { reference: "" }, "receipt.reference"],
+    ["non-string", { reference: 5 }, "receipt.reference"],
+  ])("rejects %s with 400 and saves nothing", async (_n, patch, field) => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const res = await put({ ...base, receipt: patch }, admin.clerkUserId);
+    expect(res.status).toBe(400);
+    const err = await res.json<{ error: string; fields: Record<string, string> }>();
+    expect(err.error).toBe("validation");
+    expect(Object.keys(err.fields)).toEqual([field]);
+    expect(await t.db.select().from(clubSettings)).toEqual([]);
+  });
+
+  it("rejects a non-object receipt block", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const res = await put({ ...base, receipt: "x" }, admin.clerkUserId);
+    expect(res.status).toBe(400);
+  });
+
+  it("is 403 for a non-admin on GET and PUT", async () => {
+    const member = await makeMember(t.db, { role: "member" });
+    expect((await get("/admin/settings", member.clerkUserId)).status).toBe(403);
+    expect((await put({ ...base, receipt: SEEDED }, member.clerkUserId)).status).toBe(403);
+  });
+
+  it("never exposes the receipt block on /settings/public", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const member = await makeMember(t.db, { role: "member" });
+    await put({ ...base, receipt: { orgName: "SecretOrgXyz" } }, admin.clerkUserId);
+    const res = await get("/settings/public", member.clerkUserId);
+    const pub = await res.json<Record<string, unknown>>();
+    expect(pub).not.toHaveProperty("receipt");
+    expect(JSON.stringify(pub)).not.toContain("SecretOrgXyz");
+    expect(JSON.stringify(pub)).not.toContain("802552-8749");
+  });
+});

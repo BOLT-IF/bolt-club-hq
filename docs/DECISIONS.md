@@ -2,6 +2,9 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-17 · S12.2 receipt block merge semantics
+`PUT /admin/settings` treats `receipt` as a partial: omitted block or omitted fields keep the saved values (other settings fields remain full-replace). Empty or invalid receipt fields are rejected (400, `receipt.<field>`), never nulled, because the columns are NOT NULL. The Org. Number input is plain text (no numeric keypad) since it contains a hyphen. Endpoints are `/admin/settings` (the story text says `/settings`).
+
 ## 2026-12-17: Receipts (Kvitto) in BOLT HQ, epic E12 (S12.0 contract)
 
 - **Decision (Ashok, 2026-12-17):** KvittoMaker's receipt generator moves into BOLT HQ as **period statements**. Spec: `docs/plans/RECEIPTS-PLAN-v5.md` (v1–v4 and the discarded content sit beside it).

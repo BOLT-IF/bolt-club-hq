@@ -112,6 +112,7 @@ describe("validateSettingsInput", () => {
         defaults: {},
         accountCodes: {},
         rosterAppUrl: null,
+        receipt: DEFAULT_SETTINGS.receipt,
       },
     });
   });

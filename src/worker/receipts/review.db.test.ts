@@ -48,12 +48,7 @@ describe("needs review (S12.5 item 11)", () => {
     expect(view.needsReview).toBe(true);
     expect(view.stateHash).toMatch(/^[0-9a-f]{64}$/);
     expect(view.reviewDetail).toEqual([
-      {
-        entryId: a,
-        label: expect.any(String) as unknown as string,
-        was: "100 kr paid",
-        now: "reversed",
-      },
+      { entryId: a, label: "Drop-in", was: "100 kr paid", now: "reversed" },
     ]);
 
     // Stale: the ledger changes again after the admin opened the sheet.

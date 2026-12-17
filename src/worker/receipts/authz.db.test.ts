@@ -258,7 +258,7 @@ describe("receipts feature flags (S12.5 item 2)", () => {
     ["both unset", {}],
   ];
 
-  it.each(envs)("%s → 404 on every route, for admins and signed-out callers", async (_n, flags) => {
+  it.each(envs)("%s → 404 on every route for members and admins", async (_n, flags) => {
     const env = { ENV: "test", ...flags } as unknown as Cloudflare.Env;
     const m = await h.member();
     await h.paid(m, [100]);
@@ -279,8 +279,10 @@ describe("receipts feature flags (S12.5 item 2)", () => {
       ["POST", `/admin/receipts/${receipt.id}/void`],
       ["POST", `/admin/receipts/${receipt.id}/keep`],
     ];
-    for (const caller of [m, h.admin, null]) {
-      for (const [method, path] of routes) {
+    // Signed-out and pending callers are refused by the guard first (401/403), as on every
+    // /api/v1 route; everyone the guard admits gets 404 while the area is off.
+    for (const [method, path] of routes) {
+      for (const caller of path.startsWith("/me/") ? [m, h.admin] : [h.admin]) {
         const res =
           method === "GET"
             ? await h.get(path, caller, env)
@@ -288,6 +290,9 @@ describe("receipts feature flags (S12.5 item 2)", () => {
         expect(`${method} ${path} → ${String(res.status)}`).toBe(`${method} ${path} → 404`);
       }
     }
+    const pending = await h.member({ status: "pending" });
+    expect((await h.get("/me/receipts", null, env)).status).toBe(401);
+    expect((await h.get("/me/receipts", pending, env)).status).toBe(403);
     // Nothing was written through the closed gate.
     expect((await h.receiptRow(receipt.id)).status).toBe("active");
   });

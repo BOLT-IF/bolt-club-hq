@@ -1,6 +1,465 @@
-import { Hono } from "hono";
+/**
+ * Receipts API (S12.5, RECEIPTS-PLAN-v6 §6). Every route is under /api/v1 and needs both
+ * FLAG_RECEIPTS and FLAG_MONEY (404 otherwise). Member routes take the member guard with
+ * `allowInactive` (exited members keep their receipts); admin routes take the admin guard.
+ * Every POST needs an `Idempotency-Key`. Another member's receipt is 404, never 403.
+ *
+ * Each request reads the ledger at most once (`read.ts`, one snapshot transaction) and then
+ * writes in one short transaction (`service.ts`). Docs: docs/areas/receipts.md.
+ */
+import { and, desc, eq, ilike, inArray, or, type SQL } from "drizzle-orm";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
 
+import { member, receipt } from "../../../db/schema";
+import {
+  assertHasEntries,
+  buildStatement,
+  listPeriodOptions,
+  memberReceiptedWithinCash,
+  parsePeriodRef,
+  receiptIssueDate,
+  reviewState,
+  statementHash,
+} from "../../domain/receipts";
+import type {
+  AdminReceiptView,
+  ReceiptLine,
+  ReceiptPeriodKind,
+  ReceiptListItem,
+  ReceiptPreview,
+} from "../../domain/receipts/types";
+import { flagsFromEnv } from "../config/flags";
+import { contextMiddleware } from "../core/context";
+import { idempotent as createIdempotent } from "../core/idempotency";
+import { requireActor, requireGuard } from "../core/permissions";
+import type { Tx } from "../core/db/client";
 import type { AppEnv } from "../types";
+import {
+  jsonBody,
+  parseIssueBody,
+  parseReissueBody,
+  parseStateHash,
+  parseVoidReason,
+  Refused,
+  respond,
+} from "./http";
+import {
+  entriesOf,
+  findMember,
+  issuedOn,
+  ledgerRowsOf,
+  listItemOf,
+  loadMemberData,
+  loadRecipient,
+  receiptsOfMember,
+  replacementsOf,
+  reviewDetailOf,
+  reviewStates,
+  snapshotOf,
+  snapshotRead,
+  type ReceiptRow,
+} from "./read";
+import { issueReceipt, keepReceipt, receiptKeys, reissueReceipt, voidReceipt } from "./service";
+import { describedLines, validPayer } from "./validate";
 
-/** Receipts API (S12.5). Tests-first stub: no routes yet. */
-export default new Hono<AppEnv>();
+/**
+ * Both flags on, else 404. Runs right after the guard, so signed-out (401) and pending (403)
+ * callers are refused first, like every other /api/v1 route (`members/join.db.test.ts` sweep);
+ * any caller the guard admits gets 404 while the area is off.
+ */
+const flagGate: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const flags = flagsFromEnv(c.env as unknown as Record<string, unknown>);
+  if (flags.receipts !== true || flags.money !== true) return c.json({ error: "not_found" }, 404);
+  await next();
+};
+
+const context = contextMiddleware();
+const memberGuard = requireGuard("member", { allowInactive: true });
+const adminGuard = requireGuard("admin");
+/** Scoped per actor and concrete path, so one key can't replay across receipts or members. */
+const idempotent = createIdempotent((c) => `POST /api/v1${c.req.path}`);
+
+/** Plan §6 "within the last 3 years": the current Stockholm year and the two before. */
+const minYear = (c: Context<AppEnv>) => receiptIssueDate(c.var.clock.now()).year - 2;
+
+const idempotencyKeyOf = (c: Context<AppEnv>) => c.req.header("Idempotency-Key") ?? "";
+
+/** Status order for lists: active first, then replaced / voided; newest first within. */
+function byStatusThenNewest(a: ReceiptRow, b: ReceiptRow): number {
+  const rank = (r: ReceiptRow) => (r.status === "active" ? 0 : 1);
+  return (
+    rank(a) - rank(b) ||
+    b.issuedAt.getTime() - a.issuedAt.getTime() ||
+    (a.number < b.number ? 1 : a.number > b.number ? -1 : 0)
+  );
+}
+
+// ---------------------------------------------------------------- shared handlers
+
+async function periods(c: Context<AppEnv>, memberId: string): Promise<Response> {
+  const data = await loadMemberData(c.var.db, memberId);
+  if (!data) throw new Refused(404, "member_not_found");
+  return c.json({ periods: listPeriodOptions(data.input, { minYear: minYear(c) }) });
+}
+
+async function preview(c: Context<AppEnv>, memberId: string): Promise<Response> {
+  const data = await loadMemberData(c.var.db, memberId);
+  if (!data) throw new Refused(404, "member_not_found");
+  const ref = parsePeriodRef(
+    c.req.query("kind") ?? "",
+    c.req.query("key") ?? "",
+    data.input.context,
+  );
+  const statement = buildStatement(data.input, ref);
+  assertHasEntries(statement);
+  const body: ReceiptPreview = {
+    ref,
+    periodLabel: statement.periodLabel,
+    lines: statement.lines,
+    totalSek: statement.totalSek,
+    previewHash: await statementHash(statement),
+    alreadyOnReceipts: statement.alreadyOnReceipts,
+    excluded: statement.excluded,
+    payerDefaults: { name: data.member.displayName },
+  };
+  return c.json(body);
+}
+
+/** Plan §6.1, in order. Steps 1–3 and validation here; 4–9 in `issueReceipt`. */
+async function issue(c: Context<AppEnv>, memberId: string): Promise<Response> {
+  const body = parseIssueBody(await jsonBody(c));
+  const actor = requireActor(c);
+  const now = c.var.clock.now();
+  const { issuedOn: today } = receiptIssueDate(now);
+  // 1. One short read: ledger rows, context, active entries and the recipient block.
+  const data = await loadMemberData(c.var.db, memberId, loadRecipient);
+  if (!data) throw new Refused(404, "member_not_found");
+  // 2. Entries, lines and hash, recomputed by the server.
+  const ref = parsePeriodRef(body.kind, body.key, data.input.context);
+  const statement = buildStatement(data.input, ref);
+  if ((await statementHash(statement)) !== body.previewHash)
+    throw new Refused(409, "preview_stale");
+  assertHasEntries(statement);
+  // 3. Descriptions onto the server's lines (amounts never come from the client).
+  const lines = describedLines(statement.lines, body.lineDescriptions);
+  const payer = validPayer(body.payer, today);
+  const recipient = data.extra;
+  if (recipient.orgName.trim() === "" || recipient.orgNr.trim() === "") {
+    throw new Refused(409, "receipt_details_missing");
+  }
+  const snapshot = await issueReceipt(
+    { db: c.var.db, clock: c.var.clock, actor },
+    {
+      keys: await receiptKeys(actor.id, `POST ${c.req.path}`, idempotencyKeyOf(c)),
+      memberId,
+      now,
+      ref,
+      periodLabel: statement.periodLabel,
+      payer,
+      recipient,
+      lines,
+      entries: statement.entries,
+    },
+  );
+  return c.json(snapshot, 201);
+}
+
+/**
+ * Reissue: the old receipt's frozen lines with new descriptions; payer re-validated. The
+ * receipt is resolved before the body is read, so another member's id is 404 whatever is sent.
+ */
+async function reissue(c: Context<AppEnv>, ownerId: string | null): Promise<Response> {
+  const actor = requireActor(c);
+  const now = c.var.clock.now();
+  const id = c.req.param("id") ?? "";
+  const { old, recipient } = await snapshotRead(c.var.db, async (tx) => {
+    const [row] = await tx.select().from(receipt).where(eq(receipt.id, id));
+    return { old: row, recipient: await loadRecipient(tx) };
+  });
+  if (!old || (ownerId !== null && old.memberId !== ownerId)) {
+    throw new Refused(404, "receipt_not_found");
+  }
+  const body = parseReissueBody(await jsonBody(c));
+  if (old.status !== "active") throw new Refused(409, "not_active");
+  const lines = describedLines(old.lines as ReceiptLine[], body.lineDescriptions);
+  const payer = validPayer(body.payer, receiptIssueDate(now).issuedOn);
+  if (recipient.orgName.trim() === "" || recipient.orgNr.trim() === "") {
+    throw new Refused(409, "receipt_details_missing");
+  }
+  // The transaction re-locks the old receipt and re-checks ownership and status.
+  const snapshot = await reissueReceipt(
+    { db: c.var.db, clock: c.var.clock, actor },
+    {
+      keys: await receiptKeys(actor.id, `POST ${c.req.path}`, idempotencyKeyOf(c)),
+      receiptId: id,
+      ownerId,
+      now,
+      payer,
+      recipient,
+      lines,
+    },
+  );
+  return c.json(snapshot, 201);
+}
+
+/**
+ * List items with review flags, from ONE snapshot read: the receipts to show, every active
+ * receipt whose review state is needed (`reviewRows`), their entries and their members'
+ * ledgers.
+ */
+async function listItems(
+  c: Context<AppEnv>,
+  load: (tx: Tx) => Promise<{ rows: ReceiptRow[]; reviewRows: ReceiptRow[] }>,
+): Promise<{ items: ReceiptListItem[]; flagged: Set<string> }> {
+  const { rows, reviewRows, names, entries, ledger, replacements } = await snapshotRead(
+    c.var.db,
+    async (tx) => {
+      const loaded = await load(tx);
+      const memberIds = [...new Set(loaded.rows.map((r) => r.memberId))];
+      const active = loaded.reviewRows.filter((r) => r.status === "active");
+      return {
+        ...loaded,
+        names:
+          memberIds.length === 0
+            ? []
+            : await tx
+                .select({ id: member.id, displayName: member.displayName })
+                .from(member)
+                .where(inArray(member.id, memberIds)),
+        entries: await entriesOf(
+          tx,
+          active.map((r) => r.id),
+        ),
+        ledger: await ledgerRowsOf(tx, [...new Set(active.map((r) => r.memberId))]),
+        replacements: await replacementsOf(
+          tx,
+          loaded.rows.filter((r) => r.status === "replaced").map((r) => r.id),
+        ),
+      };
+    },
+  );
+  const nameOf = new Map(names.map((n) => [n.id, n.displayName]));
+  const states = await reviewStates(reviewRows, entries, ledger);
+  const flagged = new Set([...states].flatMap(([id, s]) => (s.needsReview ? [id] : [])));
+  return {
+    items: rows.map((r) =>
+      listItemOf(r, nameOf.get(r.memberId) ?? "", flagged.has(r.id), replacements.get(r.id)),
+    ),
+    flagged,
+  };
+}
+
+// ---------------------------------------------------------------- routes
+
+const receiptsRoutes = new Hono<AppEnv>();
+
+// Scoped to this area's paths (never "*"). "/x/*" also matches "/x", so one entry per prefix.
+// Only a member's receipts sub-paths, so other areas' /admin/members/* stay untouched.
+for (const path of ["/me/receipts/*", "/admin/receipts/*", "/admin/members/:memberId/receipts/*"]) {
+  receiptsRoutes.use(path, context);
+}
+
+receiptsRoutes.get("/me/receipts", memberGuard, flagGate, async (c) => {
+  const { items } = await listItems(c, async (tx) => {
+    const rows = (await receiptsOfMember(tx, requireActor(c).id)).sort(byStatusThenNewest);
+    return { rows, reviewRows: rows };
+  });
+  return c.json({ receipts: items });
+});
+
+receiptsRoutes.get("/me/receipts/periods", memberGuard, flagGate, (c) =>
+  respond(c, () => periods(c, requireActor(c).id)),
+);
+
+receiptsRoutes.get("/me/receipts/preview", memberGuard, flagGate, (c) =>
+  respond(c, () => preview(c, requireActor(c).id)),
+);
+
+receiptsRoutes.post("/me/receipts", memberGuard, flagGate, idempotent, (c) =>
+  respond(c, () => issue(c, requireActor(c).id)),
+);
+
+/** Active only (⚑4). Non-active: 410 with status fields and no drawable data. */
+receiptsRoutes.get("/me/receipts/:id", memberGuard, flagGate, async (c) => {
+  const id = c.req.param("id");
+  const { row, replacement } = await snapshotRead(c.var.db, async (tx) => {
+    const [found] = await tx
+      .select()
+      .from(receipt)
+      .where(and(eq(receipt.id, id), eq(receipt.memberId, requireActor(c).id)));
+    return {
+      row: found,
+      replacement:
+        found?.status === "replaced"
+          ? (await replacementsOf(tx, [found.id])).get(found.id)
+          : undefined,
+    };
+  });
+  if (!row) return c.json({ error: "receipt_not_found" }, 404);
+  if (row.status !== "active") {
+    return c.json(
+      {
+        error: "receipt_not_active",
+        status: row.status,
+        replacedById: replacement?.id ?? null,
+        replacedByNumber: replacement?.number ?? null,
+        voidReason: row.status === "voided" ? row.voidReason : null,
+      },
+      410,
+    );
+  }
+  return c.json(snapshotOf(row));
+});
+
+receiptsRoutes.post("/me/receipts/:id/reissue", memberGuard, flagGate, idempotent, (c) =>
+  respond(c, () => reissue(c, requireActor(c).id)),
+);
+
+const STATUSES = new Set(["all", "active", "needs_review", "replaced", "voided"]);
+const KINDS = new Set<string>(["term", "club_year", "calendar_year"]);
+
+/** The register: `status`, `q` (number or member name), `kind` + `key`. Needs review first. */
+receiptsRoutes.get("/admin/receipts", adminGuard, flagGate, async (c) => {
+  const status = c.req.query("status") ?? "all";
+  if (!STATUSES.has(status)) return c.json({ error: "invalid_status" }, 400);
+  const q = (c.req.query("q") ?? "").trim();
+  const kind = c.req.query("kind");
+  const key = c.req.query("key");
+  const where: SQL[] = [];
+  if (status === "active" || status === "needs_review") where.push(eq(receipt.status, "active"));
+  if (status === "replaced" || status === "voided") where.push(eq(receipt.status, status));
+  if (kind !== undefined && KINDS.has(kind))
+    where.push(eq(receipt.periodKind, kind as ReceiptPeriodKind));
+  if (key !== undefined && key !== "") where.push(eq(receipt.periodKey, key));
+  if (q !== "") {
+    const like = `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+    const match = or(ilike(receipt.number, like), ilike(member.displayName, like));
+    if (match) where.push(match);
+  }
+  const { items, flagged } = await listItems(c, async (tx) => {
+    const rows = await tx
+      .select({ receipt })
+      .from(receipt)
+      .innerJoin(member, eq(member.id, receipt.memberId))
+      .where(where.length === 0 ? undefined : and(...where))
+      .orderBy(desc(receipt.issuedAt), desc(receipt.number));
+    // needsReviewCount is club-wide whatever the filter, so every active receipt is reviewed.
+    const reviewRows = await tx.select().from(receipt).where(eq(receipt.status, "active"));
+    return { rows: rows.map((r) => r.receipt), reviewRows };
+  });
+  const shown = status === "needs_review" ? items.filter((i) => i.needsReview) : items;
+  // Needs review first, then active, then replaced/voided; newest first within (stable sort).
+  const rank = (i: ReceiptListItem) => (i.needsReview ? 0 : i.status === "active" ? 1 : 2);
+  shown.sort((a, b) => rank(a) - rank(b));
+  return c.json({ receipts: shown, needsReviewCount: flagged.size });
+});
+
+/** Read-only view of any receipt in any status (⚑4: never drawn when not active). */
+receiptsRoutes.get("/admin/receipts/:id", adminGuard, flagGate, async (c) => {
+  const id = c.req.param("id");
+  const found = await snapshotRead(c.var.db, async (tx) => {
+    const [row] = await tx.select().from(receipt).where(eq(receipt.id, id));
+    if (!row) return null;
+    const [owner, issuer] = await Promise.all([
+      findMember(tx, row.memberId),
+      findMember(tx, row.issuedBy),
+    ]);
+    const replacement =
+      row.status === "replaced" ? (await replacementsOf(tx, [row.id])).get(row.id) : undefined;
+    return { row, owner, issuer, replacement };
+  });
+  if (!found) return c.json({ error: "receipt_not_found" }, 404);
+  const { row, owner, issuer, replacement } = found;
+  let review: Pick<AdminReceiptView, "needsReview" | "stateHash" | "reviewDetail"> = {
+    needsReview: false,
+    stateHash: null,
+    reviewDetail: [],
+  };
+  if (row.status === "active") {
+    // One ledger read for the owner, in its own snapshot.
+    const data = await loadMemberData(c.var.db, row.memberId, (tx) => entriesOf(tx, [row.id]));
+    if (data) {
+      const state = await reviewState({
+        rows: data.input.rows,
+        entries: data.extra.get(row.id) ?? [],
+        reviewAckHash: row.reviewAckHash,
+      });
+      review = {
+        needsReview: state.needsReview,
+        stateHash: state.stateHash,
+        reviewDetail: state.changed ? reviewDetailOf(state, data.input) : [],
+      };
+    }
+  }
+  const view: AdminReceiptView = {
+    ...snapshotOf(row),
+    issuedOn: issuedOn(row),
+    // Overrides the snapshot's "active": the admin view shows every status, never drawn (⚑4).
+    status: row.status,
+    memberId: row.memberId,
+    memberName: owner?.displayName ?? "",
+    issuedByName: issuer?.displayName ?? "",
+    replacedById: replacement?.id ?? null,
+    replacedByNumber: replacement?.number ?? null,
+    voidReason: row.status === "voided" ? row.voidReason : null,
+    ...review,
+  };
+  return c.json(view);
+});
+
+receiptsRoutes.get("/admin/members/:memberId/receipts/periods", adminGuard, flagGate, (c) =>
+  respond(c, () => periods(c, c.req.param("memberId"))),
+);
+
+receiptsRoutes.get("/admin/members/:memberId/receipts/preview", adminGuard, flagGate, (c) =>
+  respond(c, () => preview(c, c.req.param("memberId"))),
+);
+
+receiptsRoutes.post("/admin/members/:memberId/receipts", adminGuard, flagGate, idempotent, (c) =>
+  respond(c, () => issue(c, c.req.param("memberId"))),
+);
+
+receiptsRoutes.post("/admin/receipts/:id/reissue", adminGuard, flagGate, idempotent, (c) =>
+  respond(c, () => reissue(c, null)),
+);
+
+receiptsRoutes.post("/admin/receipts/:id/void", adminGuard, flagGate, idempotent, (c) =>
+  respond(c, async () => {
+    const reason = parseVoidReason(await jsonBody(c));
+    await voidReceipt(
+      { db: c.var.db, clock: c.var.clock, actor: requireActor(c) },
+      c.req.param("id"),
+      reason,
+    );
+    return c.json({ status: "voided" as const }, 200);
+  }),
+);
+
+/**
+ * Keep As Is: the hash must be the current review state (409 `review_state_changed`), and the
+ * member's active receipts must stay within the cash they paid (409 `over_cash`).
+ */
+receiptsRoutes.post("/admin/receipts/:id/keep", adminGuard, flagGate, idempotent, (c) =>
+  respond(c, async () => {
+    const stateHash = parseStateHash(await jsonBody(c));
+    const id = c.req.param("id");
+    const [row] = await c.var.db.select().from(receipt).where(eq(receipt.id, id));
+    if (!row) throw new Refused(404, "receipt_not_found");
+    if (row.status !== "active") throw new Refused(409, "not_active");
+    const data = await loadMemberData(c.var.db, row.memberId, (tx) => entriesOf(tx, [row.id]));
+    if (!data) throw new Refused(404, "receipt_not_found");
+    const state = await reviewState({
+      rows: data.input.rows,
+      entries: data.extra.get(row.id) ?? [],
+      reviewAckHash: row.reviewAckHash,
+    });
+    if (state.stateHash !== stateHash) throw new Refused(409, "review_state_changed");
+    if (!memberReceiptedWithinCash(data.input.rows, data.activeEntries).ok) {
+      throw new Refused(409, "over_cash");
+    }
+    await keepReceipt({ db: c.var.db, clock: c.var.clock, actor: requireActor(c) }, id, stateHash);
+    return c.json({ needsReview: false }, 200);
+  }),
+);
+
+export default receiptsRoutes;

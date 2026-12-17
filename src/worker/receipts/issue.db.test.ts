@@ -56,8 +56,9 @@ describe("issue (S12.5 items 3, 4, 5, 13)", () => {
     );
     expect(res.status).toBe(201);
     const snap = await res.json<ReceiptSnapshot>();
+    expect(snap.id).toMatch(/^rcp_[0-9a-f]{32}$/);
     expect(snap).toEqual({
-      id: expect.stringMatching(/^rcp_/) as unknown as string,
+      id: snap.id,
       number: "20270001",
       issuedOn: "2027-03-01",
       periodLabel: preview.periodLabel,
@@ -78,7 +79,7 @@ describe("issue (S12.5 items 3, 4, 5, 13)", () => {
       status: "active",
       totalSek: 540,
     });
-    expect(row.issuedAt.toISOString()).toBe("2027-03-01T10:00:00.000Z");
+    expect(row.issuedAt.toISOString()).toBe(h.clock.now().toISOString());
     const entries = await h.entriesOf(snap.id);
     expect(entries.map((e) => [e.ledgerEntryId, e.amountSek, e.active]).sort()).toEqual(
       [

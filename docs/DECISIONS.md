@@ -4,6 +4,19 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 ## 2026-12-17 · S12.2 receipt block merge semantics
 `PUT /admin/settings` treats `receipt` as a partial: omitted block or omitted fields keep the saved values (other settings fields remain full-replace). Empty or invalid receipt fields are rejected (400, `receipt.<field>`), never nulled, because the columns are NOT NULL. The Org. Number input is plain text (no numeric keypad) since it contains a hyphen. Endpoints are `/admin/settings` (the story text says `/settings`).
+## 2026-12-17: S12.4 UI kit copy and API details
+
+Answers from the integrator while building `src/app/components/receipts/` (plan §8.1, §9 S12.4). Presentational only: no fetching, no API imports.
+
+- **Excluded-items note:** count = `unpaidCount + partlyPaidCount`, with **no kr figure** (adding `unpaidSek` to a count that includes partly paid items would mislead). Copy: `2 items aren't fully paid yet, so they can't go on a receipt.` / `1 item isn't fully paid yet, so it can't go on a receipt.` The `Open Money ›` link stays.
+- **Plurals:** every count is pluralised (`1 item`, `14 items`, `1 item is already on receipt …`).
+- **`periodLabelForUi()`** is exported from the kit: `Vårtermin 2027` → `Spring 2027`, `Hösttermin 2026` → `Fall 2026`, `Verksamhetsår 2026/27` → `Club Year 2026/27`, `Kalenderår 2027` → `2027`. Anything else (a term with a custom name) passes through unchanged.
+- **Sheet title is plain text.** `BottomSheet.title` is a string, so `Receipt 20270004` is not set in mono in the title. No contract-change PR.
+- **Reissue mode:** title `Fix Receipt {number}`; the issue-mode helper (`Once issued, these items can't go on another receipt…`) is dropped and only `You'll get a new receipt number. The old one is marked as replaced.` shows. Payer fields are prefilled from the snapshot, not from this device.
+- **PDF error state:** inline banner `Couldn't prepare the PDF` with a tonal `Try Again` (`pdf.onRetry`); Save stays disabled. `onSave` is called synchronously in the click handler (§7.4).
+- **`adminSlot`** is an object of optional nodes `{ banner, headerAction, summaryExtra, review }`, not a function.
+- **`IssueReceiptSheet.onSubmit`** returns a promise: resolve = issued (the sheet then writes or clears `bcq.receipt-payer.v1` according to the toggle); reject = failed (storage untouched, the sheet stays open with every typed value, and the error message is shown with `Try Again`). An `error` prop shows an error from the caller. `rememberPayer={false}` (admin issue-for-member) hides the toggle and never reads or writes storage, so there is no prefill either.
+- **Personnummer validation** is injected (`validatePersonnummer` prop); S12.6 wires in the S12.1 validator.
 
 ## 2026-12-17: Receipts (Kvitto) in BOLT HQ, epic E12 (S12.0 contract)
 

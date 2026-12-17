@@ -8,7 +8,10 @@ import { expectAxeClean } from "./test-utils";
 
 afterEach(cleanup);
 
-function setup(over: Partial<ReceiptSheetProps> = {}) {
+function setup(
+  over: Partial<ReceiptSheetProps> = {},
+  omit: readonly ("pdf" | "onFixDetails")[] = [],
+) {
   const onSave = vi.fn();
   const onRetry = vi.fn();
   const onClose = vi.fn();
@@ -22,7 +25,13 @@ function setup(over: Partial<ReceiptSheetProps> = {}) {
     onClose,
     ...over,
   };
-  const utils = render(<ReceiptSheet {...props} />);
+  const { pdf, onFixDetails: fix, ...rest } = props;
+  const finalProps: ReceiptSheetProps = {
+    ...rest,
+    ...(omit.includes("pdf") || pdf === undefined ? {} : { pdf }),
+    ...(omit.includes("onFixDetails") || fix === undefined ? {} : { onFixDetails: fix }),
+  };
+  const utils = render(<ReceiptSheet {...finalProps} />);
   return { ...utils, props, onSave, onRetry, onClose, onFixDetails };
 }
 
@@ -69,7 +78,7 @@ describe("ReceiptSheet — PDF button (§7.4)", () => {
 
   it("is disabled and reads 'Preparing…' while preparing", () => {
     const { onSave } = setup({ pdf: { status: "preparing", onSave: vi.fn(), onRetry: vi.fn() } });
-    const btn = screen.getByRole("button", { name: "Preparing…" }) as HTMLButtonElement;
+    const btn = screen.getByRole<HTMLButtonElement>("button", { name: "Preparing…" });
     expect(btn.disabled).toBe(true);
     fireEvent.click(btn);
     expect(onSave).not.toHaveBeenCalled();
@@ -87,9 +96,9 @@ describe("ReceiptSheet — PDF button (§7.4)", () => {
     setup({ pdf: { status: "error", onSave: vi.fn(), onRetry } });
     const alert = screen.getByRole("alert");
     expect(within(alert).getByText("Couldn't prepare the PDF")).toBeTruthy();
-    expect(
-      (screen.getByRole("button", { name: "Download PDF" }) as HTMLButtonElement).disabled,
-    ).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Download PDF" }).disabled).toBe(
+      true,
+    );
     fireEvent.click(within(alert).getByRole("button", { name: "Try Again" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
@@ -114,7 +123,7 @@ describe("ReceiptSheet — Fix Details", () => {
   });
 
   it("hides Fix Details when no handler is given", () => {
-    setup({ onFixDetails: undefined });
+    setup({}, ["onFixDetails"]);
     expect(screen.queryByRole("button", { name: "Fix Details" })).toBeNull();
   });
 });
@@ -150,11 +159,7 @@ describe("ReceiptSheet — adminSlot (§8.2 F)", () => {
   };
 
   it("shows non-active receipts read-only: status pill, full content, no Save/Download/Fix Details (⚑4)", () => {
-    setup({
-      receipt: voided,
-      pdf: undefined,
-      onFixDetails: undefined,
-    });
+    setup({ receipt: voided }, ["pdf", "onFixDetails"]);
     expect(screen.getByText("Voided")).toBeTruthy();
     expect(screen.getByText("Medlemsavgift, Vårtermin 2027")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /PDF|Preparing/ })).toBeNull();

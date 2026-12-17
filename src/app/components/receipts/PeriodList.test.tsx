@@ -20,7 +20,7 @@ describe("PeriodKindTabs", () => {
       "Club Year",
       "Calendar Year",
     ]);
-    expect((screen.getByRole("radio", { name: "Calendar Year" }) as HTMLInputElement).checked).toBe(
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Calendar Year" }).checked).toBe(
       true,
     );
     for (const r of radios) {

@@ -4,10 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IssueReceiptSheet, type IssueReceiptSheetProps } from "./IssueReceiptSheet";
 import { REMEMBERED_PAYER_KEY } from "./rememberedPayer";
 import { LINES } from "./receipts.fixtures";
-import { expectAxeClean, stubValidatePersonnummer } from "./test-utils";
+import { expectAxeClean, installMemoryStorage, stubValidatePersonnummer } from "./test-utils";
 
 beforeEach(() => {
-  window.localStorage.clear();
+  installMemoryStorage();
 });
 afterEach(cleanup);
 
@@ -30,10 +30,10 @@ function setup(over: Partial<IssueReceiptSheetProps> = {}) {
   return { ...utils, props, onSubmit, onClose };
 }
 
-const name = () => screen.getByLabelText("Name") as HTMLInputElement;
-const address = () => screen.getByLabelText("Address") as HTMLTextAreaElement;
-const pnr = () => screen.getByLabelText("Personnummer") as HTMLInputElement;
-const issueBtn = () => screen.getByRole("button", { name: "Issue Receipt" }) as HTMLButtonElement;
+const name = () => screen.getByLabelText<HTMLInputElement>("Name");
+const address = () => screen.getByLabelText<HTMLTextAreaElement>("Address");
+const pnr = () => screen.getByLabelText<HTMLInputElement>("Personnummer");
+const issueBtn = () => screen.getByRole<HTMLButtonElement>("button", { name: "Issue Receipt" });
 
 describe("IssueReceiptSheet — issue mode copy (§8.1 C)", () => {
   it("shows every specified string", () => {
@@ -147,7 +147,7 @@ describe("IssueReceiptSheet — validation", () => {
 
   it("blocks a description over 120 characters and shows a counter past 100", () => {
     setup();
-    const first = screen.getByLabelText("Line 1 Description") as HTMLInputElement;
+    const first = screen.getByLabelText<HTMLInputElement>("Line 1 Description");
     expect(first.maxLength).toBe(120);
     expect(screen.queryByText(/\/120/)).toBeNull();
     fireEvent.change(first, { target: { value: "a".repeat(101) } });
@@ -215,9 +215,9 @@ describe("IssueReceiptSheet — submit and remembering", () => {
 
   it("remember toggle is on by default and writes storage after a successful issue", async () => {
     const { onSubmit } = setup();
-    const toggle = screen.getByRole("switch", {
+    const toggle = screen.getByRole<HTMLInputElement>("switch", {
       name: /Remember on This Device/,
-    }) as HTMLInputElement;
+    });
     expect(toggle.checked).toBe(true);
     fireEvent.change(address(), { target: { value: "Storgatan 12" } });
     fireEvent.change(pnr(), { target: { value: "19850314-1234" } });
@@ -276,9 +276,9 @@ describe("IssueReceiptSheet — submit and remembering", () => {
       REMEMBERED_PAYER_KEY,
       JSON.stringify({ address: "Storgatan 12", personnummer: "19850314-1234" }),
     );
-    const setItem = vi.spyOn(Storage.prototype, "setItem");
-    const getItem = vi.spyOn(Storage.prototype, "getItem");
-    const removeItem = vi.spyOn(Storage.prototype, "removeItem");
+    const setItem = vi.spyOn(window.localStorage, "setItem");
+    const getItem = vi.spyOn(window.localStorage, "getItem");
+    const removeItem = vi.spyOn(window.localStorage, "removeItem");
     const { onSubmit } = setup({ rememberPayer: false });
     expect(screen.queryByRole("switch")).toBeNull();
     expect(address().value).toBe("");
@@ -296,14 +296,13 @@ describe("IssueReceiptSheet — submit and remembering", () => {
 
   it("shows a spinner and disables the button while the issue is pending", async () => {
     let resolve: () => void = () => undefined;
-    const { onSubmit } = setup({
-      onSubmit: vi.fn(
-        () =>
-          new Promise<void>((r) => {
-            resolve = r;
-          }),
-      ),
-    });
+    const onSubmit = vi.fn<IssueReceiptSheetProps["onSubmit"]>(
+      () =>
+        new Promise<void>((r) => {
+          resolve = r;
+        }),
+    );
+    setup({ onSubmit });
     fireEvent.click(issueBtn());
     expect(issueBtn().disabled).toBe(true);
     expect(issueBtn().getAttribute("aria-busy")).toBe("true");
@@ -331,7 +330,7 @@ describe("IssueReceiptSheet — errors and refresh", () => {
     const alert = await screen.findByRole("alert");
     expect(within(alert).getByText("Couldn't issue the receipt")).toBeTruthy();
     expect(address().value).toBe("Storgatan 12");
-    expect((screen.getByLabelText("Line 1 Description") as HTMLInputElement).value).toBe("Edited");
+    expect(screen.getByLabelText<HTMLInputElement>("Line 1 Description").value).toBe("Edited");
     fireEvent.click(within(alert).getByRole("button", { name: "Try Again" }));
     await waitFor(() => {
       expect(onSubmit).toHaveBeenCalledTimes(2);

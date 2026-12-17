@@ -42,7 +42,7 @@ export const PERIODS: readonly ReceiptPeriodOption[] = [
   },
 ];
 
-export const LINES: readonly ReceiptLine[] = [
+export const LINES: ReceiptLine[] = [
   {
     description: "Medlemsavgift, Vårtermin 2027",
     unitPriceSek: 150,

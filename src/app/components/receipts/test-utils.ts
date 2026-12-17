@@ -27,3 +27,26 @@ export const TOUCH_CLASSES = [
 export function hasTouchClass(el: Element): boolean {
   return TOUCH_CLASSES.some((c) => el.classList.contains(c) || el.closest(`.${c}`) !== null);
 }
+
+/** jsdom's localStorage here lacks clear(); tests swap in a Map-backed Storage (same approach as InstallPrompt.test). */
+export function installMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  const storage: Storage = {
+    get length() {
+      return map.size;
+    },
+    clear: () => {
+      map.clear();
+    },
+    getItem: (k) => map.get(k) ?? null,
+    key: (i) => [...map.keys()][i] ?? null,
+    removeItem: (k) => {
+      map.delete(k);
+    },
+    setItem: (k, v) => {
+      map.set(k, v);
+    },
+  };
+  Object.defineProperty(window, "localStorage", { value: storage, configurable: true });
+  return storage;
+}

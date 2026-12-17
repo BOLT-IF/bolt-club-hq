@@ -1,10 +1,11 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { installMemoryStorage } from "./test-utils";
 import { REMEMBERED_PAYER_KEY, clearRememberedPayer, useRememberedPayer } from "./rememberedPayer";
 
 beforeEach(() => {
-  window.localStorage.clear();
+  installMemoryStorage();
 });
 afterEach(cleanup);
 

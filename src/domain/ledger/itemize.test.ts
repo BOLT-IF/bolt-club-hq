@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { balanceOf, itemize, waiverCoverSek, type LedgerRow } from "./index";
+import { nonCashCoverSek, paidAt } from "./itemize";
 
 let n = 0;
 function row(
@@ -197,5 +198,87 @@ describe("waiverCoverSek (F-I2-001 / #198)", () => {
     const exactWaiver = row("reversal", -100, 4, { reason: "waiver", reversesEntryId: exact.id });
     // The exact pair drops out of the allocation entirely — nothing to cover.
     expect(waiverCoverSek([exact, exactWaiver], exact.id)).toBe(0);
+  });
+});
+
+// S12.1 (receipts): only kind "payment" credit is cash (DECISIONS 2026-12-17).
+describe("nonCashCoverSek", () => {
+  it("counts waivers, partial reversals and negative adjustments, never payments", () => {
+    const pass = row("charge", 1200, 1, { reason: "pass" });
+    const pay = row("payment", -700, 2);
+    const waiver = row("reversal", -200, 3, { reason: "waiver", reversesEntryId: pass.id });
+    const goodwill = row("adjustment", -100, 4, { reason: "manual" });
+    const opening = row("adjustment", -200, 5, { reason: "opening_balance" });
+    expect(nonCashCoverSek([pass, pay, waiver, goodwill, opening], pass.id)).toBe(500);
+  });
+
+  it("is 0 for a charge paid in cash, an unknown id, a credit or an exactly reversed charge", () => {
+    const fee = row("charge", 120, 1);
+    const pay = row("payment", -120, 2);
+    expect(nonCashCoverSek([fee, pay], fee.id)).toBe(0);
+    expect(nonCashCoverSek([fee, pay], "missing")).toBe(0);
+    expect(nonCashCoverSek([fee, pay], pay.id)).toBe(0);
+    const reversal = row("reversal", -120, 3, { reversesEntryId: fee.id });
+    expect(nonCashCoverSek([fee, reversal], fee.id)).toBe(0);
+  });
+
+  it("follows FIFO: older charges consume the earlier credit first", () => {
+    const a = row("charge", 100, 1);
+    const b = row("charge", 100, 2);
+    const waiver = row("adjustment", -100, 3, { reason: "waiver" });
+    const pay = row("payment", -100, 4);
+    expect(nonCashCoverSek([a, b, waiver, pay], a.id)).toBe(100);
+    expect(nonCashCoverSek([a, b, waiver, pay], b.id)).toBe(0);
+  });
+});
+
+describe("paidAt (S12.1 test 1)", () => {
+  it("one payment covering several charges dates them all to that payment", () => {
+    const a = row("charge", 120, 10);
+    const b = row("charge", 120, 20);
+    const c = row("charge", 1200, 30, { reason: "pass" });
+    const pay = row("payment", -1440, 40);
+    const rows = [a, b, c, pay];
+    expect(paidAt(rows, a.id)).toBe(40);
+    expect(paidAt(rows, b.id)).toBe(40);
+    expect(paidAt(rows, c.id)).toBe(40);
+  });
+
+  it("a partial payment followed by a top-up is dated to the top-up", () => {
+    const fee = row("charge", 1200, 10, { reason: "pass" });
+    const part = row("payment", -500, 20);
+    const topUp = row("payment", -700, 30);
+    expect(paidAt([fee, part], fee.id)).toBeNull();
+    expect(paidAt([fee, part, topUp], fee.id)).toBe(30);
+  });
+
+  it("is the last CASH kronor: a later waiver settles the charge but does not move the date", () => {
+    const fee = row("charge", 1200, 10, { reason: "pass" });
+    const pay = row("payment", -1000, 20);
+    const waiver = row("reversal", -200, 30, { reason: "waiver", reversesEntryId: fee.id });
+    expect(paidAt([fee, pay, waiver], fee.id)).toBe(20);
+  });
+
+  it("is null when a waiver alone covers the charge, and for unpaid or reversed charges", () => {
+    const fee = row("charge", 120, 10);
+    const waiver = row("adjustment", -120, 20, { reason: "waiver" });
+    expect(paidAt([fee, waiver], fee.id)).toBeNull();
+    const unpaid = row("charge", 80, 30);
+    expect(paidAt([unpaid], unpaid.id)).toBeNull();
+    const pay = row("payment", -80, 40);
+    const reversal = row("reversal", -80, 50, { reversesEntryId: unpaid.id });
+    expect(paidAt([unpaid, pay, reversal], unpaid.id)).toBeNull();
+    expect(paidAt([fee], "missing")).toBeNull();
+  });
+
+  it("does not depend on the order the rows are passed in", () => {
+    const a = row("charge", 100, 10);
+    const b = row("charge", 100, 10);
+    const p1 = row("payment", -150, 20);
+    const p2 = row("payment", -50, 30);
+    const rows = [a, b, p1, p2];
+    expect(paidAt([...rows].reverse(), a.id)).toBe(paidAt(rows, a.id));
+    expect(paidAt(rows, a.id)).toBe(20);
+    expect(paidAt(rows, b.id)).toBe(30);
   });
 });

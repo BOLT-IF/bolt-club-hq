@@ -23,19 +23,9 @@ import type { AssetLoader } from "./assets";
 
 const PUBLIC_DIR = fileURLToPath(new URL("../../../../public/receipts/", import.meta.url));
 
-function bytesOf(relativePath: string): Uint8Array {
-  return new Uint8Array(readFileSync(PUBLIC_DIR + relativePath));
-}
-
-/** Same files the browser fetches from `/receipts/v{N}/...`, read straight from `public/`. */
-export const loadAssetsFromDisk: AssetLoader = (layoutVersion) => {
-  const dir = `v${String(layoutVersion)}`;
-  return Promise.resolve({
-    fontRegular: bytesOf(`${dir}/fonts/SourceSans3-Regular.ttf`),
-    fontBold: bytesOf(`${dir}/fonts/SourceSans3-Bold.ttf`),
-    logoPng: bytesOf(`${dir}/logo.png`),
-  });
-};
+/** Same files the browser fetches from `/receipts/<path>`, read straight from `public/receipts/`. */
+export const loadAssetsFromDisk: AssetLoader = (path) =>
+  Promise.resolve(new Uint8Array(readFileSync(PUBLIC_DIR + path)));
 
 function decodeStream(stream: PDFStream): string {
   const raw =

@@ -63,7 +63,11 @@ describe("savePdf", () => {
 
   it("downloads on a desktop (fine pointer) even if canShare is true (test 6)", async () => {
     const share = vi.fn();
-    const { click, createObjectURL, revokeObjectURL } = setup({ canShare: true, coarse: false, share });
+    const { click, createObjectURL, revokeObjectURL } = setup({
+      canShare: true,
+      coarse: false,
+      share,
+    });
     await expect(savePdf(bytes, filename)).resolves.toBe("downloaded");
     expect(share).not.toHaveBeenCalled();
     expect(createObjectURL).toHaveBeenCalledTimes(1);
@@ -87,7 +91,9 @@ describe("savePdf", () => {
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     setup({ canShare: false, coarse: true, share: vi.fn() });
     let download = "";
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
       download = this.download;
     });
     await savePdf(bytes, filename);

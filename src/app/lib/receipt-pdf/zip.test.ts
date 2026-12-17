@@ -16,8 +16,8 @@ describe("zipPdfs", () => {
       "kvitto-20270001-Anna-Andersson.pdf",
       "kvitto-20270002-Åsa-Öberg.pdf",
     ]);
-    expect(files["kvitto-20270001-Anna-Andersson.pdf"]).toEqual(a);
-    expect(files["kvitto-20270002-Åsa-Öberg.pdf"]).toEqual(b);
+    expect(Array.from(files["kvitto-20270001-Anna-Andersson.pdf"] ?? [])).toEqual(Array.from(a));
+    expect(Array.from(files["kvitto-20270002-Åsa-Öberg.pdf"] ?? [])).toEqual(Array.from(b));
     // level 0 = stored: the archive is a little bigger than its contents, never smaller.
     expect(zip.length).toBeGreaterThan(a.length + b.length);
   });

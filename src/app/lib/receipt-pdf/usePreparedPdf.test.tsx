@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ONE_LINE_FIXTURE } from "./golden/fixtures";
 
-const drawReceiptPdf = vi.fn();
-vi.mock("./draw", () => ({ drawReceiptPdf: (...args: unknown[]) => drawReceiptPdf(...args) }));
+const drawReceiptPdf = vi.fn<(s: unknown) => Promise<Uint8Array>>();
+vi.mock("./draw", () => ({
+  drawReceiptPdf: (s: unknown) => drawReceiptPdf(s),
+}));
 
 import { usePreparedPdf } from "./usePreparedPdf";
 

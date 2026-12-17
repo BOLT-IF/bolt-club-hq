@@ -1,0 +1,55 @@
+# Receipt PDF engine
+
+Draws a receipt ("Kvitto") in the browser with `pdf-lib` from a frozen `ReceiptSnapshot`. The server never renders PDFs. Spec: `docs/plans/RECEIPTS-PLAN-v6.md` §7; notes for maintainers: `docs/areas/receipts.md`.
+
+## The layout-freeze rule (read this before touching anything)
+
+A receipt is kept for seven years and **redrawn from its snapshot on every download**, so the PDF for an issued receipt must never change.
+
+- `layouts/v1.ts`, `public/receipts/v1/` and `golden/v1/` are **frozen** once merged. Do not edit them: not spacing, not wording, not fonts, not the logo.
+- A visual change, a bug fix that changes output, or a `pdf-lib` / `@pdf-lib/fontkit` upgrade that changes output becomes **version 2**:
+  1. add `layouts/v2.ts` and register it in `layouts/index.ts`;
+  2. add assets under `public/receipts/v2/` (every asset path contains its version);
+  3. add `golden/v2/{one-line,six-lines,forty-lines}.pdf`: set `VERSION` in `generate-golden.test.ts`, set the fixtures' `layoutVersion`, run it with `GENERATE_GOLDEN=1`, and add the version to `golden.test.ts`;
+  4. bump `CURRENT_LAYOUT_VERSION` in `src/domain/receipts/layout-version.ts`. Old versions stay in the code forever.
+- `golden.test.ts` requires byte equality with the committed files. If it fails, **you changed v1: revert your change**. Do not regenerate a golden file.
+- `pdf-lib` and `@pdf-lib/fontkit` are pinned to exact versions. An upgrade PR must keep every golden test green, or ship as a new layout version.
+- Found a real defect in v1 (for example a wrong total)? Stop and ask the integrator. The fix goes into v2; v1 is never patched.
+
+## Files
+
+| Path | Purpose |
+|---|---|
+| `draw.ts` | `drawReceiptPdf(snapshot, { loadAssets? })`: checks `status` and `layoutVersion`, dispatches to a layout |
+| `layouts/index.ts`, `layouts/v1.ts` | version → drawing function; the frozen v1 drawing code |
+| `assets.ts` | `AssetLoader` seam: the browser fetches `/receipts/<path>` (cached in memory); Node tests read `public/receipts/` from disk |
+| `filename.ts`, `savePdf.ts`, `zip.ts` | `receiptFilename`, `savePdf` (share sheet or download, §7.4), `zipPdfs` (fflate, level 0) |
+| `usePreparedPdf.ts` | hook that pre-draws the PDF so the Save button can call `savePdf` synchronously inside the tap |
+| `golden/fixtures.ts`, `golden/v1/` | fixed snapshots and the PDFs drawn from them (also the H3 visual sign-off samples) |
+| `test-support.ts` | test-only: disk asset loader and a PDF text extractor |
+
+`pdf-lib`, `@pdf-lib/fontkit` and `fflate` are loaded with dynamic `import()` so they stay out of the first-load bundle.
+
+## Fonts (SIL OFL 1.1)
+
+`public/receipts/v1/fonts/` holds **Source Sans 3** Regular and Bold (release `3.052R`, TTF) from <https://github.com/adobe-fonts/source-sans>, copyright 2010-2024 Adobe, licensed under the SIL Open Font License 1.1. The licence is in `OFL.txt` next to them and must ship with the fonts. They replace KvittoMaker's Penumbra Sans and Matteo, which are **never** committed (this repo is public).
+
+To fetch them again: `gh release download 3.052R -R adobe-fonts/source-sans -p 'TTF-source-sans-3.052R.zip'`, then copy `TTF/SourceSans3-Regular.ttf` and `TTF/SourceSans3-Bold.ttf`.
+
+## Regenerating the logo
+
+`public/receipts/v1/logo.png` is KvittoMaker's `assets/logo.png` scaled to 576 px (drawn 144 pt wide, i.e. 288 dpi), at most 80 KB:
+
+```sh
+sips -Z 576 ../kvittoMaker/assets/logo.png --out public/receipts/v1/logo.png
+```
+
+Never overwrite the v1 logo with a different picture; a new logo is `public/receipts/v2/logo.png`.
+
+## Regenerating the golden files (new layout versions only)
+
+```sh
+GENERATE_GOLDEN=1 npx vitest run --project ui src/app/lib/receipt-pdf/generate-golden.test.ts
+```
+
+The generator refuses to overwrite an existing file.

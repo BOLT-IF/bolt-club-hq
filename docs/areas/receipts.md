@@ -2,7 +2,7 @@
 
 Period receipts ("Kvitto") for fees a member has fully paid, replacing the separate KvittoMaker app. The full spec is in [`docs/plans/RECEIPTS-PLAN-v6.md`](../plans/RECEIPTS-PLAN-v6.md); section numbers below refer to it. Decisions are in `docs/DECISIONS.md` (2026-12-17). Flag: `receipts` (`FLAG_RECEIPTS`). It is `"off"` in production and preview until the treasurer check (H2) and real-device QA (H4) pass, and receipts also need `FLAG_MONEY`.
 
-**Status:** S12.0 contract merged. S12.1 domain built. S12.2–S12.9 not built yet. S12.9 completes this doc.
+**Status:** S12.0 contract merged. S12.1 domain built. S12.3 PDF engine built (see "PDF engine"). S12.2 and S12.4–S12.9 not built yet. S12.9 completes this doc.
 
 ## Data (migration `0013_receipts`, `db/schema/receipts.ts`)
 - `receipt`: one issued receipt, frozen at issue. Only `status`, `status_changed_*`, `void_reason` and `review_ack_*` change afterwards. Rows are never deleted. `layout_version` records which PDF layout draws it (§7.5).
@@ -29,6 +29,20 @@ Pure functions with no DB access and no clock. Import everything from `src/domai
   - `memberReceiptedWithinCash(rows, activeEntries)` → `{ receiptedSek, cashSek, ok }`. Refuse Keep As Is with 409 `over_cash` when `ok` is false;
   - `formatCurrency` / `formatDateSwedish` and `RECEIPT_STRINGS` for the PDF.
 - **Errors:** `ReceiptError.code` ∈ `invalid_period`, `nothing_to_receipt`, `personnummer_invalid`, `invalid_payer`, `invalid_lines`, `receipt_total_mismatch`, `receipt_sequence_exhausted`, `duplicate_row_id` (a caller bug: two ledger rows share an id).
+
+## PDF engine (S12.3, `src/app/lib/receipt-pdf/`)
+The PDF is drawn in the browser with `pdf-lib` from the frozen `ReceiptSnapshot` (plan §7). The server never renders PDFs. `src/app/lib/receipt-pdf/README.md` has the maintainer rules; this is the short version for people who use it.
+- **API:**
+  - `drawReceiptPdf(snapshot, { loadAssets? })` → `Uint8Array`. It throws `ReceiptPdfError` with `code` `receipt_not_active` (non-active snapshot, ⚑4) or `unknown_layout_version`. Same snapshot, same bytes;
+  - `receiptFilename(snapshot)` → `kvitto-20270001-Anna-Andersson.pdf`;
+  - `savePdf(bytes, filename)` → `"shared" | "downloaded" | "cancelled"`;
+  - `zipPdfs([{ name, bytes }])` → ZIP, stored without compression;
+  - `usePreparedPdf(snapshot)` → `{ status: "preparing" | "ready" | "error", bytes, filename, retry }`.
+- **Save inside the tap (§7.4).** Pre-generate with `usePreparedPdf` when the sheet opens, show `Preparing…` until `status === "ready"`, then call `savePdf` **synchronously** in the click handler. Awaiting anything between the tap and `navigator.share` makes iOS reject the share.
+- **Layout freeze (D22).** `layouts/v1.ts`, `public/receipts/v1/` and `golden/v1/` never change once merged; any visual change is a new version (see the README). `golden.test.ts` requires byte equality.
+- **pdf-lib and fontkit are lazy.** They load with `import()` the first time a PDF is drawn. Measured on the S12.3 build: `pdf-lib` chunk 163 KB gzip, fontkit chunk 329 KB gzip, `pako` 14 KB gzip, the layout 3 KB. The lazy chunks together are about 509 KB gzip and are only downloaded on first use. The entry chunk is unchanged.
+- **Assets** (`public/receipts/v1/`): Source Sans 3 Regular and Bold (OFL.txt alongside) and the logo. The browser fetches `/receipts/v1/...` and keeps them in memory. They must not be precached by the service worker.
+- **Tests** run in jsdom/node under the `ui` project and load assets from disk via `loadAssetsFromDisk` (`test-support.ts`); `extractPdfText` reads text back out of a PDF through its ToUnicode maps.
 
 ## Rules already in force
 - **The ledger is never written by receipts code.** Receipts only reference ledger rows.

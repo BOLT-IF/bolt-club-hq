@@ -4,7 +4,11 @@
  * after its version has merged. A new layout version adds its own golden files and may reuse
  * these fixtures unchanged.
  */
-import type { ReceiptLine, ReceiptRecipient, ReceiptSnapshot } from "../../../../domain/receipts";
+import type {
+  ReceiptLine,
+  ReceiptRecipient,
+  ReceiptSnapshot,
+} from "../../../../domain/receipts/types";
 
 const RECIPIENT: ReceiptRecipient = {
   orgName: "BOLT Idrottsförening",
@@ -55,7 +59,10 @@ export const SIX_LINES_FIXTURE: ReceiptSnapshot = snapshot({
   lines: [
     line("Terminsavgift för badmintonspel, Vårtermin 2027", 1330),
     line("Terminsavgift för badmintonspel, Hösttermin 2027", 1490),
-    line("Terminsavgift för badmintonspel, Hösttermin 2027 (reducerad avgift för juniorer under 18 år)", 990),
+    line(
+      "Terminsavgift för badmintonspel, Hösttermin 2027 (reducerad avgift för juniorer under 18 år)",
+      990,
+    ),
     line("Medlemsavgift för 2027", 160),
     line("Gästavgift för badmintonspel, Café Östra, 5° kväll À la carte", 60, 4),
     line("Övrig avgift", 25, 12),

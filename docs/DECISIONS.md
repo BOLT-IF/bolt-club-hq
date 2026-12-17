@@ -18,6 +18,24 @@ Answers from the integrator while building `src/app/components/receipts/` (plan 
 
 ## 2026-12-17 · S12.2 receipt block merge semantics
 `PUT /admin/settings` treats `receipt` as a partial: omitted block or omitted fields keep the saved values (other settings fields remain full-replace). Empty or invalid receipt fields are rejected (400, `receipt.<field>`), never nulled, because the columns are NOT NULL. The Org. Number input is plain text (no numeric keypad) since it contains a hyphen. Endpoints are `/admin/settings` (the story text says `/settings`).
+## 2026-12-17: S12.3 receipt PDF layout v1 — measurements the plan left open
+
+- **Decision (S12.3 agent; items 1-2 are the layout arithmetic and are awaiting integrator confirmation):** plan §7.3 is followed as written except where its numbers cannot all be true at once.
+  1. **Row padding is 6 pt in total (3 pt above and 3 pt below the text),** for body rows and the header row. Read as 6 pt above *and* below, a row is 25.5 pt, and with a 144 pt logo only about 30-35 rows fit on two pages, so S12.3 test 3 ("40 lines → 2 pages") could not hold.
+  2. **Totals space is reserved only for the last row.** Other rows may use the page down to the 72 pt margin; the last row must fit above `margin + totals height + 30 pt gap`, otherwise it moves to a new page together with the totals. The totals are never alone on a page, and earlier pages are not left half empty. A 40-line receipt is 2 pages.
+  3. **Optional lines are skipped when empty** (recipient address line 2, e-mail, reference; payer address, personnummer), so no blank gaps are printed.
+  4. **Payer address may hold newlines;** each is one printed line. Long text wraps by words, a single over-long word is broken by characters.
+  5. **Numeric columns** (À pris, Antal) have an 8 pt right gutter. Summa and the totals block align to the right margin.
+  6. **Totals block (right 80%):** the "Summa  {total}" cell sits on the right, vertically centred on the 32 pt Betald chevron.
+  7. **Header block is vertically centred against the logo**, as in KvittoMaker (flex `align-items: center`). The title is 24 pt Bold, the meta lines 10 pt.
+  8. **Source Sans 3 Bold stands in for the Matteo SemiBold labels** (one extra weight is not worth another 430 KB asset).
+- **Determinism:** pdf-lib draws random suffixes for font, image and graphics-state names (`Math.random`). Layout v1 replaces `doc.context.addRandomSuffix` with a counter, so the same snapshot gives byte-identical bytes. `PDFDocument.create({ updateMetadata: false })` stops pdf-lib stamping its own producer and dates.
+- **Asset seam:** `drawReceiptPdf(snapshot, { loadAssets })`. A layout asks for `v1/fonts/...` and `v1/logo.png` relative to `public/receipts/`; the browser default is a cached `fetch('/receipts/...')`, Node tests pass `loadAssetsFromDisk` (`test-support.ts`). Paths carry the layout version (§7.5).
+- **Fonts:** Source Sans 3 `3.052R` Regular and Bold TTF from the official `adobe-fonts/source-sans` release, plus its licence text as `OFL.txt`. Glyph coverage of `å ä ö Å Ä Ö é À °` is tested.
+- **Zip determinism:** `zipPdfs` stamps a fixed mtime on every entry and renames duplicate file names (`name (2).pdf`) rather than silently overwriting.
+- **Golden files** are generated once with `GENERATE_GOLDEN=1 npx vitest run --project ui src/app/lib/receipt-pdf/generate-golden.test.ts`, which refuses to overwrite an existing file.
+- **Service worker:** `vite.config.ts` precaches `**/*.png`, so `public/receipts/v1/logo.png` would be precached, against §7.1. S12.3 does not own `vite.config.ts`; the integrator adds `receipts/**` to `injectManifest.globIgnores`.
+
 ## 2026-12-17: S12.1 receipts count cash payments only
 
 - **Decision (integrator, confirmed by Ashok, 2026-12-17; recorded in RECEIPTS-PLAN v6, PR #230):** a receipt is proof of money paid, so only `kind = "payment"` credit can back it.

@@ -92,6 +92,13 @@
       "when": 1797173130956,
       "tag": "0012_series_auto_promote_cutoff",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797526207075,
+      "tag": "0013_receipts",
+      "breakpoints": true
     }
   ]
 }

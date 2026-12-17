@@ -10,6 +10,7 @@ export default defineConfig({
     "./db/schema/club.ts",
     "./db/schema/money.ts",
     "./db/schema/comms.ts",
+    "./db/schema/receipts.ts",
   ],
   out: "./db/migrations",
   dbCredentials: { url: process.env.DATABASE_URL ?? "" },

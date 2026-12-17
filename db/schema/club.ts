@@ -37,6 +37,14 @@ export const clubSettings = pgTable("club_settings", {
   defaults: jsonb("defaults"),
   accountingAccountCodes: jsonb("accounting_account_codes"),
   rosterAppUrl: text("roster_app_url"),
+  // Receipt recipient ("Betalningsmottagare"), S12 / RECEIPTS-PLAN-v4 §3. Seeded with the
+  // values KvittoMaker hardcoded; snapshotted onto each receipt at issue.
+  receiptOrgName: text("receipt_org_name").notNull().default("BOLT Idrottsförening"),
+  receiptOrgNr: text("receipt_org_nr").notNull().default("802552-8749"),
+  receiptAddressLine1: text("receipt_address_line1").notNull().default("Krögers Promenad 1"),
+  receiptAddressLine2: text("receipt_address_line2").notNull().default("Sollentuna 191 37"),
+  receiptEmail: text("receipt_email").notNull().default("styrelsen.boltif@gmail.com"),
+  receiptReference: text("receipt_reference").notNull().default("Ashok Bommisetti"),
 });
 
 export const term = pgTable("term", {

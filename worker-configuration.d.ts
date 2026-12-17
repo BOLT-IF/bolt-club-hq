@@ -12,6 +12,7 @@ interface __BaseEnv_Env {
   FLAG_INBOX: "off";
   FLAG_POLLS: "off";
   FLAG_PRIVACY: "off";
+  FLAG_RECEIPTS: "off";
 }
 declare namespace Cloudflare {
   interface GlobalProps {

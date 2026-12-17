@@ -37,6 +37,7 @@ Doc, worker code (`src/worker/`), app code (`src/app/`). Area docs live in `docs
 | RSVP, allocation, close | `rsvp.md` | `rsvp/` (+ `src/domain/allocation/`) | `components/rsvp/` |
 | Attendance | `attendance.md` | `attendance/` | `routes/me/attendance/` |
 | Money: ledger, passes, claims, club fees | `ledger.md` | `ledger/`, `passes/` | `routes/money/`, `routes/admin/money/` |
+| Receipts (Kvitto) | `receipts.md` | `receipts/` | `routes/money/receipts/`, `routes/admin/money/receipts/` |
 | Auth, join, members | `auth.md`, `members.md` | `auth/`, `members/` | `auth/`, `routes/auth/`, `routes/join/`, `routes/admin/members/`, `routes/admin/approvals/`, `routes/profile/` |
 | Notifications, push, inbox | `notifications.md` | `notifications/`, `broadcasts/` | `routes/inbox/`, `routes/admin/broadcast/` |
 | Reminders, scheduler | `reminders.md`, `scheduler.md` | `reminders/`, `scheduler/` | `routes/admin/reminders/` |

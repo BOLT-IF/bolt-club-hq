@@ -2,6 +2,25 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-17: Receipts (Kvitto) in BOLT HQ, epic E12 (S12.0 contract)
+
+- **Decision (Ashok, 2026-12-17):** KvittoMaker's receipt generator moves into BOLT HQ as **period statements**. Spec: `docs/plans/RECEIPTS-PLAN-v5.md` (v1–v4 and the discarded content sit beside it).
+- **What a receipt is:** one member's **fully paid** charges for one term, club year or calendar year. Members issue their own; admins issue for anyone, keep a register, void and bulk-issue. Receipts only, no invoices.
+- **Numbers and freezing:** numbers are `YYYYNNNN`, gap-free per Stockholm year. A receipt is frozen at issue: payer, club details, lines, total and layout version are snapshotted. Fixing a typo means a **reissue**, which gets a new number and marks the old receipt `replaced`.
+- **No double-receipting:** a ledger entry is on at most one active receipt, enforced by the partial unique index `receipt_entry_one_active`.
+- **Period attribution:** term and club-year statements group by what a charge was for (its term). Calendar-year statements group by the date the charge became fully paid.
+- **Lines:** pass, drop-in and guest charges in a term share one description, `Terminsavgift för badmintonspel, {term}`, split by unit price. Opening balances and waived kronor never appear. Descriptions can be edited at issue; amounts can't.
+- **PDF:** drawn in the browser with `pdf-lib` from the stored snapshot, because Puppeteer can't run on Workers. Fonts are open-licence because the repo is public. The PDF prints `Datum:` (not KvittoMaker's `Date:`) and `Avser: {period}`.
+- **Only data is stored, never the PDF file.** Each download redraws identical bytes. A released layout version is frozen forever; changes ship as a new version (D22, plan §7.5).
+- **Voided and replaced receipts can't be downloaded by anyone.** Members see a status row; admins see a read-only view.
+- **Account deletion doesn't cover issued receipts (⚑1).** They keep payer name, address and personnummer. Legal basis: Bokföringslagen's 7-year retention of accounting records, the GDPR Art. 17(3)(b) legal-obligation exception. Privacy requests stay manual (`FLAG_PRIVACY` stays off, DECISIONS 2026-11-28). The backend export (`GET /me/export`) includes receipts, without admin actor columns or the idempotency key.
+- **Contract changes in S12.0:**
+  - migration `0013_receipts`: `receipt`, `receipt_entry`, `receipt_number_seq`, and six `receipt_*` recipient columns on `club_settings` seeded with KvittoMaker's values;
+  - `src/domain/receipts/types.ts` and `CURRENT_LAYOUT_VERSION = 1`;
+  - `notify({ push: false })`: inbox row only, with no policy chain and no `outbound_push`;
+  - `FLAG_RECEIPTS = "off"` in production and preview until the treasurer check (H2) and real-device QA (H4) pass.
+- **Deferred:** installing `pdf-lib`, `@pdf-lib/fontkit` and `fflate` moves to `chore/pdf-deps`, because the PayPal npm registry started returning 403 mid-build. Only S12.3 and S12.8 wait on it.
+
 ## 2026-12-16: In-app Bulk Actions for the club-wide rollout; first desktop-only screen
 
 - **Decision (Ashok, 2026-12-16):** the wider rollout reuses S11.2 pre-provisioning (members link on first verified-email sign-in) instead of a new email-invite / shell-account feature. An admin screen `/admin/bulk` (**Import Members**, **Add Charges**) drives it from a CSV with upload → review → confirm → results. It runs on the admin's own session — no copied tokens, no API keys, no CLI. No server changes: it composes `GET /me`, `GET /admin/members`, `POST /admin/members/import`, `POST /admin/adjustments`.

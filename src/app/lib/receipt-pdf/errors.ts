@@ -1,4 +1,5 @@
-export type ReceiptPdfErrorCode = "receipt_not_active" | "unknown_layout_version";
+export type ReceiptPdfErrorCode =
+  "receipt_not_active" | "unknown_layout_version" | "unprintable_text";
 
 /** Thrown by `drawReceiptPdf`; `message` equals `code`. */
 export class ReceiptPdfError extends Error {

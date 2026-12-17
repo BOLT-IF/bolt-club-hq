@@ -1,5 +1,6 @@
 import type { ReceiptSnapshot } from "../../../domain/receipts/types";
 import { fetchAsset, type AssetLoader } from "./assets";
+import { isReceiptPrintable } from "./charset";
 import { ReceiptPdfError } from "./errors";
 import { LAYOUTS } from "./layouts";
 
@@ -23,5 +24,30 @@ export async function drawReceiptPdf(
   }
   const layout = LAYOUTS[snapshot.layoutVersion];
   if (!layout) throw new ReceiptPdfError("unknown_layout_version");
+  // Defence in depth: the API validates text up front, but a glyph the font lacks would print
+  // as a blank box on a legal document, so never draw it.
+  if (!printedText(snapshot).every(isReceiptPrintable)) {
+    throw new ReceiptPdfError("unprintable_text");
+  }
   return layout(snapshot, options.loadAssets ?? fetchAsset);
+}
+
+/** Every string a layout may print (numbers are formatted by the layout from plain integers). */
+function printedText(s: ReceiptSnapshot): string[] {
+  const { payer, recipient: r } = s;
+  return [
+    s.number,
+    s.issuedOn,
+    s.periodLabel,
+    payer.name,
+    payer.address ?? "",
+    payer.personnummer ?? "",
+    r.orgName,
+    r.orgNr,
+    r.addressLine1,
+    r.addressLine2,
+    r.email,
+    r.reference,
+    ...s.lines.map((l) => l.description),
+  ];
 }

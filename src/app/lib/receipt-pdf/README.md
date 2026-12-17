@@ -23,6 +23,7 @@ A receipt is kept for seven years and **redrawn from its snapshot on every downl
 | `draw.ts` | `drawReceiptPdf(snapshot, { loadAssets? })`: checks `status` and `layoutVersion`, dispatches to a layout |
 | `layouts/index.ts`, `layouts/v1.ts` | version → drawing function; the frozen v1 drawing code |
 | `engine.ts` | loads pdf-lib and fontkit once, together, on first use (memoised) |
+| `charset.ts` | the printable-character contract (`RECEIPT_CHARSET_RANGES`, `isReceiptPrintable`); no browser imports, the Worker uses it too |
 | `assets.ts` | `AssetLoader` seam: the browser fetches `/receipts/<path>` (cached in memory); Node tests read `public/receipts/` from disk |
 | `filename.ts`, `savePdf.ts`, `zip.ts` | `receiptFilename`, `savePdf` (share sheet or download, §7.4), `zipPdfs` (fflate, level 0) |
 | `usePreparedPdf.ts` | hook that pre-draws the PDF so the Save button can call `savePdf` synchronously inside the tap |
@@ -36,6 +37,8 @@ A receipt is kept for seven years and **redrawn from its snapshot on every downl
 `public/receipts/v1/fonts/` holds **Source Sans 3** Regular and Bold (release `3.052R`, TTF) from <https://github.com/adobe-fonts/source-sans>, copyright 2010-2024 Adobe, licensed under the SIL Open Font License 1.1. The licence is in `OFL.txt` next to them and must ship with the fonts. They replace KvittoMaker's Penumbra Sans and Matteo, which are **never** committed (this repo is public).
 
 To fetch them again: `gh release download 3.052R -R adobe-fonts/source-sans -p 'TTF-source-sans-3.052R.zip'`, then copy `TTF/SourceSans3-Regular.ttf` and `TTF/SourceSans3-Bold.ttf`.
+
+The fonts are the **full, unmodified** release files; pdf-lib embeds only the glyphs a receipt uses. Never edit them. The characters a receipt may contain are fixed by `charset.ts` (the full fonts cover all of it; tested). Widening that set is a new layout version.
 
 ## Regenerating the logo
 

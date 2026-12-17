@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { CURRENT_LAYOUT_VERSION } from "../../../domain/receipts/layout-version";
 import { drawReceiptPdf } from "./draw";
+import { ReceiptPdfError } from "./errors";
 import { FORTY_LINES_FIXTURE, ONE_LINE_FIXTURE, SIX_LINES_FIXTURE } from "./golden/fixtures";
 import { LAYOUTS } from "./layouts";
 import { extractPdfText, loadAssetsFromDisk } from "./test-support";
@@ -104,6 +105,18 @@ describe("drawReceiptPdf", () => {
     await expect(draw({ ...ONE_LINE_FIXTURE, layoutVersion: 99 })).rejects.toThrow(
       "unknown_layout_version",
     );
+  });
+
+  it.each([
+    ["payer name", { payer: { ...ONE_LINE_FIXTURE.payer, name: "王小明" } }],
+    ["payer address", { payer: { ...ONE_LINE_FIXTURE.payer, address: "Gatan 1 😀" } }],
+    ["period label", { periodLabel: "Vårtermin Ω" }],
+    ["line description", { lines: [{ ...ONE_LINE_FIXTURE.lines[0]!, description: "Avgift 王" }] }],
+    ["recipient", { recipient: { ...ONE_LINE_FIXTURE.recipient, reference: "Ashok \u200d" } }],
+  ])("throws unprintable_text instead of a blank glyph: %s", async (_name, patch) => {
+    const err: unknown = await draw({ ...ONE_LINE_FIXTURE, ...patch }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ReceiptPdfError);
+    expect((err as ReceiptPdfError).code).toBe("unprintable_text");
   });
 
   it("has a layout for CURRENT_LAYOUT_VERSION (§7.2)", () => {

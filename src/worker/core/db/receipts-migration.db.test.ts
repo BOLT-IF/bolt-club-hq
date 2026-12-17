@@ -51,7 +51,9 @@ describe("0013_receipts migration", () => {
       where table_schema = current_schema() and table_type = 'BASE TABLE'
     `);
     const names = rows.rows.map((r) => r.table_name);
-    expect(names).toEqual(expect.arrayContaining(["receipt", "receipt_entry", "receipt_number_seq"]));
+    expect(names).toEqual(
+      expect.arrayContaining(["receipt", "receipt_entry", "receipt_number_seq"]),
+    );
   });
 
   it("seeds the receipt recipient columns on club_settings with KvittoMaker's values", async () => {
@@ -77,7 +79,9 @@ describe("0013_receipts migration", () => {
       .insert(receiptEntry)
       .values({ receiptId: "rcp_a", ledgerEntryId: charge.id, amountSek: 160 });
     await expect(
-      t.db.insert(receiptEntry).values({ receiptId: "rcp_b", ledgerEntryId: charge.id, amountSek: 160 }),
+      t.db
+        .insert(receiptEntry)
+        .values({ receiptId: "rcp_b", ledgerEntryId: charge.id, amountSek: 160 }),
     ).rejects.toThrow();
   });
 
@@ -90,7 +94,10 @@ describe("0013_receipts migration", () => {
       .insert(receiptEntry)
       .values({ receiptId: "rcp_a", ledgerEntryId: charge.id, amountSek: 160 });
 
-    await t.db.update(receiptEntry).set({ active: false }).where(eq(receiptEntry.receiptId, "rcp_a"));
+    await t.db
+      .update(receiptEntry)
+      .set({ active: false })
+      .where(eq(receiptEntry.receiptId, "rcp_a"));
     await t.db
       .insert(receiptEntry)
       .values({ receiptId: "rcp_b", ledgerEntryId: charge.id, amountSek: 160 });
@@ -127,7 +134,9 @@ describe("0013_receipts migration", () => {
       }),
     ).rejects.toThrow();
     await expect(
-      t.db.insert(receiptEntry).values({ receiptId: "rcp_a", ledgerEntryId: charge.id, amountSek: 0 }),
+      t.db
+        .insert(receiptEntry)
+        .values({ receiptId: "rcp_a", ledgerEntryId: charge.id, amountSek: 0 }),
     ).rejects.toThrow();
   });
 

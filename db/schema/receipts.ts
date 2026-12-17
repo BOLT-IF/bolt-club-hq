@@ -97,7 +97,9 @@ export const receiptEntry = pgTable(
   (t) => [
     primaryKey({ columns: [t.receiptId, t.ledgerEntryId] }),
     // D15: a ledger entry is on at most one active receipt, enforced by the database.
-    uniqueIndex("receipt_entry_one_active").on(t.ledgerEntryId).where(sql`${t.active}`),
+    uniqueIndex("receipt_entry_one_active")
+      .on(t.ledgerEntryId)
+      .where(sql`${t.active}`),
     check("receipt_entry_amount_positive", sql`${t.amountSek} > 0`),
   ],
 );

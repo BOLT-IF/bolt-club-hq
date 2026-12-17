@@ -586,6 +586,147 @@ Login is off the critical path. From W2 on, stories use the **test-identity over
 
 ---
 
+## E12: Receipts (Kvitto)
+
+Full spec: [`docs/plans/RECEIPTS-PLAN-v5.md`](./plans/RECEIPTS-PLAN-v5.md) (section numbers below refer to it). Approved by Ashok 2026-12-17. Flag `FLAG_RECEIPTS` (off until gates H2 and H4 pass).
+
+```
+W0  S12.0 contract (integrator) · chore/pdf-deps (blocked on H1)
+W1  S12.1 domain · S12.2 settings · S12.4 receipt UI kit · S12.3 PDF engine (after S12.1 + chore/pdf-deps)
+W2  S12.5 worker API
+W3  S12.6 member screens · S12.7 admin register & issue-for-member
+W4  S12.8 bulk ZIP (stacks on S12.7)
+W5  S12.9 E2E, docs, device QA
+```
+
+### S12.0 Receipts contract — integrator · S
+- **Owns:** `db/migrations/0013_receipts.sql`, `db/migrations/meta/`, `db/schema/receipts.ts`, `db/schema/club.ts`, `db/schema/index.ts`, `drizzle.config.ts`, `src/domain/receipts/types.ts`, `src/domain/receipts/layout-version.ts`, `src/worker/notifications/notify.ts`, `src/worker/notifications/notify.db.test.ts`, `src/worker/core/db/receipts-migration.db.test.ts`, `src/worker/privacy/export.ts`, `src/worker/privacy/privacy.db.test.ts`, `wrangler.jsonc`, `worker-configuration.d.ts`, `docs/STORIES.md`, `docs/INDEX.md`, `docs/plans/`
+- **Depends on:** nothing.
+- **Tests first:**
+  - the migration applies as part of the full chain;
+  - a second active `receipt_entry` for the same ledger entry violates the unique index, and making the first one inactive frees it;
+  - `notify({ push: false })` writes an inbox row, skips the policy chain and queues no `outbound_push`;
+  - the export includes receipts, without admin actor columns or the idempotency key;
+  - erasing a member leaves their receipts byte-identical;
+  - `check-migrations.sh` passes.
+- Do:
+  - add §3, §5, §6.2, `layout-version.ts` (`export const CURRENT_LAYOUT_VERSION = 1;`), and `FLAG_RECEIPTS` set to `"off"` in both production and preview (⚑7);
+  - register `receipt` for export and `receipt_entry` / `receipt_number_seq` as non-personal in the privacy test, and add receipts to `export.ts` (§6.1);
+  - paste §9 into STORIES, and §1 + §1.1 into DECISIONS (⚑1 cites Bokföringslagen and GDPR Art. 17(3)(b));
+  - create `docs/areas/receipts.md` (a skeleton linking this plan) and add an INDEX row.
+
+### chore/pdf-deps — integrator · XS (not a story branch, so no Owns check)
+- Changes **only** `package.json` and `package-lock.json`: `npm install --save-exact pdf-lib@1.17.1 @pdf-lib/fontkit@1.1.1 fflate@0.8.4`.
+- Never run `npm ci` locally; it wipes `node_modules`.
+- The `resolved` URLs in `package-lock.json` must work for Cloudflare Workers Builds and GitHub CI. If CI can't reach the PayPal registry, regenerate those entries against `registry.npmjs.org` (same versions) before merging.
+- pdf-lib's last release was in 2022. It is stable and has few dependencies, which is acceptable.
+- Blocked on gate H1.
+
+### S12.1 Receipts domain — pure · M · high tier
+- **Owns:** `src/domain/receipts/` (except `types.ts`), `src/domain/ledger/itemize.ts`, `src/domain/ledger/itemize.test.ts`
+- **Depends on:** S12.0.
+- **Tests first:**
+  1. `paidAt`: a single payment covering several charges; a partial payment followed by a top-up (paidAt = the top-up's createdAt); a waiver-only cover gives a receiptable amount of 0;
+  2. receiptable = amount − waiverCover for a partly waived charge;
+  3. reversed and `opening_balance` entries are excluded;
+  4. period attribution for each reason in the §4.3 table, including a one-off event without a series and a club fee with no matching term;
+  5. calendar-year boundary: a payment at `2026-12-31T22:30Z` (23:30 Stockholm) → 2026, and at `2026-12-31T23:30Z` (00:30 on Jan 1) → 2027;
+  6. grouping: 9×120 adhoc + 2×120 guest + 1×1200 pass in Spring 2027 → 2 lines `Terminsavgift för badmintonspel, Vårtermin 2027` (1200×1, 120×11); club fee first; manual note used, and truncated at 120;
+  7. total equals the sum of receiptable amounts (property test over 200 random ledgers using the existing fuzz seed helper, if present);
+  8. personnummer: valid and invalid Luhn, `YYMMDD+XXXX` century rule, samordningsnummer, normalisation;
+  9. `formatReceiptNumber(2027, 1) === "20270001"`, and seq 10000 throws;
+  10. `previewHash` is stable under input order and changes when an amount changes;
+  11. `reviewState`: the flag appears after a reversal, clears with a matching ack hash, and reappears on a further change;
+  12. ported `formatCurrency` / `formatDateSwedish` match KvittoMaker's outputs for `1490 → "1 490 kr"` and `"06 september 2025" → "06 September 2025"`.
+- Do: §4 fully, plus `format.ts` and `strings.ts` (§7.3). Export `paidAt` from `itemize.ts` and reuse `sortedLiveRows`; **do not change** the behaviour of `itemize` or `waiverCoverSek` (their existing tests must stay green and unedited).
+
+### S12.2 Receipt details in club settings · S
+- **Owns:** `src/worker/settings/`, `src/app/routes/admin/settings/`
+- **Depends on:** S12.0.
+- **Tests first:** `GET /settings` (admin) returns the `receipt` block with the seeded values; `PUT` validates (orgName 1–80, orgNr matching `^\d{6}-\d{4}$`, address lines 1–80, email format, reference 1–80); a non-admin gets 403; the UI section renders and saves.
+- Do: add `receipt: ReceiptRecipient` to `ClubSettingsValue` and the defaults. Admin Settings page: a new card section `RECEIPT DETAILS` with 6 inputs (`Organisation Name`, `Org. Number`, `Address Line 1`, `Address Line 2`, `Email`, `Our Reference`) and helper text `Printed as the recipient on every new receipt. Existing receipts keep the details they were issued with.` The receipt block is **not** exposed in `GET /settings/public`.
+
+### S12.3 Receipt PDF engine · M
+- **Owns:** `src/app/lib/receipt-pdf/`, `public/receipts/`
+- **Depends on:** S12.0, S12.1 (for `format.ts` and `strings.ts`) and `chore/pdf-deps`. With more than one parent it branches from main once all of them have merged (AGENTS.md rule 7).
+- **Tests first (Vitest, node env, real pdf-lib):**
+  1. drawing a fixture snapshot twice is byte-identical;
+  2. extracted text (decompress with `useObjectStreams:false` and inflate the content streams, or use a tiny helper) contains `KVITTO`, `N°: 20270001`, `Betalningsmottagare`, `Momsbefriad verksamhet enligt mervärdesskattelagen (ML)`, `Vårtermin`, `Ö`;
+  3. a 40-line fixture produces 2 pages and puts `Sida 2 av 2` on the last;
+  4. golden files: each of the 3 v1 fixtures redraws byte-equal to `golden/v1/*.pdf` (§7.5); `drawReceiptPdf` throws `receipt_not_active` for a non-active snapshot and `unknown_layout_version` for version 99;
+  5. `receiptFilename` sanitises (`"Åsa Ö/Berg"` → `kvitto-20270001-Åsa-ÖBerg.pdf`);
+  6. `savePdf` chooses share vs. download according to mocked `navigator.canShare` / `matchMedia`, and maps `AbortError` → `"cancelled"`;
+  7. `zipPdfs` round-trips through fflate `unzipSync`.
+- Do: §7 including §7.5. Add a `README.md` in `src/app/lib/receipt-pdf/` covering the font licence, how to regenerate the logo, and the layout-freeze rule written for future contributors. The 3 golden PDFs are also the H3 visual sign-off samples.
+
+### S12.4 Receipt UI kit (presentational, no fetching) · M
+- **Owns:** `src/app/components/receipts/`
+- **Depends on:** S12.0 (types). It can mock `usePreparedPdf` via props.
+- **Components**, all prop-driven, with callbacks for actions:
+  - `PeriodKindTabs`, `PeriodList` (B.1), `ExcludedNote`;
+  - `ReceiptList` + `ReceiptRow` (B.2), `IssueReceiptSheet` (C, modes `issue | reissue`), `PayerFields`, `LineEditor`;
+  - `ReceiptSheet` (D, with an `adminSlot` render prop for F's extras), `StatusPill`;
+  - `useRememberedPayer()` (localStorage `bcq.receipt-payer.v1`, plus a `clearRememberedPayer()` export).
+- **Tests first (Testing Library):** every copy string in §8.1 C–D appears exactly; Issue is disabled until the name is valid; an invalid personnummer shows `Check the personnummer`; a description over 120 characters is blocked; the remember toggle writes and clears storage; the reissue-mode helper text; the Save button is disabled with `Preparing…` while status is `preparing`; axe has no violations; touch targets are ≥ 44 px (class assertions per the existing UI tests).
+
+### S12.5 Receipts worker API · L · high tier
+- **Owns:** `src/worker/receipts/`
+- **Depends on:** S12.1, S12.2.
+- **Tests first (workers-pool against Postgres):**
+  1. the authz matrix for every route × {member, other member, admin, inactive member, pending, signed out} (another member's receipt → 404);
+  2. flags off → 404;
+  3. the issue happy path, with snapshot fields equal to the preview;
+  4. an idempotent replay returns the same receipt with no second number;
+  5. `preview_stale` after a new payment lands between preview and issue;
+  6. **20 concurrent issues** for 20 different members → numbers `20270001…20270020` contiguous, with no gaps or duplicates;
+  7. **two concurrent issues** for the same member and period → exactly one succeeds and the other gets 409, with no number burned;
+  8. year rollover by the Clock: issuing at 23:59 Stockholm on Dec 31 gives `2026xxxx`, and at 00:01 gives `20270001`;
+  9. reissue: the old receipt becomes `replaced`, its entries go inactive, the new one has the same entries and a new number; reissuing a replaced receipt → 409;
+  10. void frees the entries for a new statement;
+  11. needs review: reverse a covered charge → flagged in the member and admin lists; `keep` with a stale hash → 409; with the current hash → cleared;
+  12. an admin issuing for a member → one inbox row, **zero** `outbound_push` rows; a self-issue → no inbox row;
+  13. `receipt_details_missing` when orgNr is blank;
+  14. no personnummer appears in `audit_log`;
+  15. already covered by S12.0 in `privacy.db.test.ts` (erasure keeps receipts unchanged; the export includes them). Don't duplicate it;
+  16. receipt immutability: the service has no code path that updates `lines`, `total_sek`, `payer_*`, `number` or `layout_version` (static test over the module's SQL builders, like `production-wiring.test.ts`);
+  17. `GET /me/receipts/:id` for a replaced or voided receipt returns 410 `receipt_not_active` whose body contains no `lines`, `payer` or `recipient`; `GET /admin/receipts/:id` returns the full `AdminReceiptView` for any status (⚑4);
+  18. a new receipt's `layout_version` equals `CURRENT_LAYOUT_VERSION`, and reissue stamps the *current* version, not the old receipt's.
+- Do: §6 exactly. Keep every transaction short; one ledger read per request.
+
+### S12.6 Member receipts screens · M
+- **Owns:** `src/app/routes/money/receipts/`, `src/app/routes/money/MoneyPage.tsx`, `src/app/routes/money/money.css`, `src/app/routes/money/money.test.tsx`, `src/app/routes/auth/SignOutPage.tsx`
+- **Depends on:** S12.3, S12.4, S12.5. Gate H3 must pass before merge.
+- **Tests first:** the `/money` GroupedList shows 3 rows and the Receipts row is hidden when the flag is off; `/money/receipts` loads periods and receipts; the issue flow (mocked API) ends on the Receipt sheet; `preview_stale` re-fetches and keeps the payer fields; reissue sends the new descriptions; Past Receipts rows have no Save button, a replaced row opens the new receipt and a voided row is not tappable; a 410 on open closes the sheet with `This receipt is no longer valid.`; offline shows the existing offline badge plus `Try Again` (follow #206 phase 1); sign-out clears `bcq.receipt-payer.v1`.
+- Do: §8.1 A–D, using a `receiptsApi.ts` client in this folder, an `Idempotency-Key` per submit attempt (same pattern as `MemberClaimsPage`), and `usePreparedPdf` from S12.3.
+
+### S12.7 Admin receipts register & issue-for-member · M
+- **Owns:** `src/app/routes/admin/money/receipts/` (except `bulk/`), `src/app/routes/admin/money/AdminBalances.tsx`, `src/app/routes/admin/money/AdminMemberLedger.tsx`, `src/app/routes/admin/money/AdminMoney.test.tsx`, `src/app/routes/admin/money/money.css`
+- **Depends on:** S12.3, S12.4, S12.5.
+- **Tests first:** the Receipts nav row shows the needs-review count; the filter default switches by count; search filters (including by exact number); the admin sheet for a replaced or voided receipt shows the read-only content and banner but no Save/Download, Fix Details or overflow; the void confirm requires a reason and calls the API; Keep As Is sends `stateHash`; the member-ledger `Receipt` button opens the period sheet for that member and does **not** prefill from localStorage; on mobile the register shows `Open on a computer` for Bulk.
+- Do: §8.2 E–F, with `receiptsAdminApi.ts` in this folder (S12.8 imports it).
+
+### S12.8 Bulk receipts + ZIP (desktop) · M
+- **Owns:** `src/app/routes/admin/money/receipts/bulk/`
+- **Depends on:** S12.7 (stack on it). `chore/pdf-deps` must already be on main.
+- **Tests first:** CSV parsing with errors (unknown email, bad personnummer, duplicate); the review statuses; a sequential run with idempotency keys of the form `bulk-receipt:{kind}:{key}:{memberId}`; a re-run reports replays as already issued; Retry Failed only retries failures; the ZIP contains N correctly named PDFs; below 768 px it shows `Open on a Computer`.
+- Do: §8.2 G.
+
+### S12.9 E2E, docs, device QA checklist · S
+- **Owns:** `tests/e2e/receipts.spec.ts`, `docs/areas/receipts.md`, `docs/LAUNCH.md`, `docs/STATUS.md`, `docs/areas/ledger.md`
+- **Depends on:** S12.6, S12.7, S12.8.
+- **Tests first:** Playwright on Desktop, iPhone/WebKit and Android:
+  - seed the ledger **deterministically through the API and the X-Test-Now clock** (never by clicking through screens; see the project memory on flaky click-through setups);
+  - member: issue a calendar-year receipt → download → check `%PDF` magic bytes and the filename;
+  - admin: void it → the member sees `Voided` with no Save button;
+  - member: a new statement includes the freed items;
+  - axe pass on all 3 new routes.
+- Do: complete the area doc (routes, rules and error codes from §6, plus the §7.5 freeze rule), add §8.3 to LAUNCH, update STATUS and add a cross-link in the ledger doc.
+- In `docs/areas/receipts.md`, add a **Manual privacy requests** section for admins:
+  - **Access request:** the member's receipts are in the `receipts` array of their export.
+  - **Deletion request:** erasing the member leaves issued receipts unchanged (7-year bookkeeping retention, DECISIONS ⚑1). Say so when replying to the member.
+
+---
+
 ## Execution protocol
 1. **Contracts first.** W0 and W1 merge before W2 starts. After that, the schema, interfaces, registries and dependencies change only through a "contract change" PR reviewed by the integrator/root agent.
 2. **Branching:** merge to main behind flags. Stack PRs only on a single parent.
@@ -613,7 +754,8 @@ Login is off the critical path. From W2 on, stories use the **test-identity over
 | 8. Reminders, mute, frequency | S6.3, S6.4, S6.5a/b, S6.6 |
 | 9. Polls + images | S9.1, S9.2 |
 | Bookkeeping (manager.io) | S5.6 |
-| Privacy / 7-year retention | S2.5 |
+| Privacy / 7-year retention | S2.5, S12.0 |
+| Receipts (Kvitto) for paid fees | S12.0–S12.9 |
 | Free-tier ops | S0.5, S0.7, S6.4 |
 
-**Total: 12 epics, 48 stories (47 in bolt-club-hq + R1 in roster-generator). Critical path 9.**
+**Total: 13 epics, 58 stories (57 in bolt-club-hq + R1 in roster-generator). Critical path 9.** E12 (receipts, 10 stories) was added 2026-12-17.

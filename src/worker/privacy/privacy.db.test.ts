@@ -26,6 +26,8 @@ import {
   pollOption,
   pollVote,
   pushSubscription,
+  receipt,
+  receiptEntry,
   reminderRule,
   rsvp,
   series,
@@ -73,6 +75,12 @@ const EXPORT_TABLE_SPEC: Record<string, { exportKey: string; excludedColumns: re
     notification_send_log: { exportKey: "notificationSendLogs", excludedColumns: [] },
     poll_vote: { exportKey: "pollVotes", excludedColumns: [] },
     audit_log: { exportKey: "auditLogs", excludedColumns: [] },
+    // S12: receipts are kept through erasure (7-year bookkeeping retention) and exported in
+    // every status; admin actor references and the idempotency key are left out.
+    receipt: {
+      exportKey: "receipts",
+      excludedColumns: ["issuedBy", "statusChangedBy", "reviewAckBy", "idempotencyKey"],
+    },
   };
 
 const NON_PII_TABLES = new Set([
@@ -88,6 +96,9 @@ const NON_PII_TABLES = new Set([
   "poll",
   "poll_option",
   "domain_event_outbox",
+  // S12: links receipts to ledger rows (amounts only) and the per-year number counter.
+  "receipt_entry",
+  "receipt_number_seq",
 ]);
 
 const SENSITIVE_PII_COLUMNS = new Set([
@@ -337,6 +348,41 @@ describe("privacy: export, erasure, retention (S2.5)", () => {
       after: JSON.stringify({ displayName: m.displayName, email: `${suffix}@example.com` }),
       at: new Date("2027-05-06T10:00:00.000Z"),
     });
+    const receiptCharge = await makeLedgerEntry(t.db, m.id, {
+      amountSek: 160,
+      reason: "club_fee",
+      idempotencyKey: `receipt_charge_${suffix}`,
+    });
+    // Receipts only cover paid charges, and this keeps the member's net balance unchanged.
+    await makeLedgerEntry(t.db, m.id, {
+      amountSek: -160,
+      kind: "payment",
+      reason: "payment",
+      idempotencyKey: `receipt_payment_${suffix}`,
+    });
+    await t.db.insert(receipt).values({
+      id: `rcp_${suffix}`,
+      number: `R-${suffix}`,
+      memberId: m.id,
+      periodKind: "calendar_year",
+      periodKey: "2027",
+      periodLabel: "Kalenderår 2027",
+      issuedAt: new Date("2027-05-07T10:00:00.000Z"),
+      issuedBy: adminId,
+      payerName: `Payer ${suffix}`,
+      payerAddress: `Kvittogatan ${suffix}`,
+      personnummer: "19900101-1234",
+      recipientSnapshot: { orgName: "BOLT Idrottsförening" },
+      lines: [{ description: "Medlemsavgift", unitPriceSek: 160, quantity: 1, sumSek: 160 }],
+      totalSek: 160,
+      layoutVersion: 1,
+      idempotencyKey: `receipt_key_${suffix}`,
+    });
+    await t.db.insert(receiptEntry).values({
+      receiptId: `rcp_${suffix}`,
+      ledgerEntryId: receiptCharge.id,
+      amountSek: 160,
+    });
   }
 
   describe("GET /me/export", () => {
@@ -399,6 +445,8 @@ describe("privacy: export, erasure, retention (S2.5)", () => {
       expect(serialized).toContain("https://push.example.com/target1");
       expect(serialized).toContain("BoltUA/target1");
       expect(serialized).toContain("Claim note target1");
+      expect(serialized).toContain("Kvittogatan target1");
+      expect(serialized).not.toContain("receipt_key_target1");
       expect(serialized).not.toContain("other2");
       expect(serialized).not.toContain("pub_target1");
       expect(serialized).not.toContain("auth_target1");
@@ -509,6 +557,15 @@ describe("privacy: export, erasure, retention (S2.5)", () => {
         .from(ledgerEntry);
       const sumBefore = sumBeforeRow?.sum;
       const countBefore = countBeforeRow?.count;
+      const receiptsBefore = await t.db
+        .select()
+        .from(receipt)
+        .where(eq(receipt.memberId, target.id));
+      const receiptEntriesBefore = await t.db
+        .select()
+        .from(receiptEntry)
+        .where(eq(receiptEntry.receiptId, "rcp_alice"));
+      expect(receiptsBefore).toHaveLength(1);
 
       const res = await call(admin.clerkUserId, "POST", `/admin/members/${target.id}/erase`);
       expect(res.status).toBe(200);
@@ -596,6 +653,14 @@ describe("privacy: export, erasure, retention (S2.5)", () => {
         .from(ledgerEntry);
       expect(sumAfterRow?.sum).toBe(sumBefore);
       expect(countAfterRow?.count).toBe(countBefore);
+
+      // S12 ⚑1: issued receipts are kept unchanged through erasure (bookkeeping retention).
+      expect(await t.db.select().from(receipt).where(eq(receipt.memberId, target.id))).toEqual(
+        receiptsBefore,
+      );
+      expect(
+        await t.db.select().from(receiptEntry).where(eq(receiptEntry.receiptId, "rcp_alice")),
+      ).toEqual(receiptEntriesBefore);
 
       // Erased member can no longer export or authenticate.
       expect((await call(originalClerkId, "GET", "/me/export")).status).toBe(401);

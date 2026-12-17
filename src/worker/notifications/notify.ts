@@ -8,8 +8,12 @@ import { isCategory, resolveLink } from "./links";
 import { defaultPolicies, runPolicyChain, type NotificationPolicy } from "./policy";
 import { markPushDue } from "./push-cron";
 
-/** `NotifyPort` input plus an optional in-app deep link (default: the category's screen). */
-export type NotifyInput = Parameters<NotifyPort["notify"]>[0] & { link?: string };
+/**
+ * `NotifyPort` input plus an optional in-app deep link (default: the category's screen) and
+ * `push` (default true). `push: false` writes the inbox row only: no policy chain and no
+ * `outbound_push` row (S12.0; admin-issued receipts use it).
+ */
+export type NotifyInput = Parameters<NotifyPort["notify"]>[0] & { link?: string; push?: boolean };
 
 export interface NotifyDeps {
   /** Pass a transaction to make the notification commit or roll back with the caller's work. */
@@ -63,6 +67,7 @@ export function createNotifyPort(deps: NotifyDeps): { notify(input: NotifyInput)
           .onConflictDoNothing({ target: notification.idempotencyKey })
           .returning({ id: notification.id });
         if (inserted.length === 0) return;
+        if (input.push === false) return;
 
         // A savepoint keeps a failing policy query from aborting the inbox write.
         const decision = await tx

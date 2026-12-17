@@ -15,6 +15,7 @@ import {
   paymentClaim,
   pollVote,
   pushSubscription,
+  receipt,
   rsvp,
   seriesCaptain,
   seriesDiscountEligible,
@@ -34,7 +35,9 @@ function parseJsonOrRaw(text: string | null): unknown {
 /**
  * Exports all personal and membership data held for `memberId` across every PII table
  * in `db/schema/` (PLAN §16, GDPR Art. 15). Never includes other members' data, admin
- * actor references (`grantedBy`, `decidedBy`, `createdBy`), or Web Push cryptographic `keys`.
+ * actor references (`grantedBy`, `decidedBy`, `createdBy`, and receipt `issuedBy`,
+ * `statusChangedBy`, `reviewAckBy`), receipt idempotency keys, or Web Push `keys`.
+ * Receipts are exported in every status (S12, RECEIPTS-PLAN §6.1).
  */
 export async function exportMemberData(db: Db, clock: Clock, memberId: string) {
   const [m] = await db.select().from(member).where(eq(member.id, memberId));
@@ -57,6 +60,7 @@ export async function exportMemberData(db: Db, clock: Clock, memberId: string) {
     notificationSendLogs,
     pollVotes,
     auditLogs,
+    receipts,
   ] = await Promise.all([
     db
       .select({
@@ -272,6 +276,33 @@ export async function exportMemberData(db: Db, clock: Clock, memberId: string) {
         ),
       )
       .orderBy(asc(auditLog.at), asc(auditLog.id)),
+
+    db
+      .select({
+        id: receipt.id,
+        number: receipt.number,
+        memberId: receipt.memberId,
+        periodKind: receipt.periodKind,
+        periodKey: receipt.periodKey,
+        periodLabel: receipt.periodLabel,
+        issuedAt: receipt.issuedAt,
+        status: receipt.status,
+        replacesReceiptId: receipt.replacesReceiptId,
+        statusChangedAt: receipt.statusChangedAt,
+        voidReason: receipt.voidReason,
+        reviewAckHash: receipt.reviewAckHash,
+        reviewAckAt: receipt.reviewAckAt,
+        payerName: receipt.payerName,
+        payerAddress: receipt.payerAddress,
+        personnummer: receipt.personnummer,
+        recipientSnapshot: receipt.recipientSnapshot,
+        lines: receipt.lines,
+        totalSek: receipt.totalSek,
+        layoutVersion: receipt.layoutVersion,
+      })
+      .from(receipt)
+      .where(eq(receipt.memberId, memberId))
+      .orderBy(asc(receipt.issuedAt), asc(receipt.id)),
   ]);
 
   return {
@@ -314,5 +345,6 @@ export async function exportMemberData(db: Db, clock: Clock, memberId: string) {
       after: parseJsonOrRaw(row.after),
       at: row.at,
     })),
+    receipts,
   };
 }

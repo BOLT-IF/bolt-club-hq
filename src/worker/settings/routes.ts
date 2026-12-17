@@ -40,6 +40,14 @@ async function loadSettings(db: Db | Tx): Promise<ClubSettingsValue> {
     defaults: orElse<ClubSettingsValue["defaults"]>(row.defaults, {}),
     accountCodes: orElse<ClubSettingsValue["accountCodes"]>(row.accountingAccountCodes, {}),
     rosterAppUrl: row.rosterAppUrl,
+    receipt: {
+      orgName: row.receiptOrgName,
+      orgNr: row.receiptOrgNr,
+      addressLine1: row.receiptAddressLine1,
+      addressLine2: row.receiptAddressLine2,
+      email: row.receiptEmail,
+      reference: row.receiptReference,
+    },
   };
 }
 
@@ -56,7 +64,8 @@ export default new Hono<AppEnv>()
   .get("/admin/settings", requireGuard("admin"), async (c) => c.json(await loadSettings(c.var.db)))
   .put("/admin/settings", requireGuard("admin"), async (c) => {
     const raw: unknown = await c.req.json().catch(() => undefined);
-    const parsed = validateSettingsInput(raw);
+    const current = await loadSettings(c.var.db);
+    const parsed = validateSettingsInput(raw, current.receipt);
     if (!parsed.ok) return c.json({ error: "validation", fields: parsed.errors }, 400);
 
     const next = parsed.value;
@@ -74,6 +83,12 @@ export default new Hono<AppEnv>()
         defaults: next.defaults,
         accountingAccountCodes: next.accountCodes,
         rosterAppUrl: next.rosterAppUrl,
+        receiptOrgName: next.receipt.orgName,
+        receiptOrgNr: next.receipt.orgNr,
+        receiptAddressLine1: next.receipt.addressLine1,
+        receiptAddressLine2: next.receipt.addressLine2,
+        receiptEmail: next.receipt.email,
+        receiptReference: next.receipt.reference,
       };
       await tx
         .insert(clubSettings)

@@ -25,6 +25,44 @@ interface Settings {
   defaults: Record<string, number>;
   accountCodes: Record<string, string>;
   rosterAppUrl: string | null;
+  receipt: Receipt;
+}
+
+interface Receipt {
+  orgName: string;
+  orgNr: string;
+  addressLine1: string;
+  addressLine2: string;
+  email: string;
+  reference: string;
+}
+
+/** [key, label, placeholder] for the receipt recipient inputs, in display order. */
+const RECEIPT_FIELDS = [
+  ["orgName", "Organisation Name", "BOLT Idrottsförening"],
+  ["orgNr", "Org. Number", "123456-7890"],
+  ["addressLine1", "Address Line 1", "Street 1"],
+  ["addressLine2", "Address Line 2", "City 123 45"],
+  ["email", "Email", "name@example.se"],
+  ["reference", "Our Reference", "Full name"],
+] as const;
+
+/** Mirrors the worker rules (src/worker/settings/validation.ts); the server stays the authority. */
+function validateReceiptForm(f: Form): Record<string, string> {
+  const out: Record<string, string> = {};
+  const get = (k: string) => (f[`receipt.${k}`] ?? "").trim();
+  const length = (k: string, message: string) => {
+    if (get(k).length < 1 || get(k).length > 80) out[`receipt.${k}`] = message;
+  };
+  length("orgName", "Enter the organisation name (up to 80 characters)");
+  if (!/^\d{6}-\d{4}$/.test(get("orgNr"))) out["receipt.orgNr"] = "Use the format 123456-7890";
+  length("addressLine1", "Enter address line 1 (up to 80 characters)");
+  length("addressLine2", "Enter address line 2 (up to 80 characters)");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(get("email")) || get("email").length > 254) {
+    out["receipt.email"] = "Enter a valid email address";
+  }
+  length("reference", "Enter the reference (up to 80 characters)");
+  return out;
 }
 
 type Form = Record<string, string>;
@@ -61,6 +99,7 @@ function toForm(s: Settings): Form {
     clubFeeSpringSek: String(s.clubFeeSpringSek ?? 85),
     rosterAppUrl: s.rosterAppUrl ?? "",
   };
+  for (const [key] of RECEIPT_FIELDS) form[`receipt.${key}`] = s.receipt[key];
   for (const [key] of DEFAULT_FIELDS) form[`default.${key}`] = String(s.defaults[key] ?? "");
   for (const [key] of CODE_FIELDS) form[`code.${key}`] = s.accountCodes[key] ?? "";
   return form;
@@ -101,6 +140,9 @@ function toBody(f: Form): unknown {
     defaults,
     accountCodes,
     rosterAppUrl: blank(f.rosterAppUrl) ? null : f.rosterAppUrl,
+    receipt: Object.fromEntries(
+      RECEIPT_FIELDS.map(([key]) => [key, (f[`receipt.${key}`] ?? "").trim()]),
+    ),
   };
 }
 
@@ -176,6 +218,12 @@ export default function SettingsPage() {
   async function onSubmit(event: SyntheticEvent) {
     event.preventDefault();
     if (!form) return;
+    const receiptErrors = validateReceiptForm(form);
+    if (Object.keys(receiptErrors).length > 0) {
+      setErrors(receiptErrors);
+      toast.show("Check the highlighted fields", "danger");
+      return;
+    }
     setSaving(true);
     setErrors({});
     try {
@@ -326,6 +374,25 @@ export default function SettingsPage() {
                 <p className="bcq-settings-field__error">{errors.paymentInstructions}</p>
               ) : null}
             </div>
+          </div>
+        </section>
+
+        <section className="bcq-settings-section" aria-labelledby="settings-sec-receipt">
+          <h2 id="settings-sec-receipt" className="bcq-settings-section__label">
+            Receipt Details
+          </h2>
+          <div className="bcq-card bcq-settings-card">
+            <p className="bcq-settings-field__hint">
+              Printed as the recipient on every new receipt. Existing receipts keep the details they
+              were issued with.
+            </p>
+            {RECEIPT_FIELDS.map(([key, label, placeholder]) =>
+              field(`receipt.${key}`, label, {
+                placeholder,
+                type: key === "email" ? "email" : "text",
+                tabular: key === "orgNr",
+              }),
+            )}
           </div>
         </section>
 

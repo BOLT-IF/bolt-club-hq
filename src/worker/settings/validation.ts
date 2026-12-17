@@ -6,6 +6,7 @@ import {
   type DefaultKey,
   type QuietHours,
 } from "./model";
+import type { ReceiptRecipient } from "../../domain/receipts/types";
 
 export type FieldErrors = Record<string, string>;
 export type ValidationResult =
@@ -105,7 +106,10 @@ function wholeNumber(v: unknown, min: number, max: number): number | undefined {
 }
 
 /** Validates and normalises a PUT body. Errors are keyed by dotted field path. */
-export function validateSettingsInput(input: unknown): ValidationResult {
+export function validateSettingsInput(
+  input: unknown,
+  currentReceipt: ReceiptRecipient = DEFAULT_SETTINGS.receipt,
+): ValidationResult {
   if (!isRecord(input)) return { ok: false, errors: { body: "Send a JSON object" } };
   const errors: FieldErrors = {};
 
@@ -153,6 +157,8 @@ export function validateSettingsInput(input: unknown): ValidationResult {
     else errors.rosterAppUrl = "Enter an https:// address without a query or #fragment";
   }
 
+  const receipt = validateReceipt(input.receipt, currentReceipt, errors);
+
   if (Object.keys(errors).length > 0) return { ok: false, errors };
   return {
     ok: true,
@@ -167,8 +173,66 @@ export function validateSettingsInput(input: unknown): ValidationResult {
       defaults,
       accountCodes,
       rosterAppUrl,
+      receipt,
     },
   };
+}
+
+const ORG_NR = /^\d{6}-\d{4}$/;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const RECEIPT_FIELDS: {
+  key: keyof ReceiptRecipient;
+  check: (v: string) => boolean;
+  message: string;
+}[] = [
+  {
+    key: "orgName",
+    check: (v) => v.length >= 1 && v.length <= 80,
+    message: "Enter the organisation name (up to 80 characters)",
+  },
+  { key: "orgNr", check: (v) => ORG_NR.test(v), message: "Use the format 123456-7890" },
+  {
+    key: "addressLine1",
+    check: (v) => v.length >= 1 && v.length <= 80,
+    message: "Enter address line 1 (up to 80 characters)",
+  },
+  {
+    key: "addressLine2",
+    check: (v) => v.length >= 1 && v.length <= 80,
+    message: "Enter address line 2 (up to 80 characters)",
+  },
+  {
+    key: "email",
+    check: (v) => v.length <= 254 && EMAIL.test(v),
+    message: "Enter a valid email address",
+  },
+  {
+    key: "reference",
+    check: (v) => v.length >= 1 && v.length <= 80,
+    message: "Enter the reference (up to 80 characters)",
+  },
+];
+
+/** A partial block merges over the saved values; an omitted block keeps them. */
+function validateReceipt(
+  v: unknown,
+  current: ReceiptRecipient,
+  errors: FieldErrors,
+): ReceiptRecipient {
+  if (v === undefined) return current;
+  if (!isRecord(v)) {
+    errors.receipt = "Send the receipt details as an object";
+    return current;
+  }
+  const out = { ...current };
+  for (const { key, check, message } of RECEIPT_FIELDS) {
+    if (v[key] === undefined) continue;
+    const value = typeof v[key] === "string" ? v[key].trim() : null;
+    if (value !== null && check(value)) out[key] = value;
+    else errors[`receipt.${key}`] = message;
+  }
+  return out;
 }
 
 function validateBank(v: unknown, errors: FieldErrors): BankDetails | null {

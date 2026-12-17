@@ -588,7 +588,7 @@ Login is off the critical path. From W2 on, stories use the **test-identity over
 
 ## E12: Receipts (Kvitto)
 
-Full spec: [`docs/plans/RECEIPTS-PLAN-v5.md`](./plans/RECEIPTS-PLAN-v5.md) (section numbers below refer to it). Approved by Ashok 2026-12-17. Flag `FLAG_RECEIPTS` (off until gates H2 and H4 pass).
+Full spec: [`docs/plans/RECEIPTS-PLAN-v6.md`](./plans/RECEIPTS-PLAN-v6.md) (section numbers below refer to it). Approved by Ashok 2026-12-17. Flag `FLAG_RECEIPTS` (off until gates H2 and H4 pass).
 
 ```
 W0  S12.0 contract (integrator) · chore/pdf-deps (blocked on H1)

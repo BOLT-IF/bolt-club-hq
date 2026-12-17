@@ -22,6 +22,7 @@ A receipt is kept for seven years and **redrawn from its snapshot on every downl
 |---|---|
 | `draw.ts` | `drawReceiptPdf(snapshot, { loadAssets? })`: checks `status` and `layoutVersion`, dispatches to a layout |
 | `layouts/index.ts`, `layouts/v1.ts` | version → drawing function; the frozen v1 drawing code |
+| `engine.ts` | loads pdf-lib and fontkit once, together, on first use (memoised) |
 | `assets.ts` | `AssetLoader` seam: the browser fetches `/receipts/<path>` (cached in memory); Node tests read `public/receipts/` from disk |
 | `filename.ts`, `savePdf.ts`, `zip.ts` | `receiptFilename`, `savePdf` (share sheet or download, §7.4), `zipPdfs` (fflate, level 0) |
 | `usePreparedPdf.ts` | hook that pre-draws the PDF so the Save button can call `savePdf` synchronously inside the tap |
@@ -38,13 +39,17 @@ To fetch them again: `gh release download 3.052R -R adobe-fonts/source-sans -p '
 
 ## Regenerating the logo
 
-`public/receipts/v1/logo.png` is KvittoMaker's `assets/logo.png` scaled to 576 px (drawn 144 pt wide, i.e. 288 dpi), at most 80 KB:
+`public/receipts/v1/logo.png` is KvittoMaker's `assets/logo.png` **trimmed to the visible mark** (the original is a 1024 px square with about 30% transparent padding), resized to 576 px wide and saved as a 256-colour PNG, at most 80 KB. The layout draws it 78 pt wide so the mark lines up with the text margin. With `sharp`:
 
-```sh
-sips -Z 576 ../kvittoMaker/assets/logo.png --out public/receipts/v1/logo.png
+```js
+// node trim-logo.cjs  (sharp is in node_modules)
+require("sharp")("../kvittoMaker/assets/logo.png")
+  .trim({ threshold: 10 }).resize({ width: 576 })
+  .png({ compressionLevel: 9, palette: true, quality: 95, colours: 256, effort: 10, dither: 0.5 })
+  .toFile("public/receipts/v1/logo.png");
 ```
 
-Never overwrite the v1 logo with a different picture; a new logo is `public/receipts/v2/logo.png`.
+(`sips -Z` cannot trim transparency; a plain resize leaves the padding and is over the size limit once trimmed.) Never overwrite the v1 logo with a different picture; a new logo is `public/receipts/v2/logo.png`.
 
 ## Regenerating the golden files (new layout versions only)
 

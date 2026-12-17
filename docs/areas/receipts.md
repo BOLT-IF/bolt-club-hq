@@ -40,8 +40,8 @@ The PDF is drawn in the browser with `pdf-lib` from the frozen `ReceiptSnapshot`
   - `usePreparedPdf(snapshot)` → `{ status: "preparing" | "ready" | "error", bytes, filename, retry }`.
 - **Save inside the tap (§7.4).** Pre-generate with `usePreparedPdf` when the sheet opens, show `Preparing…` until `status === "ready"`, then call `savePdf` **synchronously** in the click handler. Awaiting anything between the tap and `navigator.share` makes iOS reject the share.
 - **Layout freeze (D22).** `layouts/v1.ts`, `public/receipts/v1/` and `golden/v1/` never change once merged; any visual change is a new version (see the README). `golden.test.ts` requires byte equality.
-- **pdf-lib and fontkit are lazy.** They load with `import()` the first time a PDF is drawn. Measured on the S12.3 build: `pdf-lib` chunk 163 KB gzip, fontkit chunk 329 KB gzip, `pako` 14 KB gzip, the layout 3 KB. The lazy chunks together are about 509 KB gzip and are only downloaded on first use. The entry chunk is unchanged.
-- **Assets** (`public/receipts/v1/`): Source Sans 3 Regular and Bold (OFL.txt alongside) and the logo. The browser fetches `/receipts/v1/...` and keeps them in memory. They must not be precached by the service worker.
+- **pdf-lib and fontkit are lazy, loaded once and together** (`engine.ts`), the first time a PDF is drawn, so only when a receipt sheet opens: never when the list or `/money` loads. Accepted budget (DECISIONS 2026-12-17): about 510 KB gzip of JS (`pdf-lib` 164 KB, fontkit 329 KB, `pako` 14 KB, layout 3 KB) plus about 463 KB of fonts and logo, so roughly 973 KB gzip (791 KB brotli) once, cached afterwards. The entry chunk is unchanged.
+- **Assets** (`public/receipts/v1/`): Source Sans 3 Regular and Bold (OFL.txt alongside) and the logo (trimmed to the mark, drawn 78 pt wide). The browser fetches `/receipts/v1/...` and keeps them in memory. They must not be precached by the service worker.
 - **Tests** run in jsdom/node under the `ui` project and load assets from disk via `loadAssetsFromDisk` (`test-support.ts`); `extractPdfText` reads text back out of a PDF through its ToUnicode maps.
 
 ## Rules already in force

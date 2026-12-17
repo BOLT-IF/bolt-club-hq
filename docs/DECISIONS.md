@@ -19,22 +19,32 @@ Answers from the integrator while building `src/app/components/receipts/` (plan 
 ## 2026-12-17 · S12.2 receipt block merge semantics
 `PUT /admin/settings` treats `receipt` as a partial: omitted block or omitted fields keep the saved values (other settings fields remain full-replace). Empty or invalid receipt fields are rejected (400, `receipt.<field>`), never nulled, because the columns are NOT NULL. The Org. Number input is plain text (no numeric keypad) since it contains a hyphen. Endpoints are `/admin/settings` (the story text says `/settings`).
 ## 2026-12-17: S12.3 receipt PDF layout v1 — measurements the plan left open
+## 2026-12-17: S12.3 receipt PDF layout v1 — measurements, pagination and bundle budget
 
-- **Decision (S12.3 agent; items 1-2 are the layout arithmetic and are awaiting integrator confirmation):** plan §7.3 is followed as written except where its numbers cannot all be true at once.
-  1. **Row padding is 6 pt in total (3 pt above and 3 pt below the text),** for body rows and the header row. Read as 6 pt above *and* below, a row is 25.5 pt, and with a 144 pt logo only about 30-35 rows fit on two pages, so S12.3 test 3 ("40 lines → 2 pages") could not hold.
-  2. **Totals space is reserved only for the last row.** Other rows may use the page down to the 72 pt margin; the last row must fit above `margin + totals height + 30 pt gap`, otherwise it moves to a new page together with the totals. The totals are never alone on a page, and earlier pages are not left half empty. A 40-line receipt is 2 pages.
+- **Decision (S12.3 agent; items 1-2 ruled by the integrator, 2026-12-17):** plan §7.3 is followed as written, with these measurements where it left numbers open.
+  1. **Row padding is 6 pt above and 6 pt below the text** (a 25.5 pt row), header row included. That is KvittoMaker's 8 px top and bottom. Fidelity to `ex1.pdf` / `ex2.pdf` matters more than page count.
+  2. **Pagination:** totals space is reserved only for the *last* row. Other rows use the page down to the 72 pt margin. If the last row and the totals do not both fit, the last row moves to a new page together with the totals, so the totals are never orphaned and no page holds only the repeated header row. Every page after the first repeats the header row; footer `Sida n av N` (N = actual page count) on every page of a multi-page receipt. Realistic receipts have 1-6 grouped lines, so pagination is a safety net. **S12.3 test #3** is therefore: the 40-line fixture paginates (3 pages), later pages repeat the header, totals and `Summa` sit only on the last page, each footer reads `Sida n av 3`. The golden keeps the name `forty-lines.pdf`.
   3. **Optional lines are skipped when empty** (recipient address line 2, e-mail, reference; payer address, personnummer), so no blank gaps are printed.
-  4. **Payer address may hold newlines;** each is one printed line. Long text wraps by words, a single over-long word is broken by characters.
-  5. **Numeric columns** (À pris, Antal) have an 8 pt right gutter. Summa and the totals block align to the right margin.
-  6. **Totals block (right 80%):** the "Summa  {total}" cell sits on the right, vertically centred on the 32 pt Betald chevron.
-  7. **Header block is vertically centred against the logo**, as in KvittoMaker (flex `align-items: center`). The title is 24 pt Bold, the meta lines 10 pt.
+  4. **Payer address may hold newlines;** each is one printed line (the server allows at most 3). Long text wraps by words; a single over-long word is broken by characters.
+  5. **Numeric columns** (À pris, Antal) have an 8 pt right gutter. Summa and the totals block are flush to the right margin.
+  6. **Totals block (right 80%):** `Summa  {total}` sits on the right, vertically centred on the 32 pt Betald chevron. The chevron reads `Betald` (no "med Swish").
+  7. **Header block is vertically centred against the logo,** as in KvittoMaker (flex `align-items: center`). Title 24 pt Bold, meta lines 10 pt.
   8. **Source Sans 3 Bold stands in for the Matteo SemiBold labels** (one extra weight is not worth another 430 KB asset).
+  9. **Logo:** the `logo.png` from KvittoMaker is a 1024 px square with about 30% transparent padding on each side. v1 uses it trimmed to the visible mark (558 × 510 px at source), resized to 576 px wide, 8-bit palette PNG, 60 KB, drawn **78 pt wide** (the mark is the same size as in the padded 144 pt original) so it lines up with the left text margin like `ex1.pdf`. Plan §7.1's "144 pt wide" refers to the padded original.
 - **Determinism:** pdf-lib draws random suffixes for font, image and graphics-state names (`Math.random`). Layout v1 replaces `doc.context.addRandomSuffix` with a counter, so the same snapshot gives byte-identical bytes. `PDFDocument.create({ updateMetadata: false })` stops pdf-lib stamping its own producer and dates.
 - **Asset seam:** `drawReceiptPdf(snapshot, { loadAssets })`. A layout asks for `v1/fonts/...` and `v1/logo.png` relative to `public/receipts/`; the browser default is a cached `fetch('/receipts/...')`, Node tests pass `loadAssetsFromDisk` (`test-support.ts`). Paths carry the layout version (§7.5).
 - **Fonts:** Source Sans 3 `3.052R` Regular and Bold TTF from the official `adobe-fonts/source-sans` release, plus its licence text as `OFL.txt`. Glyph coverage of `å ä ö Å Ä Ö é À °` is tested.
 - **Zip determinism:** `zipPdfs` stamps a fixed mtime on every entry and renames duplicate file names (`name (2).pdf`) rather than silently overwriting.
 - **Golden files** are generated once with `GENERATE_GOLDEN=1 npx vitest run --project ui src/app/lib/receipt-pdf/generate-golden.test.ts`, which refuses to overwrite an existing file.
-- **Service worker:** `vite.config.ts` precaches `**/*.png`, so `public/receipts/v1/logo.png` would be precached, against §7.1. S12.3 does not own `vite.config.ts`; the integrator adds `receipts/**` to `injectManifest.globIgnores`.
+- **Service worker:** `vite.config.ts` precached `**/*.png`, which would include `public/receipts/v1/logo.png` against §7.1. The integrator fixed it in #232 (`receipts/**` in `injectManifest.globIgnores`); S12.3 does not touch it.
+- **Accepted bundle budget (integrator, 2026-12-17):** pdf-lib needs fontkit for custom fonts, so there is no smaller route, and `@pdf-lib/fontkit` `fontkit.es` is already the only (full) ES build it ships; embedding TTFs without fontkit is not possible. Both libraries load **once, together, and only when a PDF is first drawn** (`engine.ts`: one memoised `Promise.all` of two `import()`s, started from `drawReceiptPdf`, i.e. when a receipt sheet opens). Merely importing `receipt-pdf`, or loading `/money/receipts`, fetches none of it. Accepted: about 510 KB gzip one-time on the first receipt, cached by the browser afterwards, on a rare screen. Measured (gzip -9 of the build; brotli, which Cloudflare serves, in brackets):
+  - `pdf-lib` chunk (`es-*.js`): 163.6 KB (150.6 KB br)
+  - `@pdf-lib/fontkit` chunk: 329.2 KB (255.5 KB br)
+  - `pako` chunk: 14.2 KB (12.9 KB br)
+  - layout + engine chunk (`draw-*.js`): 3.4 KB (3.1 KB br)
+  - **JS total: 510.3 KB gzip (422.2 KB br).** Entry chunk unchanged (about 135.9 KB gzip).
+  - Runtime assets fetched on the same first PDF (`/receipts/v1/`): Regular font 201.5 KB gz (153.8 KB br), Bold font 201.7 KB gz (155.0 KB br), logo 60.1 KB (a PNG does not compress further). **Assets total: 463.3 KB gzip (368.9 KB br).**
+  - **Total transfer on the first PDF: about 973 KB gzip (about 791 KB brotli).** The assets sit outside the plan's "≤ 350 KB per lazy chunk" budget, which only measured JS; they are fetched in parallel with the JS and kept in memory for the session.
 
 ## 2026-12-17: S12.1 receipts count cash payments only
 

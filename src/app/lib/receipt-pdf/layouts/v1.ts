@@ -16,6 +16,7 @@ import { formatCurrency, formatDateSwedish } from "../../../../domain/receipts/f
 import { RECEIPT_STRINGS } from "../../../../domain/receipts/strings";
 import type { ReceiptSnapshot } from "../../../../domain/receipts/types";
 import type { AssetLoader } from "../assets";
+import { loadPdfEngine } from "../engine";
 
 const VERSION_DIR = "v1";
 
@@ -40,7 +41,8 @@ const FOOTER_FROM_BOTTOM = 36;
 const CAP_MIDDLE = 0.33;
 
 // --- Blocks --------------------------------------------------------------------------------
-const LOGO_W = 144;
+/** The logo file is trimmed to the mark; 78 pt keeps the mark the size it had in the 144 pt padded original (558/1024 of it). */
+const LOGO_W = 78;
 const BLOCK_GAP = 20; // header → parties → table
 const LABEL_GAP = 4; // bold label → first line
 const COL_PRICE = 0.15;
@@ -48,8 +50,8 @@ const COL_QTY = 0.12;
 const COL_SUM = 0.18;
 const COL_DESC = 1 - COL_PRICE - COL_QTY - COL_SUM; // 55%
 const CELL_GUTTER = 8; // right padding of the left-hand columns
-/** Total vertical padding of a table row: this much above plus this much below, in sum (DECISIONS 2026-12-17). */
-const ROW_PAD = 3;
+/** Vertical padding of a table row (and the header row): this much above AND below the text (KvittoMaker's 8 px). */
+const ROW_PAD = 6;
 const HEAD_RULE = 1.5;
 const ROW_RULE = 0.5;
 
@@ -115,13 +117,13 @@ function wrap(font: PDFFont, size: number, text: string, maxWidth: number): stri
 }
 
 export async function drawV1(s: ReceiptSnapshot, loadAsset: AssetLoader): Promise<Uint8Array> {
-  const [{ PDFDocument, rgb }, fontkit, regularBytes, boldBytes, logoBytes] = await Promise.all([
-    import("pdf-lib"),
-    import("@pdf-lib/fontkit").then((m) => m.default),
+  const [{ pdfLib, fontkit }, regularBytes, boldBytes, logoBytes] = await Promise.all([
+    loadPdfEngine(),
     loadAsset(`${VERSION_DIR}/fonts/SourceSans3-Regular.ttf`),
     loadAsset(`${VERSION_DIR}/fonts/SourceSans3-Bold.ttf`),
     loadAsset(`${VERSION_DIR}/logo.png`),
   ]);
+  const { PDFDocument, rgb } = pdfLib;
   const color = (hex: string) => hexToRgb(hex, rgb) as ReturnType<typeof rgb>;
 
   const doc = await PDFDocument.create({ updateMetadata: false });
@@ -277,8 +279,8 @@ export async function drawV1(s: ReceiptSnapshot, loadAsset: AssetLoader): Promis
   const xSumRight = rightX;
 
   const drawTableHeader = (top: number): number => {
-    const h = ROW_PAD / 2 + BODY_LINE + ROW_PAD / 2;
-    const t = top + ROW_PAD / 2;
+    const h = ROW_PAD + BODY_LINE + ROW_PAD;
+    const t = top + ROW_PAD;
     text(RECEIPT_STRINGS.tableDescription, MARGIN, t, { bold: true });
     text(RECEIPT_STRINGS.tableUnitPrice, xPriceRight, t, { bold: true, align: "right" });
     text(RECEIPT_STRINGS.tableQuantity, xQtyRight, t, { bold: true, align: "right" });
@@ -293,14 +295,14 @@ export async function drawV1(s: ReceiptSnapshot, loadAsset: AssetLoader): Promis
   // for the totals so they are never alone on a page (DECISIONS 2026-12-17).
   s.lines.forEach((l, i) => {
     const descLines = wrap(fonts.regular, BODY, l.description, wDesc - CELL_GUTTER);
-    const rowH = ROW_PAD + descLines.length * BODY_LINE;
+    const rowH = ROW_PAD + descLines.length * BODY_LINE + ROW_PAD;
     const isLast = i === s.lines.length - 1;
     const limit = isLast ? BOTTOM - TOTALS_GAP - TOTALS_H : BOTTOM;
     if (y + rowH + ROW_RULE > limit) {
       page = newPage();
       y = drawTableHeader(MARGIN);
     }
-    const t = y + ROW_PAD / 2;
+    const t = y + ROW_PAD;
     block(descLines, MARGIN, t, "left");
     text(formatCurrency(l.unitPriceSek), xPriceRight, t, { align: "right" });
     text(String(l.quantity), xQtyRight, t, { align: "right" });

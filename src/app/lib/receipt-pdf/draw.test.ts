@@ -55,17 +55,44 @@ describe("drawReceiptPdf", () => {
     expect(doc.getModificationDate()?.toISOString()).toBe("2027-03-04T12:00:00.000Z");
   });
 
-  it("puts a 40-line receipt on 2 pages with `Sida 2 av 2` on the last (test 3)", async () => {
+  it("paginates a 40-line receipt: header repeats, totals only on the last page, footer `Sida n av N` (test 3)", async () => {
     const bytes = await draw(FORTY_LINES_FIXTURE);
-    expect((await PDFDocument.load(bytes)).getPageCount()).toBe(2);
-    const [first = [], second = []] = await extractPdfText(bytes);
-    expect(second).toContain("Sida 2 av 2");
-    expect(first).toContain("Sida 1 av 2");
-    // The header row repeats on page 2; the totals (and Betald) only sit on the last page.
-    expect(second).toContain("Beskrivning");
-    expect(second).toContain("Betald");
-    expect(first).not.toContain("Betald");
-    expect(first.join("\n")).not.toContain("Totalt exkl moms");
+    const pages = await extractPdfText(bytes);
+    const count = (await PDFDocument.load(bytes)).getPageCount();
+    expect(count).toBe(3);
+    expect(pages).toHaveLength(count);
+    pages.forEach((strings, i) => {
+      const last = i === count - 1;
+      expect(strings, `page ${String(i + 1)} footer`).toContain(
+        `Sida ${String(i + 1)} av ${String(count)}`,
+      );
+      expect(strings, `page ${String(i + 1)} header row`).toContain("Beskrivning");
+      // Never a page with only the repeated header: every page carries table rows.
+      expect(strings.filter((t) => t.startsWith("Drop-in")).length).toBeGreaterThan(0);
+      for (const totals of ["Totalt exkl moms", "Betald", "Summa  7 890 kr"]) {
+        expect(strings.includes(totals), `${totals} on page ${String(i + 1)}`).toBe(last);
+      }
+    });
+    // Every line is printed exactly once, in order.
+    const rows = pages.flat().filter((t) => t.startsWith("Drop-in"));
+    expect(rows).toEqual(FORTY_LINES_FIXTURE.lines.map((l) => l.description));
+  });
+
+  it("moves the last row onto a new page together with the totals when they do not fit", async () => {
+    // Find a row count where page 1 holds all rows but not the totals: the last row must move.
+    for (let n = 14; n <= 22; n++) {
+      const lines = FORTY_LINES_FIXTURE.lines.slice(0, n);
+      const bytes = await draw({
+        ...FORTY_LINES_FIXTURE,
+        lines,
+        totalSek: lines.reduce((sum, l) => sum + l.sumSek, 0),
+      });
+      const pages = await extractPdfText(bytes);
+      const last = pages[pages.length - 1] ?? [];
+      expect(last).toContain("Betald");
+      expect(last.some((t) => t.startsWith("Drop-in"))).toBe(true);
+      if (pages.length > 1) expect(pages[0]).not.toContain("Betald");
+    }
   });
 
   it("throws receipt_not_active for a non-active snapshot (test 4)", async () => {

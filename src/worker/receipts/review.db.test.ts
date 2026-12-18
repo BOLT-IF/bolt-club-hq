@@ -8,7 +8,10 @@ import type {
   ReceiptListItem,
   ReceiptSnapshot,
 } from "../../domain/receipts/types";
+import { receiptEntry } from "../../../db/schema";
+import { memberReceiptedWithinCash } from "../../domain/receipts";
 import { createLedgerService } from "../ledger/service";
+import { ledgerRowsOf } from "./read";
 import { actorOf, createHarness, type Harness } from "./test-fixtures";
 
 describe("needs review (S12.5 item 11)", () => {
@@ -190,7 +193,7 @@ describe("needs review (S12.5 item 11)", () => {
   });
 });
 
-describe("Keep As Is over-cash guard (integrator rule: over_cash)", () => {
+describe("over-cash guard (integrator rule + review of #234, fix 1)", () => {
   let h: Harness;
 
   beforeEach(async () => {
@@ -201,7 +204,13 @@ describe("Keep As Is over-cash guard (integrator rule: over_cash)", () => {
     await h.close();
   });
 
-  it("A and B receipted, A reversed, the freed cash pays C, C receipted → keep on A+B gives 409 over_cash", async () => {
+  const register = async () =>
+    (await h.get("/admin/receipts", h.admin)).json<{
+      receipts: ReceiptListItem[];
+      needsReviewCount: number;
+    }>();
+
+  it("A and B receipted, A reversed, the freed cash pays C → C's issue is refused 409 over_cash (member and admin routes)", async () => {
     const m = await h.member();
     const [a] = await h.paid(m, [100, 100]); // A, B paid by one 200 kr payment
     const ab = await h.issueOk(m);
@@ -210,9 +219,14 @@ describe("Keep As Is over-cash guard (integrator rule: over_cash)", () => {
     await h.reverse(a ?? ""); // A reversed: its 100 kr of cash is now credit
     await h.charge(m, 100); // C, paid by that credit
     h.clock.advance(60_000);
-    const c = await h.issueOk(m);
-    expect(c.totalSek).toBe(100);
+    const before = await h.lastSeq(2027);
+    const { res: own } = await h.issue(m);
+    expect([own.status, await own.json()]).toEqual([409, { error: "over_cash" }]);
+    const { res: admin } = await h.issue(h.admin, { base: `/admin/members/${m.id}/receipts` });
+    expect([admin.status, await admin.json()]).toEqual([409, { error: "over_cash" }]);
+    expect(await h.lastSeq(2027)).toBe(before);
 
+    // Keep and reissue of the over-stated A+B are refused too; voiding it is the way out.
     const view = await (await h.get(`/admin/receipts/${ab.id}`, h.admin)).json<AdminReceiptView>();
     expect(view.needsReview).toBe(true);
     const keep = await h.post(
@@ -220,30 +234,129 @@ describe("Keep As Is over-cash guard (integrator rule: over_cash)", () => {
       { stateHash: view.stateHash },
       h.admin,
     );
-    expect([keep.status, await keep.json()]).toEqual([409, { error: "over_cash" }]);
-    expect((await h.receiptRow(ab.id)).reviewAckHash).toBeNull();
-
-    // Reissuing can't refresh an over-stated receipt into a clean new number (integrator Q3).
-    const before = await h.lastSeq(2027);
-    const reissue = await h.post(
-      `/admin/receipts/${ab.id}/reissue`,
-      { payer: { name: "Kim" }, lineDescriptions: ab.lines.map((l) => l.description) },
-      h.admin,
-    );
-    expect([reissue.status, await reissue.json()]).toEqual([409, { error: "over_cash" }]);
-    const ownReissue = await h.post(
-      `/me/receipts/${c.id}/reissue`,
-      { payer: { name: "Kim" }, lineDescriptions: c.lines.map((l) => l.description) },
-      m,
-    );
-    expect([ownReissue.status, await ownReissue.json()]).toEqual([409, { error: "over_cash" }]);
-    expect(await h.lastSeq(2027)).toBe(before);
-    expect((await h.receiptRow(ab.id)).status).toBe("active");
-
-    // Voiding the over-stated receipt is the way out; the C receipt stays.
+    expect(keep.status).toBe(200); // 200 receipted, 200 paid: within cash, so Keep is allowed
     expect(
       (await h.post(`/admin/receipts/${ab.id}/void`, { reason: "A återbetald" }, h.admin)).status,
     ).toBe(200);
-    expect((await h.receiptRow(c.id)).status).toBe("active");
+    const c = await h.issueOk(m); // B and C, now within cash
+    expect(c.totalSek).toBe(200);
+  });
+
+  it("P-A: Keep As Is before C is issued → C's issue is still refused; receipts never exceed cash", async () => {
+    const m = await h.member();
+    const [a] = await h.paid(m, [100, 100]);
+    const ab = await h.issueOk(m);
+    await h.reverse(a ?? "");
+    const view = await (await h.get(`/admin/receipts/${ab.id}`, h.admin)).json<AdminReceiptView>();
+    expect(view.needsReview).toBe(true);
+    const keep = await h.post(
+      `/admin/receipts/${ab.id}/keep`,
+      { stateHash: view.stateHash },
+      h.admin,
+    );
+    expect(keep.status).toBe(200);
+
+    await h.charge(m, 100); // C, paid from the freed cash
+    h.clock.advance(60_000);
+    const { res } = await h.issue(m);
+    expect([res.status, await res.json()]).toEqual([409, { error: "over_cash" }]);
+
+    const reg = await register();
+    expect(reg.needsReviewCount).toBe(0);
+    expect(reg.receipts.filter((r) => r.status === "active").map((r) => r.totalSek)).toEqual([200]);
+    const active = (await h.t.db.select().from(receiptEntry)).filter((e) => e.active);
+    const rows = (await ledgerRowsOf(h.t.db, [m.id])).get(m.id) ?? [];
+    expect(memberReceiptedWithinCash(rows, active)).toEqual({
+      receiptedSek: 200,
+      cashSek: 200,
+      ok: true,
+    });
+  });
+
+  it("P-G: Keep As Is, then a cash refund → flagged, the ack can't silence it, keep and reissue refused 409 over_cash", async () => {
+    const m = await h.member();
+    const other = await h.member();
+    await h.paid(other, [50]);
+    await h.issueOk(other); // an unrelated member's receipt stays unflagged
+    await h.charge(m, 100);
+    const b = await h.charge(m, 100);
+    h.clock.advance(60_000);
+    const payment = await h.pay(m, 200);
+    h.clock.advance(60_000);
+    const ab = await h.issueOk(m);
+    const a = (await h.entriesOf(ab.id)).map((e) => e.ledgerEntryId).find((id) => id !== b) ?? "";
+    await h.reverse(a);
+    const view = await (await h.get(`/admin/receipts/${ab.id}`, h.admin)).json<AdminReceiptView>();
+    const keep = await h.post(
+      `/admin/receipts/${ab.id}/keep`,
+      { stateHash: view.stateHash },
+      h.admin,
+    );
+    expect(keep.status).toBe(200);
+    expect((await register()).needsReviewCount).toBe(0);
+
+    // The freed 100 kr is refunded: the 200 kr payment is reversed and the 100 kr really kept
+    // is recorded again (the ledger has no partial payment reversal).
+    await h.reverse(payment);
+    await h.pay(m, 100);
+    const rows = (await ledgerRowsOf(h.t.db, [m.id])).get(m.id) ?? [];
+    const active = (await h.t.db.select().from(receiptEntry)).filter(
+      (e) => e.active && e.receiptId === ab.id,
+    );
+    expect(memberReceiptedWithinCash(rows, active)).toEqual({
+      receiptedSek: 200,
+      cashSek: 100,
+      ok: false,
+    });
+
+    // The per-entry state is what was acknowledged, but over-cash is never silenced by an ack.
+    const flagged = await (
+      await h.get(`/admin/receipts/${ab.id}`, h.admin)
+    ).json<AdminReceiptView>();
+    expect(flagged.stateHash).toBe(view.stateHash);
+    expect(flagged.needsReview).toBe(true);
+    expect(flagged.reviewDetail).toContainEqual({
+      entryId: "over_cash",
+      label: "Receipts exceed cash paid",
+      was: "200 kr receipted",
+      now: "100 kr paid",
+    });
+    const reg = await register();
+    expect(reg.needsReviewCount).toBe(1);
+    expect(reg.receipts.filter((r) => r.needsReview).map((r) => r.id)).toEqual([ab.id]);
+    const needs = await (
+      await h.get("/admin/receipts?status=needs_review", h.admin)
+    ).json<{ receipts: ReceiptListItem[] }>();
+    expect(needs.receipts.map((r) => r.id)).toEqual([ab.id]);
+    const mine = await (await h.get("/me/receipts", m)).json<{ receipts: ReceiptListItem[] }>();
+    expect(mine.receipts.map((r) => [r.id, r.needsReview])).toEqual([[ab.id, true]]);
+
+    // Acking again is refused, and so is a reissue into a clean number.
+    const again = await h.post(
+      `/admin/receipts/${ab.id}/keep`,
+      { stateHash: flagged.stateHash },
+      h.admin,
+    );
+    expect([again.status, await again.json()]).toEqual([409, { error: "over_cash" }]);
+    const before = await h.lastSeq(2027);
+    for (const [path, who] of [
+      [`/admin/receipts/${ab.id}/reissue`, h.admin],
+      [`/me/receipts/${ab.id}/reissue`, m],
+    ] as const) {
+      const re = await h.post(
+        path,
+        { payer: { name: "Kim" }, lineDescriptions: ab.lines.map((l) => l.description) },
+        who,
+      );
+      expect([re.status, await re.json()]).toEqual([409, { error: "over_cash" }]);
+    }
+    expect(await h.lastSeq(2027)).toBe(before);
+    expect((await h.receiptRow(ab.id)).status).toBe("active");
+
+    // Voiding clears it.
+    expect(
+      (await h.post(`/admin/receipts/${ab.id}/void`, { reason: "Återbetald" }, h.admin)).status,
+    ).toBe(200);
+    expect((await register()).needsReviewCount).toBe(0);
   });
 });

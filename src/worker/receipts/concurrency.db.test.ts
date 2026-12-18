@@ -114,4 +114,60 @@ describe("concurrent issue (S12.5 items 6, 7)", () => {
       expect(await h.lastSeq(2027)).toBe(1);
     }
   });
+
+  it("P-H: a reissue and a new issue for the same member in parallel → both 201, contiguous, disjoint", async () => {
+    for (let round = 0; round < 5; round++) {
+      const m = await h.member();
+      await h.paid(m, [100]);
+      const r1 = await h.issueOk(m);
+      await h.paid(m, [70]);
+      const preview = await h.preview(m);
+      const before = await h.lastSeq(2027);
+      const [re, is] = await Promise.all([
+        h.post(
+          `/me/receipts/${r1.id}/reissue`,
+          { payer: { name: "Kim" }, lineDescriptions: r1.lines.map((l) => l.description) },
+          m,
+        ),
+        h.post(
+          "/me/receipts",
+          {
+            kind: "calendar_year",
+            key: "2027",
+            previewHash: preview.previewHash,
+            payer: { name: "Kim" },
+            lineDescriptions: preview.lines.map((l) => l.description),
+          },
+          m,
+        ),
+      ]);
+      expect([re.status, is.status]).toEqual([201, 201]);
+      expect(await h.lastSeq(2027)).toBe(before + 2);
+      const active = (await h.t.db.select().from(receiptEntry)).filter((e) => e.active);
+      expect(new Set(active.map((e) => e.ledgerEntryId)).size).toBe(active.length);
+    }
+  });
+
+  it("P-F: two concurrent reissues of one receipt (two devices) → one 201, one 409, no gap", async () => {
+    for (let round = 0; round < 5; round++) {
+      const m = await h.member();
+      await h.paid(m, [100 + round]);
+      const snap = await h.issueOk(m);
+      const before = await h.lastSeq(2027);
+      const body = {
+        payer: { name: "Kim" },
+        lineDescriptions: snap.lines.map((l) => l.description),
+      };
+      const [x, y] = await Promise.all([
+        h.post(`/me/receipts/${snap.id}/reissue`, body, m, `ra-${String(round)}`),
+        h.post(`/admin/receipts/${snap.id}/reissue`, body, h.admin, `rb-${String(round)}`),
+      ]);
+      expect([x.status, y.status].sort()).toEqual([201, 409]);
+      const loser = x.status === 409 ? x : y;
+      expect(await loser.json()).toEqual({ error: "not_active" });
+      expect(await h.lastSeq(2027)).toBe(before + 1);
+      const active = (await h.t.db.select().from(receiptEntry)).filter((e) => e.active);
+      expect(new Set(active.map((e) => e.ledgerEntryId)).size).toBe(active.length);
+    }
+  });
 });

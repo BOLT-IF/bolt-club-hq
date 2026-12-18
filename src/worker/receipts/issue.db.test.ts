@@ -5,13 +5,22 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 
-import { auditLog, clubSettings, notification, outboundPush, receipt } from "../../../db/schema";
+import {
+  auditLog,
+  clubSettings,
+  notification,
+  outboundPush,
+  receipt,
+  term,
+} from "../../../db/schema";
 import { CURRENT_LAYOUT_VERSION } from "../../domain/receipts/layout-version";
 import type {
   AdminReceiptView,
   ReceiptListItem,
   ReceiptSnapshot,
 } from "../../domain/receipts/types";
+import { drawReceiptPdf } from "../../app/lib/receipt-pdf/draw";
+import { loadAssetsFromDisk } from "../../app/lib/receipt-pdf/test-support";
 import { DEFAULT_SETTINGS } from "../settings/model";
 import { createHarness, PNR_LONG, PNR_SHORT, type Harness } from "./test-fixtures";
 
@@ -703,6 +712,158 @@ describe("printable text (integrator rule: unprintable_text)", () => {
       400,
       { error: "unprintable_text", field: "payer.name" },
     ]);
+  });
+});
+
+describe("unprintable label, recipient and default lines (review of #234, fix 4; probe P-D)", () => {
+  let h: Harness;
+
+  beforeEach(async () => {
+    h = await createHarness();
+  });
+
+  afterEach(async () => {
+    await h.close();
+  });
+
+  const LABEL_MESSAGE =
+    "This period's name can't be printed on a receipt. Ask an admin to rename the term.";
+  const RECIPIENT_MESSAGE =
+    "The club's receipt details can't be printed. An admin can fix them in Settings under Receipt Details.";
+  const LINE_MESSAGE = "This line's text can't be printed. Edit it on the issue sheet.";
+
+  it("a term named `Sommar 🏸 2027` gives 409 at preview and issue; no number is used", async () => {
+    await h.t.db.insert(term).values({
+      id: "t-sommar",
+      name: "Sommar 🏸 2027",
+      startsOn: "2027-01-01",
+      endsOn: "2027-06-30",
+      season: null,
+      clubYear: null,
+      status: "active",
+    });
+    const m = await h.member();
+    await h.paid(m, [100]);
+    const preview = await h.get("/me/receipts/preview?kind=term&key=t-sommar", m);
+    expect([preview.status, await preview.json()]).toEqual([
+      409,
+      { error: "unprintable_text", field: "periodLabel", message: LABEL_MESSAGE },
+    ]);
+    const adminPreview = await h.get(
+      `/admin/members/${m.id}/receipts/preview?kind=term&key=t-sommar`,
+      h.admin,
+    );
+    expect(adminPreview.status).toBe(409);
+
+    // A client that skips the preview still can't issue it (hash computed the same way).
+    const cal = await h.preview(m); // calendar year: printable label
+    const issue = await h.post(
+      "/me/receipts",
+      {
+        kind: "term",
+        key: "t-sommar",
+        previewHash: cal.previewHash,
+        payer: { name: "Kim" },
+        lineDescriptions: ["Avgift"],
+      },
+      m,
+    );
+    expect(issue.status).toBe(409);
+    expect(await h.lastSeq(2027)).toBe(0);
+
+    // The calendar-year statement prints, but its default line carries the term name: sent
+    // back unchanged it is refused with "edit it" guidance; edited, it issues and draws.
+    expect(cal.periodLabel).toBe("Kalenderår 2027");
+    expect(cal.lines[0]?.description).toContain("🏸");
+    const { res: dflt } = await h.issue(m);
+    expect([dflt.status, await dflt.json()]).toEqual([
+      409,
+      { error: "unprintable_text", field: "lineDescriptions[0]", message: LINE_MESSAGE },
+    ]);
+    const snap = await h.issueOk(m, { descriptions: cal.lines.map(() => "Terminsavgift") });
+    const pdf = await drawReceiptPdf(snap, { loadAssets: loadAssetsFromDisk });
+    expect(new TextDecoder().decode(pdf.slice(0, 5))).toBe("%PDF-");
+  });
+
+  it("an unprintable recipient block gives 409 at preview, issue and reissue", async () => {
+    const m = await h.member();
+    await h.paid(m, [100, 200]);
+    const ok = await h.issueOk(m);
+    await h.t.db
+      .insert(clubSettings)
+      .values({ id: 1, clubName: "BOLT", receiptOrgName: "BOLT IF 🏸" });
+    const m2 = await h.member();
+    await h.paid(m2, [100]);
+    const preview = await h.get("/me/receipts/preview?kind=calendar_year&key=2027", m2);
+    expect([preview.status, await preview.json()]).toEqual([
+      409,
+      { error: "unprintable_text", field: "recipient.orgName", message: RECIPIENT_MESSAGE },
+    ]);
+    const issue = await h.post(
+      "/me/receipts",
+      {
+        kind: "calendar_year",
+        key: "2027",
+        previewHash: "x",
+        payer: { name: "Kim" },
+        lineDescriptions: ["Avgift"],
+      },
+      m2,
+    );
+    expect([issue.status, await issue.json()]).toEqual([
+      409,
+      { error: "unprintable_text", field: "recipient.orgName", message: RECIPIENT_MESSAGE },
+    ]);
+    const re = await h.post(
+      `/me/receipts/${ok.id}/reissue`,
+      { payer: { name: "Kim" }, lineDescriptions: ok.lines.map((l) => l.description) },
+      m,
+    );
+    expect([re.status, await re.json()]).toEqual([
+      409,
+      { error: "unprintable_text", field: "recipient.orgName", message: RECIPIENT_MESSAGE },
+    ]);
+    expect(await h.lastSeq(2027)).toBe(1);
+    expect((await h.receiptRow(ok.id)).status).toBe("active");
+  });
+
+  it("a reissue can't carry an unprintable frozen label or an unchanged unprintable line", async () => {
+    const m = await h.member();
+    await h.paid(m, [100]);
+    const snap = await h.issueOk(m);
+    // Simulate a receipt frozen before this check existed.
+    await h.t.db
+      .update(receipt)
+      .set({
+        periodLabel: "Sommar 🏸 2027",
+        lines: snap.lines.map((l) => ({ ...l, description: "Avgift 🏸" })),
+      })
+      .where(eq(receipt.id, snap.id));
+    const body = { payer: { name: "Kim" }, lineDescriptions: ["Avgift 🏸"] };
+    const label = await h.post(`/me/receipts/${snap.id}/reissue`, body, m);
+    expect([label.status, await label.json()]).toEqual([
+      409,
+      {
+        error: "unprintable_text",
+        field: "periodLabel",
+        message: "This receipt's period name can't be printed. Void it and issue a new receipt.",
+      },
+    ]);
+    await h.t.db
+      .update(receipt)
+      .set({ periodLabel: "Kalenderår 2027" })
+      .where(eq(receipt.id, snap.id));
+    const line = await h.post(`/me/receipts/${snap.id}/reissue`, body, m);
+    expect([line.status, await line.json()]).toEqual([
+      409,
+      { error: "unprintable_text", field: "lineDescriptions[0]", message: LINE_MESSAGE },
+    ]);
+    const edited = await h.post(
+      `/me/receipts/${snap.id}/reissue`,
+      { ...body, lineDescriptions: ["Avgift"] },
+      m,
+    );
+    expect(edited.status).toBe(201);
   });
 });
 

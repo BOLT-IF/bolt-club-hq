@@ -4,28 +4,39 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 ## 2026-12-17: S12.5 receipts worker API details
 
-Choices made while building `src/worker/receipts/` (plan §6). Rulings from the integrator applied as given: receipts count cash only; `previewHash` takes `{ ref, periodLabel, entries, lines }`; `normalizePersonnummer(raw, issuedOn)`; needs-review flags any change; Keep As Is also refuses 409 `over_cash`; text the PDF can't draw is refused with 400 `unprintable_text` and the field name; both flags gate every route; one ledger read per request. Questions Q1–Q7 were sent to the integrator; until answered, the build follows the recommendation for each, and a ruling either way changes one line of code.
+Choices made while building `src/worker/receipts/` (plan §6). The integrator's rulings below are applied as given:
+- receipts count cash only;
+- `previewHash` takes `{ ref, periodLabel, entries, lines }`;
+- `normalizePersonnummer(raw, issuedOn)`;
+- needs-review flags any change;
+- Keep As Is also refuses with 409 `over_cash`;
+- text the PDF can't draw is refused with 400 `unprintable_text` and the field name;
+- both flags gate every route;
+- one ledger read per request.
 
-- **Flag gate order (forced by an existing test):** the guard runs first, then the flag gate. Signed-out and pending callers get 401/403 as on every `/api/v1` route (the `members/join.db.test.ts` pending sweep requires 403). Every caller the guard admits gets 404 while `FLAG_RECEIPTS` or `FLAG_MONEY` is off.
-- **One read, then one write:** each request reads in one `REPEATABLE READ, READ ONLY` transaction, then writes in one short transaction. A ledger change committed between the two isn't seen by that issue; needs-review flags it on the next read (Q4).
-- **Issue check order:** the literal §6.1 order, so `preview_stale` comes before `nothing_to_receipt`. A race loser always gets `preview_stale`; its re-preview then answers `nothing_to_receipt`.
-- **Reissue (Q1–Q3):**
-  - it copies `review_ack_hash`: same entries and amounts give the same state hash, so a typo fix doesn't re-flag a receipt that was kept;
-  - an admin reissue for another member sends the same inbox-only notice (`receipt-ready:{newId}`);
-  - reissue is allowed while the receipt needs review, because it changes no amounts;
-  - it stamps the **current** recipient block and layout version.
-- **Admin issue-for-member (Q5):** 404 `member_not_found` only for an unknown id. A pending or exited member has no receiptable entries, so they get `nothing_to_receipt`, or a receipt if they have paid charges.
-- **Audit (Q6):** `after` and `before` carry `payerName`, `hasAddress` and `personnummer` as `••NN` (the last 2 digits), never the number itself. The keep audit id carries the instant, because a state hash can recur.
-- **Error codes the plan doesn't name (Q7):**
-  - 400 `invalid_body`: the shape is wrong;
+Q1–Q7 below are the integrator's confirmed answers (2026-12-18).
+
+- **Flag gate order (forced by an existing test):** the guard runs first, then the flag gate. Signed-out and pending callers get 401/403 as on every `/api/v1` route, because the `members/join.db.test.ts` pending sweep requires 403. Every caller the guard admits gets 404 while `FLAG_RECEIPTS` or `FLAG_MONEY` is off.
+- **One read, then one write (Q4, confirmed):** each request reads in one `REPEATABLE READ, READ ONLY` transaction, then writes in one short transaction. A ledger change committed between the two isn't seen by that request; needs-review flags it on the next read. This is the plan's order.
+- **Issue check order (Q7, confirmed):** the literal §6.1 order, so `preview_stale` comes before `nothing_to_receipt`. A race loser always gets `preview_stale`, and its re-preview then answers `nothing_to_receipt`.
+- **Reissue (Q1–Q3, confirmed):**
+  - It copies `review_ack_hash`, `review_ack_at` and `review_ack_by` unchanged. This is safe because an acknowledgement only silences that exact state, so a later ledger change still flags the new receipt.
+  - When an admin reissues another member's receipt, the member gets the same `push: false` inbox item with the new number (key `receipt-ready:{newId}`). A self-reissue sends nothing.
+  - It is refused with 409 `over_cash` when `memberReceiptedWithinCash` is false for the member, the same guard as Keep As Is, so an over-stated receipt can't be refreshed into a clean new number.
+  - A receipt that is merely flagged (an amount changed, but still within cash) can be reissued. Its stale amounts stay flagged, and the admin can void it.
+  - It stamps the **current** recipient block and layout version.
+- **Admin issue-for-member (Q5, confirmed):** 404 `member_not_found` only for an unknown id. A pending or exited member with no receiptable entries gets `nothing_to_receipt`; with paid charges they get a receipt.
+- **Audit (Q6, confirmed):** audit rows hold no personnummer digits at all, not even masked. `after` holds `payerName`, `hasAddress` and `hasPersonnummer` (booleans). The keep audit id includes the time, because a state hash can recur.
+- **Error codes the plan doesn't name (Q7, confirmed):**
+  - 400 `invalid_body`: the request body has the wrong shape;
   - 400 `invalid_status`: an unknown `?status=`;
-  - 400 `invalid_reason`: a void reason that is blank or over 500 characters;
+  - 400 `invalid_reason`: a void reason that is blank or longer than 500 characters;
   - 409 `receipt_sequence_exhausted`;
   - 404 `receipt_not_found` / `member_not_found`.
-- **Receipt id:** `rcp_` + the first 32 hex characters of sha256(actor + route + HTTP key); `idempotency_key` holds the same string. A replay whose HTTP record was lost hits the unique key and returns the stored receipt.
-- **`needsReviewCount`** is club-wide whatever the register filter.
-- **`reviewDetail`:** labels are `{Pass|Drop-in|Guest|Club fee} {English term}` (a manual charge shows its note), `was` is `N kr paid`, and `now` is `N kr paid`, `reversed`, `unpaid` or `partly paid`.
-- **Printable set:** `src/app/lib/receipt-pdf/charset.ts` isn't on main yet (S12.3 lands in parallel), so `src/worker/receipts/charset.ts` is an identical copy of S12.3's ranges (branch `story/s12.3-receipt-pdf`, 80efe1c) with a `TODO(S12.3)` comment, to be swapped to an import once S12.3 merges.
+- **Receipt id:** `rcp_` plus the first 32 hex characters of sha256(actor + route + HTTP key); `idempotency_key` holds the same string. If a replay's HTTP record was lost, the replay hits the unique key and returns the stored receipt.
+- **`needsReviewCount`** counts the whole club, whatever filter the register uses.
+- **`reviewDetail`:** each label is `{Pass|Drop-in|Guest|Club fee} {English term}` (a manual charge shows its note instead). `was` is `N kr paid`, and `now` is `N kr paid`, `reversed`, `unpaid` or `partly paid`.
+- **Printable set:** the worker imports `isReceiptPrintable` from `src/app/lib/receipt-pdf/charset.ts` (S12.3). That module has no browser or pdf-lib imports and was written to be shared with the Worker; no repo rule forbids the import. It is the only app import in `src/worker/`.
 
 ## 2026-12-17: S12.4 UI kit copy and API details
 

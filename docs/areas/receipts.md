@@ -71,13 +71,13 @@ Plan §6, mounted at `/api/v1` by `routes.ts` (auto-registered). Files:
 | `GET /me/receipts/preview?kind=&key=` | member | `ReceiptPreview` | 400 `invalid_period`, 409 `nothing_to_receipt` |
 | `POST /me/receipts` | member + key | 201 `ReceiptSnapshot` | see "Issue errors" |
 | `GET /me/receipts/:id` | member | `ReceiptSnapshot` (active only) | 404; 410 `receipt_not_active` with `{ status, replacedById, replacedByNumber, voidReason }` and never lines, payer or recipient (⚑4) |
-| `POST /me/receipts/:id/reissue` | member + key | 201 new `ReceiptSnapshot` | 404, 409 `not_active`, payer/line errors |
+| `POST /me/receipts/:id/reissue` | member + key | 201 new `ReceiptSnapshot` | 404, 409 `not_active`, 409 `over_cash`, payer/line errors |
 | `GET /admin/receipts?status=&q=&kind=&key=` | admin | `{ receipts, needsReviewCount }`; needs review first, then active, then the rest. `needsReviewCount` is club-wide whatever the filter | 400 `invalid_status` |
 | `GET /admin/receipts/:id` | admin | `AdminReceiptView` in any status; `stateHash` and `reviewDetail` only while active | 404 |
 | `GET /admin/members/:memberId/receipts/periods` | admin | as the member route | 404 `member_not_found` |
 | `GET /admin/members/:memberId/receipts/preview` | admin | as the member route | 404 `member_not_found`, as above |
 | `POST /admin/members/:memberId/receipts` | admin + key | 201; when actor ≠ member, the member gets one `payment_status` inbox row (`push: false`) | 404 `member_not_found`, issue errors |
-| `POST /admin/receipts/:id/reissue` | admin + key | 201 | 404, 409 `not_active` |
+| `POST /admin/receipts/:id/reissue` | admin + key | 201; when actor ≠ member, the member gets the same inbox-only notice with the new number | 404, 409 `not_active`, 409 `over_cash` |
 | `POST /admin/receipts/:id/void` | admin + key | `{ reason }` (1–500 after trim) → 200 `{ status: "voided" }` | 400 `invalid_reason`, 404, 409 `not_active` |
 | `POST /admin/receipts/:id/keep` | admin + key | `{ stateHash }` → 200 `{ needsReview: false }` | 404, 409 `not_active`, 409 `review_state_changed`, 409 `over_cash` |
 
@@ -112,14 +112,15 @@ Plan §6, mounted at `/api/v1` by `routes.ts` (auto-registered). Files:
   - lock the old receipt (it must be active and, on `/me`, the caller's); mark it `replaced` and free its entries;
   - insert a new receipt with the **same entries and amounts** and the old lines with the new descriptions;
   - it takes the new payer, the **current** recipient block and `CURRENT_LAYOUT_VERSION`;
-  - the old `review_ack_hash` carries over, because the same entries give the same state hash.
+  - refused with 409 `over_cash` when the member's active receipts exceed the cash they paid (same guard as Keep As Is); a receipt that is only flagged can be reissued and stays flagged;
+  - the old `review_ack_hash`, `review_ack_at` and `review_ack_by` carry over unchanged, because the same entries give the same state hash.
 - **Void:** lock the receipt, mark it `voided` with the reason, free its entries.
 - **Keep As Is:** one read, then:
   - 409 `review_state_changed` unless `stateHash` equals the current `reviewState(...).stateHash`;
   - 409 `over_cash` unless `memberReceiptedWithinCash(rows, activeEntries).ok`;
   - otherwise store the hash in `review_ack_*`.
 - **Needs review** comes from S12.1's `reviewState`, derived at read time; any change, in either direction, flags it.
-- **Audit:** `receipt.issue`, `receipt.reissue`, `receipt.void` and `receipt.keep`, in the same transaction as the change. Audit rows never store a personnummer; they hold only `••NN` (the last 2 digits).
+- **Audit:** `receipt.issue`, `receipt.reissue`, `receipt.void` and `receipt.keep`, in the same transaction as the change. Audit rows hold no personnummer digits at all, only `payerName`, `hasAddress` and `hasPersonnummer`.
 - **Immutability:** `wiring.test.ts` statically checks that:
   - updates on `receipt` set only `status`, `status_changed_*`, `void_reason` and `review_ack_*`;
   - `receipt_entry` updates only set `active: false`;

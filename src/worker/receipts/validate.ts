@@ -9,8 +9,8 @@ import {
   validatePayerName,
 } from "../../domain/receipts";
 import type { ReceiptLine } from "../../domain/receipts/types";
-// TODO(S12.3): import from src/app/lib/receipt-pdf/charset.ts
-import { isReceiptPrintable } from "./charset";
+// The PDF engine's printable set (S12.3). Pure module with no browser imports, shared on purpose.
+import { isReceiptPrintable } from "../../app/lib/receipt-pdf/charset";
 import { Refused, type PayerInput } from "./http";
 
 export interface ValidPayer {

@@ -43,11 +43,6 @@ async function nextNumber(tx: Tx, year: number): Promise<string> {
   return formatReceiptNumber(year, row.lastSeq);
 }
 
-/** `••76`: the last two digits only, as the UI shows it. Audit rows never hold the number. */
-export function maskPersonnummer(pnr: string | null): string | null {
-  return pnr === null ? null : `••${pnr.slice(-2)}`;
-}
-
 /** English period label for the inbox notice (same mapping as the UI kit's `periodLabelForUi`). */
 export function uiPeriodLabel(swedish: string): string {
   const match = /^(Vårtermin|Hösttermin|Verksamhetsår|Kalenderår) (.+)$/.exec(swedish);
@@ -86,7 +81,8 @@ interface NewReceipt {
   lines: ReceiptLine[];
   entries: readonly { ledgerEntryId: string; amountSek: number }[];
   replacesReceiptId: string | null;
-  reviewAckHash: string | null;
+  /** Reissue copies the old receipt's acknowledgement (hash, when and by whom) unchanged. */
+  reviewAck: { hash: string; at: Date | null; by: string | null } | null;
 }
 
 interface WriteDeps {
@@ -120,9 +116,9 @@ async function insertReceipt(
       issuedBy: actor.id,
       status: "active",
       replacesReceiptId: input.replacesReceiptId,
-      reviewAckHash: input.reviewAckHash,
-      reviewAckAt: input.reviewAckHash === null ? null : now,
-      reviewAckBy: input.reviewAckHash === null ? null : actor.id,
+      reviewAckHash: input.reviewAck?.hash ?? null,
+      reviewAckAt: input.reviewAck?.at ?? null,
+      reviewAckBy: input.reviewAck?.by ?? null,
       payerName: input.payer.name,
       payerAddress: input.payer.address,
       personnummer: input.payer.personnummer,
@@ -170,7 +166,8 @@ function auditAfter(row: ReceiptRow) {
     layoutVersion: row.layoutVersion,
     payerName: row.payerName,
     hasAddress: row.payerAddress !== null,
-    personnummer: maskPersonnummer(row.personnummer),
+    // Never the personnummer, not even masked (S12.5 item 14): only whether one was given.
+    hasPersonnummer: row.personnummer !== null,
   };
 }
 
@@ -234,7 +231,7 @@ export function issueReceipt(deps: WriteDeps, input: IssueInput): Promise<Receip
           amountSek: e.receiptableSek,
         })),
         replacesReceiptId: null,
-        reviewAckHash: null,
+        reviewAck: null,
       });
       await audit(
         tx,
@@ -317,7 +314,10 @@ export function reissueReceipt(deps: WriteDeps, input: ReissueInput): Promise<Re
         entries: oldEntries,
         replacesReceiptId: old.id,
         // Same entries and amounts → same review state: a "Keep As Is" stays kept.
-        reviewAckHash: old.reviewAckHash,
+        reviewAck:
+          old.reviewAckHash === null
+            ? null
+            : { hash: old.reviewAckHash, at: old.reviewAckAt, by: old.reviewAckBy },
       });
       await audit(
         tx,
@@ -327,12 +327,7 @@ export function reissueReceipt(deps: WriteDeps, input: ReissueInput): Promise<Re
           action: "receipt.reissue",
           entity: "receipt",
           entityId: row.id,
-          before: {
-            receiptId: old.id,
-            number: old.number,
-            status: "active",
-            personnummer: maskPersonnummer(old.personnummer),
-          },
+          before: { receiptId: old.id, number: old.number, status: "active" },
           after: { ...auditAfter(row), replacesReceiptId: old.id },
         },
         `aud_receipt-reissue:${row.id}`,
@@ -373,7 +368,6 @@ export async function voidReceipt(
         before: {
           number: row.number,
           status: "active",
-          personnummer: maskPersonnummer(row.personnummer),
         },
         after: { number: row.number, status: "voided", reason },
       },

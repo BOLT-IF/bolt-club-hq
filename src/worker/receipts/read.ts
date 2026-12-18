@@ -103,7 +103,7 @@ export async function ledgerRowsOf(
 }
 
 /** The member's active `receipt_entry` rows with their receipt numbers and amounts. */
-async function activeEntriesOf(
+export async function activeEntriesOf(
   tx: Db | Tx,
   memberId: string,
 ): Promise<(ActiveReceiptEntry & { receiptId: string; amountSek: number })[]> {

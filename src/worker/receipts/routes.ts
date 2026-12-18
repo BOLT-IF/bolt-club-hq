@@ -44,6 +44,7 @@ import {
   respond,
 } from "./http";
 import {
+  activeEntriesOf,
   entriesOf,
   findMember,
   issuedOn,
@@ -172,15 +173,24 @@ async function reissue(c: Context<AppEnv>, ownerId: string | null): Promise<Resp
   const actor = requireActor(c);
   const now = c.var.clock.now();
   const id = c.req.param("id") ?? "";
-  const { old, recipient } = await snapshotRead(c.var.db, async (tx) => {
+  // One snapshot read: the old receipt, the recipient block, and the member's ledger rows and
+  // active entries for the over-cash guard.
+  const found = await snapshotRead(c.var.db, async (tx) => {
     const [row] = await tx.select().from(receipt).where(eq(receipt.id, id));
-    return { old: row, recipient: await loadRecipient(tx) };
+    if (!row) return null;
+    const rows = (await ledgerRowsOf(tx, [row.memberId])).get(row.memberId) ?? [];
+    const active = await activeEntriesOf(tx, row.memberId);
+    return { old: row, recipient: await loadRecipient(tx), cash: { rows, active } };
   });
-  if (!old || (ownerId !== null && old.memberId !== ownerId)) {
+  if (!found || (ownerId !== null && found.old.memberId !== ownerId)) {
     throw new Refused(404, "receipt_not_found");
   }
+  const { old, recipient, cash } = found;
   const body = parseReissueBody(await jsonBody(c));
   if (old.status !== "active") throw new Refused(409, "not_active");
+  // Same guard as Keep As Is: an over-stated set of receipts can't be refreshed into a clean
+  // new number. A receipt that is only flagged (within cash) may be reissued; it stays flagged.
+  if (!memberReceiptedWithinCash(cash.rows, cash.active).ok) throw new Refused(409, "over_cash");
   const lines = describedLines(old.lines as ReceiptLine[], body.lineDescriptions);
   const payer = validPayer(body.payer, receiptIssueDate(now).issuedOn);
   if (recipient.orgName.trim() === "" || recipient.orgNr.trim() === "") {

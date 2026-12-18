@@ -543,6 +543,29 @@ describe("inbox notice and audit (S12.5 items 12, 14)", () => {
       idempotencyKey: `receipt-ready:${snap.id}`,
     });
     expect(await h.t.db.select().from(outboundPush)).toHaveLength(0);
+
+    // An admin reissue for the member sends the same inbox-only notice with the new number;
+    // the member's own reissue sends nothing.
+    const fresh = await (
+      await h.post(
+        `/admin/receipts/${snap.id}/reissue`,
+        { payer: { name: "Kim" }, lineDescriptions: snap.lines.map((l) => l.description) },
+        h.admin,
+      )
+    ).json<ReceiptSnapshot>();
+    await h.post(
+      `/me/receipts/${fresh.id}/reissue`,
+      { payer: { name: "Kim" }, lineDescriptions: fresh.lines.map((l) => l.description) },
+      m,
+    );
+    const after = await h.t.db.select().from(notification);
+    expect(after.map((n) => [n.title, n.idempotencyKey]).sort()).toEqual(
+      [
+        [`Receipt ${snap.number} Ready`, `receipt-ready:${snap.id}`],
+        [`Receipt ${fresh.number} Ready`, `receipt-ready:${fresh.id}`],
+      ].sort(),
+    );
+    expect(await h.t.db.select().from(outboundPush)).toHaveLength(0);
   });
 
   it("12: a self-issue writes no inbox row (member route, and an admin issuing for themselves)", async () => {
@@ -589,14 +612,34 @@ describe("inbox notice and audit (S12.5 items 12, 14)", () => {
     expect(receiptRows.map((r) => r.action).sort()).toEqual(
       ["receipt.issue", "receipt.keep", "receipt.reissue", "receipt.void"].sort(),
     );
+    // No personnummer in any form, not even masked: full, short, digits only, last 4 or last 2.
     const text = JSON.stringify(rows);
-    for (const needle of [PNR_LONG, PNR_SHORT, "198112189876", "8112189876", "9876"]) {
+    for (const needle of [PNR_LONG, PNR_SHORT, "198112189876", "8112189876", "9876", "••"]) {
       expect(text).not.toContain(needle);
+    }
+    // No personnummer-shaped digits in any audit payload value (ids and hashes are random hex,
+    // so they are skipped; receipt numbers are 8 digits and don't match).
+    const PNR_SHAPE = /(?<!\d)(?:\d{6}|\d{8})[-+]?\d{4}(?!\d)/;
+    const SKIP = new Set(["receiptId", "replacesReceiptId", "memberId", "reviewAckHash"]);
+    const leaves = (value: unknown, key = ""): [string, string][] =>
+      value !== null && typeof value === "object"
+        ? Object.entries(value).flatMap(([k, v]) => leaves(v, k))
+        : [[key, String(value)]];
+    for (const row of receiptRows) {
+      for (const raw of [row.before, row.after]) {
+        const parsed: unknown = JSON.parse(raw ?? "null");
+        for (const [key, value] of leaves(parsed)) {
+          expect(key, row.action).not.toMatch(/^personnummer$/i);
+          if (!SKIP.has(key)) expect(value, `${row.action} ${key}`).not.toMatch(PNR_SHAPE);
+        }
+      }
     }
     const issueRow = receiptRows.find((r) => r.action === "receipt.issue");
     expect(JSON.parse(issueRow?.after ?? "{}")).toMatchObject({
       number: issued.number,
-      personnummer: "••76",
+      payerName: "Kim",
+      hasAddress: false,
+      hasPersonnummer: true,
       totalSek: 300,
     });
   });

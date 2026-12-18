@@ -3,7 +3,11 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import type { AdminReceiptView, ReceiptListItem } from "../../domain/receipts/types";
+import type {
+  AdminReceiptView,
+  ReceiptListItem,
+  ReceiptSnapshot,
+} from "../../domain/receipts/types";
 import { createLedgerService } from "../ledger/service";
 import { actorOf, createHarness, type Harness } from "./test-fixtures";
 
@@ -121,6 +125,61 @@ describe("needs review (S12.5 item 11)", () => {
     ]);
   });
 
+  it("a flagged receipt within cash can be reissued: it carries the ack (hash, at, by) and stays flagged after a new change", async () => {
+    const m = await h.member();
+    const [a, b] = await h.paid(m, [100, 200]);
+    const snap = await h.issueOk(m);
+    await h.reverse(a ?? ""); // flagged; the freed 100 kr stays as credit, so within cash
+    const view = await (
+      await h.get(`/admin/receipts/${snap.id}`, h.admin)
+    ).json<AdminReceiptView>();
+    expect(view.needsReview).toBe(true);
+    // A flagged (not over-cash) receipt can be reissued before any ack…
+    const first = await h.post(
+      `/me/receipts/${snap.id}/reissue`,
+      { payer: { name: "Kim" }, lineDescriptions: snap.lines.map((l) => l.description) },
+      m,
+    );
+    expect(first.status).toBe(201);
+    const second = await first.json<ReceiptSnapshot>();
+    const flagged = await (
+      await h.get(`/admin/receipts/${second.id}`, h.admin)
+    ).json<AdminReceiptView>();
+    expect(flagged.needsReview).toBe(true); // stale amounts stay flagged
+
+    // …and after Keep As Is the ack is copied verbatim onto the replacement.
+    h.clock.advance(60_000);
+    expect(
+      (await h.post(`/admin/receipts/${second.id}/keep`, { stateHash: flagged.stateHash }, h.admin))
+        .status,
+    ).toBe(200);
+    const kept = await h.receiptRow(second.id);
+    h.clock.advance(60_000);
+    const third = await (
+      await h.post(
+        `/me/receipts/${second.id}/reissue`,
+        { payer: { name: "Kim Ek" }, lineDescriptions: second.lines.map((l) => l.description) },
+        m,
+      )
+    ).json<ReceiptSnapshot>();
+    const copied = await h.receiptRow(third.id);
+    expect(copied.reviewAckHash).toBe(kept.reviewAckHash);
+    expect(copied.reviewAckAt?.toISOString()).toBe(kept.reviewAckAt?.toISOString());
+    expect(copied.reviewAckBy).toBe(h.admin.id);
+    const quiet = await (
+      await h.get(`/admin/receipts/${third.id}`, h.admin)
+    ).json<AdminReceiptView>();
+    expect(quiet.needsReview).toBe(false);
+
+    // The ack only silences that state: a further change to a linked entry flags it again.
+    await h.reverse(b ?? "");
+    const reflagged = await (
+      await h.get(`/admin/receipts/${third.id}`, h.admin)
+    ).json<AdminReceiptView>();
+    expect(reflagged.stateHash).not.toBe(quiet.stateHash);
+    expect(reflagged.needsReview).toBe(true);
+  });
+
   it("keep on a non-active receipt → 409 not_active", async () => {
     const m = await h.member();
     await h.paid(m, [100]);
@@ -163,6 +222,23 @@ describe("Keep As Is over-cash guard (integrator rule: over_cash)", () => {
     );
     expect([keep.status, await keep.json()]).toEqual([409, { error: "over_cash" }]);
     expect((await h.receiptRow(ab.id)).reviewAckHash).toBeNull();
+
+    // Reissuing can't refresh an over-stated receipt into a clean new number (integrator Q3).
+    const before = await h.lastSeq(2027);
+    const reissue = await h.post(
+      `/admin/receipts/${ab.id}/reissue`,
+      { payer: { name: "Kim" }, lineDescriptions: ab.lines.map((l) => l.description) },
+      h.admin,
+    );
+    expect([reissue.status, await reissue.json()]).toEqual([409, { error: "over_cash" }]);
+    const ownReissue = await h.post(
+      `/me/receipts/${c.id}/reissue`,
+      { payer: { name: "Kim" }, lineDescriptions: c.lines.map((l) => l.description) },
+      m,
+    );
+    expect([ownReissue.status, await ownReissue.json()]).toEqual([409, { error: "over_cash" }]);
+    expect(await h.lastSeq(2027)).toBe(before);
+    expect((await h.receiptRow(ab.id)).status).toBe("active");
 
     // Voiding the over-stated receipt is the way out; the C receipt stays.
     expect(

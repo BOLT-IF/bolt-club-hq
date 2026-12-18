@@ -81,8 +81,38 @@ const flagGate: MiddlewareHandler<AppEnv> = async (c, next) => {
 const context = contextMiddleware();
 const memberGuard = requireGuard("member", { allowInactive: true });
 const adminGuard = requireGuard("admin");
-/** Scoped per actor and concrete path, so one key can't replay across receipts or members. */
-const idempotent = createIdempotent((c) => `POST ${c.req.path}`);
+/**
+ * Scoped per actor and concrete path, so one key can't replay across receipts or members.
+ * Receipts POSTs (review of #234, fix 2):
+ * - a 4xx is not kept: the claim is released, so the same key (e.g. S12.8's deterministic
+ *   `bulk-receipt:{kind}:{key}:{memberId}`) can retry once the problem is fixed;
+ * - a 201 snapshot is stored as a PII-free locator `{ receiptId }`, never the payer, address,
+ *   personnummer or lines, and a replay rebuilds the answer from the database: the snapshot
+ *   while the receipt is active, 410 `receipt_not_active` (status only) once it isn't (⚑4).
+ */
+const idempotent = createIdempotent((c) => `POST ${c.req.path}`, {
+  cacheClientErrors: false,
+  storeResponse: storeLocator,
+  replayResponse: replayLocator,
+});
+
+/** The stored form of a receipts POST answer: `{ receiptId }` for a snapshot, else the body. */
+async function storeLocator(res: Response): Promise<string> {
+  const text = await res.text();
+  if (res.status !== 201) return text;
+  const body = JSON.parse(text) as { id?: unknown };
+  if (typeof body.id !== "string") throw new Error("receipts: 201 without a receipt id");
+  return JSON.stringify({ receiptId: body.id });
+}
+
+/** Rebuilds a replay from a locator; anything else (void, keep) replays as stored. */
+async function replayLocator(c: Context<AppEnv>, stored: string): Promise<Response | null> {
+  const parsed = JSON.parse(stored) as { receiptId?: unknown };
+  if (typeof parsed.receiptId !== "string") return null;
+  const found = await findReceiptForReply(c.var.db, { id: parsed.receiptId });
+  if (!found) return c.json({ error: "receipt_not_found" }, 404);
+  return receiptReply(c, found.row, found.replacement);
+}
 
 /** Plan §6 "within the last 3 years": the current Stockholm year and the two before. */
 const minYear = (c: Context<AppEnv>) => receiptIssueDate(c.var.clock.now()).year - 2;
@@ -378,8 +408,8 @@ receiptsRoutes.get("/admin/receipts", adminGuard, flagGate, async (c) => {
   const where: SQL[] = [];
   if (status === "active" || status === "needs_review") where.push(eq(receipt.status, "active"));
   if (status === "replaced" || status === "voided") where.push(eq(receipt.status, status));
-  if (kind !== undefined && KINDS.has(kind))
-    where.push(eq(receipt.periodKind, kind as ReceiptPeriodKind));
+  if (kind !== undefined && !KINDS.has(kind)) return c.json({ error: "invalid_kind" }, 400);
+  if (kind !== undefined) where.push(eq(receipt.periodKind, kind as ReceiptPeriodKind));
   if (key !== undefined && key !== "") where.push(eq(receipt.periodKey, key));
   if (q !== "") {
     const like = `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;

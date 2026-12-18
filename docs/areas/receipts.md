@@ -75,7 +75,7 @@ Plan §6, mounted at `/api/v1` by `routes.ts` (auto-registered). Files:
 | `POST /me/receipts` | member + key | 201 `ReceiptSnapshot` | see "Issue errors" (includes 409 `over_cash`) |
 | `GET /me/receipts/:id` | member | `ReceiptSnapshot` (active only) | 404; 410 `receipt_not_active` with `{ status, replacedById, replacedByNumber, voidReason }` and never lines, payer or recipient (⚑4) |
 | `POST /me/receipts/:id/reissue` | member + key | 201 new `ReceiptSnapshot` | 404, 409 `not_active`, 409 `over_cash`, payer/line errors |
-| `GET /admin/receipts?status=&q=&kind=&key=` | admin | `{ receipts, needsReviewCount }`; needs review first, then active, then the rest. `needsReviewCount` is club-wide whatever the filter | 400 `invalid_status` |
+| `GET /admin/receipts?status=&q=&kind=&key=` | admin | `{ receipts, needsReviewCount }`; needs review first, then active, then the rest. `needsReviewCount` is club-wide whatever the filter | 400 `invalid_status`, 400 `invalid_kind` |
 | `GET /admin/receipts/:id` | admin | `AdminReceiptView` in any status; `stateHash` and `reviewDetail` only while active | 404 |
 | `GET /admin/members/:memberId/receipts/periods` | admin | as the member route | 404 `member_not_found` |
 | `GET /admin/members/:memberId/receipts/preview` | admin | as the member route | 404 `member_not_found`, as above |
@@ -97,7 +97,7 @@ Plan §6, mounted at `/api/v1` by `routes.ts` (auto-registered). Files:
 10. 400 `invalid_lines` (count ≠ preview lines, or a description outside 1–120 characters); for a line, 409 `unprintable_text` if it is the unchanged default, 400 if the issuer typed it;
 11. 400 `invalid_payer` / `personnummer_invalid`, then 400 `unprintable_text` for the payer;
 12. 409 `receipt_details_missing` (blank `orgName` or `orgNr` in settings);
-13. 409 `preview_stale` again, if a concurrent issue took an entry;
+13. 409 `preview_stale` again, if a concurrent issue took an entry; 409 `retry` on a database deadlock or serialization failure (nothing written, try again);
 14. 409 `receipt_sequence_exhausted` (past 9999 in a year).
 
 Every `unprintable_text` 409 carries `field` and a `message` saying who can fix it. Preview answers the recipient and period-label 409s too, before the member types anything. No receipts write lets a raw database error escape (`ReceiptWriteError` keeps only the Postgres code and constraint).
@@ -129,6 +129,8 @@ Every `unprintable_text` 409 carries `field` and a `message` saying who can fix 
   - 409 `over_cash` unless `memberReceiptedWithinCash(rows, activeEntries).ok`;
   - otherwise store the hash in `review_ack_*`.
 - **Needs review** comes from S12.1's `reviewState`, derived at read time; any change, in either direction, flags it. It is also true for every active receipt of a member whose active receipts exceed the cash they paid, and an ack can't silence that: `reviewDetail` then starts with `{ entryId: "over_cash", label: "Receipts exceed cash paid", was: "N kr receipted", now: "M kr paid" }`.
+- **Lock order:** every write locks the old receipt (reissue only), then the number row, then `receipt_entry`, so issue and reissue can't deadlock each other.
+- **Known scaling note:** `GET /admin/receipts` reads the ledger of every member with an active receipt on each call, to compute `needsReviewCount` and the over-cash flags. Fine at club size (tens of members); revisit with a cached count if the club grows to thousands.
 - **Audit:** `receipt.issue`, `receipt.reissue`, `receipt.void` and `receipt.keep`, in the same transaction as the change. Audit rows hold no personnummer digits at all, only `payerName`, `hasAddress` and `hasPersonnummer`.
 - **Immutability:** `wiring.test.ts` statically checks that:
   - updates on `receipt` set only `status`, `status_changed_*`, `void_reason` and `review_ack_*`;

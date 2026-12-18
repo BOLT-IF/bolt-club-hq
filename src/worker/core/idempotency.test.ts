@@ -265,7 +265,7 @@ describe("HTTP Idempotency-Key middleware", () => {
         route: "POST /api/v1/receipts",
         actorOf: () => "a",
         storeResponse: async (res) => {
-          const body = (await res.json()) as { id: string };
+          const body = await res.json<{ id: string }>();
           return JSON.stringify({ receiptId: body.id });
         },
         replayResponse: (c, stored) => {

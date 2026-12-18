@@ -4,7 +4,7 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 ## 2026-12-18: S12.5 review fixes (#234): over-cash at issue, locator replays, no raw DB errors
 
-Independent review of #234 found three majors, all reproduced against Postgres. Ashok approved these fixes on 2026-12-18. The reviewer's 12 probes are ported into the receipts suites, inverted to assert the fix.
+Two independent reviews of #234 found three majors (all reproduced against Postgres) plus a lock-order deadlock. Ashok approved these fixes on 2026-12-18. The first reviewer's 12 probes are ported into the receipts suites, inverted to assert the fix; reviewer B's parallel issue-vs-reissue probe is a test too.
 
 - **Over-cash is refused at issue (Ashok: "Refuse + un-silenceable flag").**
   - `POST /me/receipts` and `POST /admin/members/:memberId/receipts` answer 409 `over_cash` when the member's active receipt entries **plus the new statement's entries** exceed the cash they paid (`memberReceiptedWithinCash`). Keep As Is and reissue already refused. Example: A and B receipted, A reversed, the freed cash pays C — C's issue is now refused.
@@ -20,6 +20,10 @@ Independent review of #234 found three majors, all reproduced against Postgres. 
   - the recipient block: `field: "recipient.<field>"`, "An admin can fix them in Settings under Receipt Details", at preview, issue and reissue;
   - a line sent back **unchanged** from the default (or from the old receipt on reissue): `field: "lineDescriptions[i]"`, "Edit it on the issue sheet";
   - a receipt frozen with an unprintable label can't be reissued ("Void it and issue a new receipt").
+- **Lock order (reviewer B, F3).** Every receipts write locks in one order: the old receipt (reissue only), then the `receipt_number_seq` row, then `receipt_entry`. Reissue used to deactivate the old entries before taking the number, while issue held the number lock and then inserted entries; in parallel the two deadlocked (6 of 8 rounds, 500s, no double-receipting). Reissue now takes the number right after locking the old receipt. A deadlock (40P01) or serialization failure (40001) that still occurs answers 409 `retry` (nothing was written) instead of 500.
+- **The lost-record lookup runs first (reviewer B, F2).** `issue()` and `reissue()` look up a receipt stored under the request's derived key **before** the ledger read, so a retry after the HTTP record was lost reaches it through the real routes; it no longer stops at `preview_stale` or `not_active`.
+- **Test 14 sweeps every table.** After issuing with a personnummer (as the member and as an admin for the member), every public table is searched for the digits; only `receipt` may hold them. `idempotency_record` is clean with the locator design.
+- **Admin register `?kind=`** outside `term`, `club_year`, `calendar_year` → 400 `invalid_kind`, like `?status=`.
 - **Nit:** the idempotency route label is `POST /api/v1/me/receipts`; the doubled `/api/v1` is gone (records written before this used the old label, so a replay across the deploy re-runs and then answers from the stored receipt).
 
 ## 2026-12-17: S12.5 receipts worker API details

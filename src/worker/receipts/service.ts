@@ -92,14 +92,17 @@ interface WriteDeps {
 }
 
 /** Inserts the receipt and its entries; numbers it; never touches the ledger. */
+/**
+ * Inserts the receipt and its entries under `number`. Lock order, the same on every path
+ * (reviewer B, F3): the old receipt (reissue only), then the number row, then `receipt_entry`.
+ */
 async function insertReceipt(
   tx: Tx,
   now: Date,
   actor: CurrentMember,
+  number: string,
   input: NewReceipt,
 ): Promise<ReceiptRow> {
-  // Year and issue date come from the one Clock reading the request took.
-  const number = await nextNumber(tx, receiptIssueDate(now).year);
   const totalSek = input.lines.reduce((sum, line) => sum + line.sumSek, 0);
   const entrySum = input.entries.reduce((sum, e) => sum + e.amountSek, 0);
   if (totalSek !== entrySum) throw new Error("receipts: line total differs from entry total");
@@ -211,8 +214,15 @@ async function scrubbed<T>(fn: () => Promise<T>): Promise<T> {
     return await fn();
   } catch (error) {
     if (error instanceof Refused || error instanceof ReceiptError) throw error;
+    if (isRetryable(error)) throw new Refused(409, "retry");
     throw new ReceiptWriteError(error);
   }
+}
+
+/** Deadlock (40P01) or serialization failure (40001): nothing was written; try again. */
+function isRetryable(error: unknown): boolean {
+  const { code } = pgFields(error);
+  return code === "40P01" || code === "40001";
 }
 
 /** Maps the concurrency outcomes of an issue/reissue transaction (plan §6.1 step 6). */
@@ -225,6 +235,7 @@ async function guarded(
     return { created: true, row: await fn() };
   } catch (error) {
     if (error instanceof Refused || error instanceof ReceiptError) throw error;
+    if (isRetryable(error)) throw new Refused(409, "retry");
     // A concurrent issue took an entry: everything, including the number, rolled back.
     if (isUniqueViolation(error, "receipt_entry_one_active")) {
       throw new Refused(409, "preview_stale");
@@ -260,7 +271,9 @@ export function issueReceipt(deps: WriteDeps, input: IssueInput): Promise<WriteR
   const { db, clock, actor } = deps;
   return guarded(db, input.keys.idempotencyKey, () =>
     db.transaction(async (tx) => {
-      const row = await insertReceipt(tx, input.now, actor, {
+      // Year and issue date come from the one Clock reading the request took.
+      const number = await nextNumber(tx, receiptIssueDate(input.now).year);
+      const row = await insertReceipt(tx, input.now, actor, number, {
         ...input.keys,
         memberId: input.memberId,
         ref: input.ref,
@@ -336,6 +349,10 @@ export function reissueReceipt(deps: WriteDeps, input: ReissueInput): Promise<Wr
   return guarded(db, input.keys.idempotencyKey, () =>
     db.transaction(async (tx) => {
       const old = await lockReceipt(tx, input.receiptId, input.ownerId);
+      // The number BEFORE touching receipt_entry, the same order as issue: issue holds the
+      // number lock while it inserts entries, so taking it after deactivating entries here
+      // deadlocked against a parallel issue (reviewer B, F3).
+      const number = await nextNumber(tx, receiptIssueDate(input.now).year);
       const oldEntries = await tx
         .select({ ledgerEntryId: receiptEntry.ledgerEntryId, amountSek: receiptEntry.amountSek })
         .from(receiptEntry)
@@ -345,7 +362,7 @@ export function reissueReceipt(deps: WriteDeps, input: ReissueInput): Promise<Wr
         .set({ status: "replaced", statusChangedAt: input.now, statusChangedBy: actor.id })
         .where(eq(receipt.id, old.id));
       await deactivateEntries(tx, old.id);
-      const row = await insertReceipt(tx, input.now, actor, {
+      const row = await insertReceipt(tx, input.now, actor, number, {
         ...input.keys,
         memberId: old.memberId,
         ref: { kind: old.periodKind, key: old.periodKey },

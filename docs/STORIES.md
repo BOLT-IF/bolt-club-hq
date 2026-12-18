@@ -727,6 +727,57 @@ W5  S12.9 E2E, docs, device QA
 
 ---
 
+## E13: Split-total-cost one-offs
+
+Full spec: [`docs/plans/SPLIT-COST-PLAN-v1.md`](./plans/SPLIT-COST-PLAN-v1.md) (section numbers below refer to it). Decisions from the interview with Ashok 2026-12-18. Rides on `FLAG_EVENTS` — no new flag.
+
+```
+S13.0 contract (integrator) → S13.1 cost-split domain (pure) → S13.2 worker billing + API
+  → S13.3 UI → S13.4 E2E + docs
+```
+
+### S13.0 Split-cost contract — integrator · XS
+- **Owns:** `db/migrations/0014_event_fee_mode.sql`, `db/migrations/meta/`, `db/schema/club.ts`
+- **Depends on:** nothing.
+- **Tests first:** the migration applies as part of the full chain; `check-migrations.sh` passes; every pre-existing event reads `adhoc_fee_mode = 'per_person'` with `settled_share_sek IS NULL`; an out-of-range `adhoc_fee_mode` violates the check constraint.
+- Do: §2 — the two columns, the check constraint, the `AdhocFeeMode` export. No backfill. The plan doc, DECISIONS entry and this epic are already on main (plan PR); nothing to paste.
+
+### S13.1 Cost-split domain — pure · S
+- **Owns:** `src/worker/events/cost-split.ts`, `src/worker/events/cost-split.test.ts`
+- **Depends on:** S13.0.
+- **Tests first:** the §3 fixed cases (200/15 → 14, surplus 10; 200/8 → 25, surplus 0; 200/1 → 200; 0 attendees → all zeros) and the property tests (`collectedSek >= total`, `surplusSek < attendees`, integer-only inputs, invalid input throws).
+- Do: §3 exactly. No floats; no imports outside the module's own types.
+
+### S13.2 Split-cost worker billing + API · M · high tier
+- **Owns:** `src/worker/events/cost-split.ts` (wiring only, no behaviour change to the pure functions), `src/worker/events/oneoff-rules.ts`, `src/worker/events/oneoff-rules.test.ts`, `src/worker/events/oneoff-routes.ts`, `src/worker/events/oneoff-routes.db.test.ts`, `src/worker/events/model.ts`, `src/worker/events/routes.ts`, `src/worker/events/routes.db.test.ts`, `src/worker/rsvp/close.ts`, `src/worker/rsvp/close.db.test.ts`, `src/worker/rsvp/refill.ts`, `src/worker/rsvp/refill.test.ts`, `src/worker/rsvp/organizer.ts`, `src/worker/rsvp/organizer.db.test.ts`, `src/worker/rsvp/eventchange.ts`, `src/worker/rsvp/eventchange.db.test.ts`, `src/worker/rsvp/postclose.ts`, `src/worker/rsvp/postclose.db.test.ts`
+- **Depends on:** S13.1.
+- **Tests first (workers-pool against Postgres):**
+  1. close bills a `total`-mode admin one-off: 10 confirmed members + 2 guest seats → every seat charged `ceil(total/12)`, guests to their hosts, `settled_share_sek` persisted;
+  2. close replay (idempotency) is a no-op — same keys, same amounts;
+  3. zero confirmed seats → no charges, `settled_share_sek` stays NULL;
+  4. post-close claim spot / organizer add charges `settled_share_sek`, never `adhocFee`;
+  5. refill reverses the cancelled share and charges the replacement the same share; late cancel without refill keeps the charge;
+  6. a `total`-mode member one-off bills nobody (display-only, D2);
+  7. a `total`-mode paid club event created < 24 h out starts `scheduled` (not `closed`) and charges at close (D6);
+  8. `per_person` events are unchanged (regression over the existing close tests);
+  9. `POST /events` accepts `adhocFeeMode`, rejects `total` with `adhocFee < 1`, defaults to `per_person`; `GET /events/oneoff/options` returns the modes; detail routes expose `adhocFeeMode` and `settledShareSek`;
+  10. `PATCH /events/:id/details` allows fee/mode edits only while `scheduled` and `settled_share_sek IS NULL` (§4).
+- Do: §4 and §5. Charge/reversal keys keep today's shape (`close:{eventId}:{memberId}`, `close:{eventId}:guest:{guestId}`).
+
+### S13.3 Split-cost UI · M
+- **Owns:** `src/app/routes/events/new/NewEventPage.tsx`, `src/app/routes/events/new/new.test.tsx`, `src/app/routes/events/new/routes.tsx`, `src/app/routes/events/EventDetailPage.tsx`, `src/app/routes/events/slots.tsx`, `src/app/routes/events/slots.test.tsx`, `src/app/routes/events/events.test.tsx`, `src/app/api/events.ts`, `src/app/components/rsvp/RsvpPanel.tsx`, `src/app/components/rsvp/RsvpPanel.test.tsx`
+- **Depends on:** S13.2.
+- **Tests first:** every copy string in §6 appears exactly (mode toggle labels, scope-dependent helpers, "Cost: {n} kr total, split among attendees", "Each attendee pays {n} kr", "Your share is set when RSVPs close."); the mode toggle switches the fee label to "Total cost (kr)"; no per-head estimate is ever shown before close; member-scope framing kept; axe and touch-target checks per `PWA_UI_Rules.md`.
+- Do: §6. Reuse the existing carded create-form structure; no new screens.
+
+### S13.4 Split-cost E2E + docs · S
+- **Owns:** `tests/e2e/split-cost.spec.ts`, `docs/areas/events.md`, `docs/areas/ledger.md`, `docs/STATUS.md`
+- **Depends on:** S13.3.
+- **Tests first:** Playwright, deterministic seeding through the API and the `X-Test-Now` clock (never click-through setups): create a 200 kr / 15-spot club one-off via API → RSVP a known number of members → advance the clock past close → assert each attendee's ledger entry and the event page share copy; a member one-off shows the split informationally with no ledger entries.
+- Do: complete the §6 outcomes in `docs/areas/events.md` (new field, mode rules, billing timing), a cross-link in the ledger doc, and STATUS.
+
+---
+
 ## Execution protocol
 1. **Contracts first.** W0 and W1 merge before W2 starts. After that, the schema, interfaces, registries and dependencies change only through a "contract change" PR reviewed by the integrator/root agent.
 2. **Branching:** merge to main behind flags. Stack PRs only on a single parent.

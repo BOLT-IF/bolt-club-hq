@@ -2,6 +2,17 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-18: E13 split-total-cost one-offs — product decisions
+
+Interview with Ashok (organizer pays a fixed total, e.g. 200 kr for a court, and wants it divided among whoever attends). Full spec: `docs/plans/SPLIT-COST-PLAN-v1.md`; epic E13 in STORIES. Nothing implemented yet.
+
+- **Billing follows event scope:** club (admin) one-offs in `total` fee mode bill each attendee's share through the BOLT HQ ledger at RSVP close; member one-offs are display-only — the app shows the share, the money settles outside the app (same principle as member-event fees today).
+- **Split basis:** the confirmed RSVP roster at close (members + guest seats), not marked attendance. Attendance marking never affects billing.
+- **Rounding:** every attendee pays `ceil(total / attendees)`; the surplus is retained by the organizer/club. No credits or refunds of surplus. (The ledger is whole kronor, so 200/15 → 14 kr each, 10 kr surplus.)
+- **Finality:** the share is computed once at close and persisted (`event.settled_share_sek`); post-close adds and refills use it, late cancels keep their charge unless refilled, and the collected sum may exceed the total. Accepted.
+- **Instant club events:** paid `total`-mode club one-offs never start `closed`; charging happens at close processing, when the roster is known.
+- What it changes: `event` gains `adhoc_fee_mode` (default `per_person`, so existing behaviour is untouched) and `settled_share_sek`; `POST /events` gains `adhocFeeMode`; the close/refill/post-close billing paths in `src/worker/rsvp/` read the mode.
+
 ## 2026-12-17: S12.4 UI kit copy and API details
 
 Answers from the integrator while building `src/app/components/receipts/` (plan §8.1, §9 S12.4). Presentational only: no fetching, no API imports.

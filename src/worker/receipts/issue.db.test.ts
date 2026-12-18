@@ -3,7 +3,7 @@
  * non-active reads (17), layout version (18), and the integrator's `unprintable_text` rule.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 import {
   auditLog,
@@ -510,6 +510,25 @@ describe("reissue, void and non-active reads (S12.5 items 9, 10, 17, 18)", () =>
   });
 });
 
+/** Public tables whose rows (as text) contain any needle, sorted. */
+async function tablesContaining(h: Harness, needles: string[]): Promise<string[]> {
+  const tables = await h.t.db.execute<{ name: string }>(
+    sql`select table_name as name from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'`,
+  );
+  const hits: string[] = [];
+  for (const { name } of tables.rows) {
+    const rows = await h.t.db.execute<{ row: string }>(
+      sql`select t::text as row from ${sql.identifier(name)} t`,
+    );
+    const text = rows.rows
+      .map((r) => r.row)
+      .join("\n")
+      .replaceAll("-", "");
+    if (needles.some((n) => text.includes(n.replaceAll("-", "")))) hits.push(name);
+  }
+  return hits.sort();
+}
+
 describe("inbox notice and audit (S12.5 items 12, 14)", () => {
   let h: Harness;
 
@@ -587,6 +606,17 @@ describe("inbox notice and audit (S12.5 items 12, 14)", () => {
     expect(await h.t.db.select().from(outboundPush)).toHaveLength(0);
   });
 
+  it("14: an admin issuing for a member with a personnummer leaves digits in `receipt` only", async () => {
+    const m = await h.member();
+    await h.paid(m, [100]);
+    const { res } = await h.issue(h.admin, {
+      base: `/admin/members/${m.id}/receipts`,
+      payer: { name: "Kim", address: "Gatan 1", personnummer: PNR_SHORT },
+    });
+    expect(res.status).toBe(201);
+    expect(await tablesContaining(h, ["8112189876", "1218-9876", "Gatan 1"])).toEqual(["receipt"]);
+  });
+
   it("14: no personnummer appears in audit_log for issue, reissue, void or keep", async () => {
     const m = await h.member();
     const [a] = await h.paid(m, [100, 200]);
@@ -643,6 +673,11 @@ describe("inbox notice and audit (S12.5 items 12, 14)", () => {
         }
       }
     }
+    // Every table in the public schema: personnummer digits may live in `receipt` only
+    // (reviewer B's sweep found copies in `idempotency_record` before the locator design).
+    expect(
+      await tablesContaining(h, ["198112189876", "8112189876", "1218-9876", "12189876"]),
+    ).toEqual(["receipt"]);
     const issueRow = receiptRows.find((r) => r.action === "receipt.issue");
     expect(JSON.parse(issueRow?.after ?? "{}")).toMatchObject({
       number: issued.number,
@@ -903,5 +938,7 @@ describe("admin register (GET /admin/receipts)", () => {
     expect((await list("")).needsReviewCount).toBe(0);
     const bad = await h.get("/admin/receipts?status=nope", h.admin);
     expect([bad.status, await bad.json()]).toEqual([400, { error: "invalid_status" }]);
+    const badKind = await h.get("/admin/receipts?kind=decade", h.admin);
+    expect([badKind.status, await badKind.json()]).toEqual([400, { error: "invalid_kind" }]);
   });
 });

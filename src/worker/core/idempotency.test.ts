@@ -202,4 +202,124 @@ describe("HTTP Idempotency-Key middleware", () => {
       .where(eq(idempotencyRecord.key, "clock-key"));
     expect(row?.createdAt.toISOString()).toBe(fixed.toISOString());
   });
+
+  it("by default still caches a 4xx and replays it (existing routes unchanged)", async () => {
+    let handlerCalls = 0;
+    const app = new Hono();
+    app.post(
+      "/api/v1/claims",
+      idempotencyKeyMiddleware({ db: t.db, route: "POST /api/v1/claims", actorOf: () => "a" }),
+      (c) => {
+        handlerCalls += 1;
+        return c.json({ error: "duplicate_claim" }, 409);
+      },
+    );
+    const send = () =>
+      app.request("/api/v1/claims", { method: "POST", headers: { "Idempotency-Key": "k4" } });
+    expect((await send()).status).toBe(409);
+    const replay = await send();
+    expect(replay.status).toBe(409);
+    expect(replay.headers.get("Idempotent-Replayed")).toBe("true");
+    expect(handlerCalls).toBe(1);
+  });
+
+  it("cacheClientErrors: false releases the claim on a 4xx, so the same key runs again", async () => {
+    let handlerCalls = 0;
+    const app = new Hono();
+    app.post(
+      "/api/v1/receipts",
+      idempotencyKeyMiddleware({
+        db: t.db,
+        route: "POST /api/v1/receipts",
+        actorOf: () => "a",
+        cacheClientErrors: false,
+      }),
+      (c) => {
+        handlerCalls += 1;
+        return handlerCalls === 1
+          ? c.json({ error: "receipt_details_missing" }, 409)
+          : c.json({ id: "r1" }, 201);
+      },
+    );
+    const send = () =>
+      app.request("/api/v1/receipts", { method: "POST", headers: { "Idempotency-Key": "k5" } });
+    expect((await send()).status).toBe(409);
+    expect(await t.db.select().from(idempotencyRecord)).toEqual([]);
+    const second = await send();
+    expect(second.status).toBe(201);
+    expect(second.headers.get("Idempotent-Replayed")).toBeNull();
+    // A 2xx is still kept and replayed.
+    const third = await send();
+    expect(third.headers.get("Idempotent-Replayed")).toBe("true");
+    expect(handlerCalls).toBe(2);
+  });
+
+  it("storeResponse keeps a locator instead of the body; replayResponse rebuilds the answer", async () => {
+    let handlerCalls = 0;
+    let state = "active";
+    const app = new Hono();
+    app.post(
+      "/api/v1/receipts",
+      idempotencyKeyMiddleware({
+        db: t.db,
+        route: "POST /api/v1/receipts",
+        actorOf: () => "a",
+        storeResponse: async (res) => {
+          const body = (await res.json()) as { id: string };
+          return JSON.stringify({ receiptId: body.id });
+        },
+        replayResponse: (c, stored) => {
+          const { receiptId } = JSON.parse(stored) as { receiptId: string };
+          return Promise.resolve(
+            state === "active"
+              ? c.json({ id: receiptId, secret: "fresh" }, 201)
+              : c.json({ error: "receipt_not_active" }, 410),
+          );
+        },
+      }),
+      (c) => {
+        handlerCalls += 1;
+        return c.json({ id: "r9", secret: "personnummer" }, 201);
+      },
+    );
+    const send = () =>
+      app.request("/api/v1/receipts", { method: "POST", headers: { "Idempotency-Key": "k6" } });
+    const first = await send();
+    expect(await first.json()).toEqual({ id: "r9", secret: "personnummer" });
+    const [row] = await t.db.select().from(idempotencyRecord);
+    expect(row?.responseBody).toBe(JSON.stringify({ receiptId: "r9" }));
+    expect(row?.responseStatus).toBe(201);
+
+    const replay = await send();
+    expect(replay.status).toBe(201);
+    expect(replay.headers.get("Idempotent-Replayed")).toBe("true");
+    expect(await replay.json()).toEqual({ id: "r9", secret: "fresh" });
+
+    state = "voided";
+    const gone = await send();
+    expect(gone.status).toBe(410);
+    expect(gone.headers.get("Idempotent-Replayed")).toBe("true");
+    expect(handlerCalls).toBe(1);
+  });
+
+  it("replayResponse returning null falls back to the stored body", async () => {
+    const app = new Hono();
+    app.post(
+      "/api/v1/void",
+      idempotencyKeyMiddleware({
+        db: t.db,
+        route: "POST /api/v1/void",
+        actorOf: () => "a",
+        replayResponse: () => Promise.resolve(null),
+      }),
+      (c) => c.json({ status: "voided" }, 200),
+    );
+    const send = () =>
+      app.request("/api/v1/void", { method: "POST", headers: { "Idempotency-Key": "k7" } });
+    await send();
+    const replay = await send();
+    expect(replay.status).toBe(200);
+    expect(replay.headers.get("Idempotent-Replayed")).toBe("true");
+    expect(await replay.json()).toEqual({ status: "voided" });
+  });
 });

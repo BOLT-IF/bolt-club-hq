@@ -170,4 +170,55 @@ describe("concurrent issue (S12.5 items 6, 7)", () => {
       expect(new Set(active.map((e) => e.ledgerEntryId)).size).toBe(active.length);
     }
   });
+
+  it("F3: issues and reissues for many members in parallel never deadlock (no 500), numbers stay contiguous", async () => {
+    // Reviewer B: issue locked the number then inserted entries; reissue deactivated entries
+    // then locked the number. Opposite orders deadlocked in 6 of 8 rounds.
+    for (let round = 0; round < 4; round++) {
+      const work: (() => Promise<Response>)[] = [];
+      for (let i = 0; i < 4; i++) {
+        const m = await h.member();
+        await h.paid(m, [100 + i]);
+        const r1 = await h.issueOk(m);
+        await h.paid(m, [50 + i]);
+        const preview = await h.preview(m);
+        work.push(() =>
+          h.post(
+            `/me/receipts/${r1.id}/reissue`,
+            { payer: { name: "Kim" }, lineDescriptions: r1.lines.map((l) => l.description) },
+            m,
+          ),
+        );
+        work.push(() =>
+          h.post(
+            "/me/receipts",
+            {
+              kind: "calendar_year",
+              key: "2027",
+              previewHash: preview.previewHash,
+              payer: { name: "Kim" },
+              lineDescriptions: preview.lines.map((l) => l.description),
+            },
+            m,
+          ),
+        );
+      }
+      const before = await h.lastSeq(2027);
+      const results = await Promise.all(work.map((fn) => fn()));
+      const statuses = results.map((r) => r.status);
+      expect(statuses.filter((s) => s >= 500)).toEqual([]);
+      // A serialization conflict, if Postgres reports one, is a 409 retry, never a 500.
+      for (const r of results.filter((x) => x.status === 409)) {
+        expect(await r.json()).toEqual({ error: "retry" });
+      }
+      const ok = statuses.filter((s) => s === 201).length;
+      expect(await h.lastSeq(2027)).toBe(before + ok);
+      const numbers = (await h.t.db.select({ n: receipt.number }).from(receipt))
+        .map((r) => r.n)
+        .sort();
+      expect(numbers).toEqual(numbers.map((_, i) => `2027${String(i + 1).padStart(4, "0")}`));
+      const active = (await h.t.db.select().from(receiptEntry)).filter((e) => e.active);
+      expect(new Set(active.map((e) => e.ledgerEntryId)).size).toBe(active.length);
+    }
+  });
 });

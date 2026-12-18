@@ -284,9 +284,9 @@ test("club total-mode one-off creates split event, hides pre-close estimate, and
   await expectNoAxeViolations(page, "new club total event");
 
   await page.getByLabel("Title", { exact: true }).fill("Friday Court Split");
-  await page.getByLabel("Date", { exact: true }).fill("2027-04-16");
-  await page.getByLabel("Start", { exact: true }).fill("19:00");
-  await page.getByLabel("End", { exact: true }).fill("20:30");
+  await page.locator('input[name="date"]').fill("2027-04-16");
+  await page.locator('input[name="start"]').fill("19:00");
+  await page.locator('input[name="end"]').fill("20:30");
   await page.getByLabel("Spots", { exact: true }).fill("15");
   await page.getByLabel("Total cost (kr)", { exact: true }).fill("200");
   await page.getByRole("button", { name: "Create Event" }).click();
@@ -337,9 +337,9 @@ test("member total-mode one-off is display-only and leaves the ledger empty afte
   ).toBeVisible();
 
   await page.getByLabel("Title", { exact: true }).fill("Member Court Split");
-  await page.getByLabel("Date", { exact: true }).fill("2027-04-16");
-  await page.getByLabel("Start", { exact: true }).fill("19:00");
-  await page.getByLabel("End", { exact: true }).fill("20:30");
+  await page.locator('input[name="date"]').fill("2027-04-16");
+  await page.locator('input[name="start"]').fill("19:00");
+  await page.locator('input[name="end"]').fill("20:30");
   await page.getByLabel("Spots", { exact: true }).fill("15");
   await page.getByLabel("Total cost (kr)", { exact: true }).fill("200");
   await page.getByRole("button", { name: "Create Event" }).click();

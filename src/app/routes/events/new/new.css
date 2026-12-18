@@ -42,7 +42,7 @@
 .bcq-picker-placeholder {
   position: absolute;
   left: 2.35rem;
-  color: #94a3b8;
+  color: var(--bcq-muted);
   font: 400 1rem/1.2 var(--bcq-font);
   font-variant-numeric: tabular-nums;
   pointer-events: none;

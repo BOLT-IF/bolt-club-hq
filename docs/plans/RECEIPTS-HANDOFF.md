@@ -4,12 +4,12 @@ For the next agent picking this up. Read `docs/plans/RECEIPTS-PLAN-v6.md` for th
 
 ## Where the build stands
 
-**Merged to main:** #226 S12.0 contract · #228 PDF deps · #230 plan v6 · #227 S12.2 settings · #229 S12.4 UI kit · #232 asset config (SW precache skip + `/receipts/*` immutable cache) · #231 S12.1 domain (independently reviewed) · #233 S12.3 PDF engine.
+**Merged to main (W0–W2 complete):** #226 S12.0 contract · #228 PDF deps · #230 plan v6 · #227 S12.2 settings · #229 S12.4 UI kit · #232 asset config · #231 S12.1 domain · #233 S12.3 PDF engine · #235 earlier handoff · #236 S12.5 Owns grant · **#234 S12.5 worker API** (merged 2026-12-18 after **two adversarial reviews** — both returned REQUEST CHANGES; all findings fixed and the reviewers' probes re-run by the integrator, 61/61 green).
 
-**Open:** PR **#234 — S12.5 worker API** (`story/s12.5-receipts-api`). Built, all rulings applied, full suite 1661 passed locally. **Not yet reviewed.** The next step for the next agent:
-1. Give #234 an independent adversarial review (the S12.1 review pattern: fresh high-effort agent, no edits, evidence-backed findings; the S12.1 review is in the transcript of 2026-12-17 and found two majors, both fixed).
-2. Verify the fixes, wait for CI, squash-merge (see authority below).
-3. Then spawn W3: S12.6 (member screens) and S12.7 (admin register) in parallel from main — both have all dependencies merged. S12.8 stacks on S12.7. S12.9 last.
+**Nothing is open.** The next step for the next agent:
+1. Spawn W3 in parallel from main: **S12.6 (member screens)** and **S12.7 (admin register & issue-for-member)** — all their dependencies (S12.3, S12.4, S12.5) are merged. Give each a worktree, the S12.2/S12.4 setup notes below, and require screenshots for integrator review.
+2. S12.8 (bulk ZIP) stacks on S12.7. S12.9 (E2E, docs, device QA) last.
+3. Merge with Ashok's standing authority ("Yes, keep merging" and, for #234 specifically, "Yes, merge it", both 2026-12-18); he sometimes merges green PRs himself — check PR state first.
 
 **Not started:** S12.6, S12.7, S12.8, S12.9. Story specs: plan v6 §9 plus the rulings below. `FLAG_RECEIPTS` is off everywhere; nothing is user-visible yet.
 
@@ -34,13 +34,17 @@ S12.3 (PDF layout, frozen as layout v1):
 - `charset.ts` (in `src/app/lib/receipt-pdf/`, shared with the Worker): U+0020–007E, U+00A0–017F, 9 punctuation/€ code points, plus `\n`. `isReceiptPrintable`; `drawReceiptPdf` throws `unprintable_text`.
 - First PDF per device ≈ 973 KB gzip (791 KB brotli), once; assets cached immutable via `public/_headers`.
 
-S12.5 (API):
-- Payer name / address / line descriptions validated with `isReceiptPrintable` → 400 `unprintable_text` (field named).
-- **Keep As Is** and **reissue** both refuse with 409 `over_cash` when the member's active receipts exceed cash paid. A merely flagged receipt can be reissued (stale amounts stay flagged).
+S12.5 (API) — including the two-review fix round (all confirmed by the integrator's local probe re-run):
+- Payer name / address / line descriptions validated with `isReceiptPrintable` → 400 `unprintable_text` (field named). **Also:** an unprintable period label or Receipt Details field is refused with **409** `unprintable_text` at preview AND issue (reissue checks Receipt Details and the frozen label), with a message naming who can fix it; a line sent back unchanged (a default) gets 409 with "edit it on the issue sheet"; a receipt frozen with an unprintable label cannot be reissued — void and issue a new receipt.
+- **Over-cash (Ashok approved "Refuse + un-silenceable flag"):** issue (member AND admin routes), Keep As Is and reissue all refuse 409 `over_cash` when the member's active receipts would exceed cash paid. While a member is over cash, every active receipt of theirs is flagged Needs Review and **an ack cannot silence it**; voiding clears it. `reviewDetail` gains an over-cash pseudo-entry `{ entryId: "over_cash", label: "Receipts exceed cash paid", was: "{receipted} kr receipted", now: "{cash} kr paid" }` — **S12.6/S12.7 must render this entry** like any other review detail.
 - A reissue copies `review_ack_hash/at/by` unchanged; an admin reissue for another member sends the `push: false` inbox item with the new number; a self-reissue sends nothing.
-- Audit rows store `payerName`, `hasAddress`, `hasPersonnummer` only — **no personnummer digits in any form**.
-- Check order: flags/guards → `preview_stale` before `nothing_to_receipt` (per §6.1). Flags off still yields 401 signed-out / 403 pending (repo-wide sweep requires it), 404 for everyone past those checks.
+- Audit rows store `payerName`, `hasAddress`, `hasPersonnummer` only — **no personnummer digits in any form**. The personnummer test sweeps **every public table** after member and admin issues; only `receipt` may match. Any new table added later must keep this clean.
+- **Idempotency (the reviews' biggest catch):** receipts POSTs use three new middleware options in `src/worker/core/idempotency.ts` (all default to the old behaviour for every other route): `cacheClientErrors: false` (a 4xx releases the claim, so the same key can retry — S12.8 bulk re-runs depend on this), `storeResponse` (receipts store only a `{ receiptId }` locator — no payer/PII in `idempotency_record`), and `replayResponse` (a replay is rebuilt from the DB: 201 snapshot while active, **410 `receipt_not_active` once voided/replaced**). **S12.6/S12.7 note:** a replayed POST can therefore return 410 — handle it exactly like the GET 410 path (close the sheet, `This receipt is no longer valid.`, refresh).
+- Retry after the idempotency record was lost (cleanup after a Worker death): issue and reissue look the stored receipt up by key **before** the ledger read — 201 if active, 410 if not.
+- **No raw database errors** leave receipts writes: they become `ReceiptWriteError` carrying only the Postgres code and constraint. Postgres deadlock (40P01) / serialization failure (40001) → **409 `retry`**. Issue and reissue take locks in the same order (old receipt → number → entries), so they cannot deadlock each other.
+- Check order: flags/guards → `preview_stale` before `nothing_to_receipt` (per §6.1). Flags off still yields 401 signed-out / 403 pending (repo-wide sweep requires it), 404 for everyone past those checks. Invalid `?kind=` on the admin register → 400 `invalid_kind`.
 - S12.5 signature notes for S12.6/S12.7 clients: `previewHash` object form; `normalizePersonnummer(raw, issuedOn)`; `GET /me/receipts/:id` → 410 `receipt_not_active` with `{ status, replacedById, replacedByNumber, voidReason }` and no drawable data.
+- Known scaling note (recorded in the area doc): `GET /admin/receipts` loads every member's ledger for `needsReviewCount` on each call — fine at club size, revisit if the club grows.
 
 S12.4 (UI kit): counts pluralised; excluded note shows a count only (no kr); reissue sheet titled `Fix Receipt {number}`; `adminSlot` = `{ banner, headerAction, summaryExtra, review }`; `rememberPayer={false}` never reads or writes storage; PDF error state `Couldn't prepare the PDF` + `Try Again`; `periodLabelForUi()` for English labels; `Nothing ready yet` for empty periods; Save/Download via `usePreparedPdf` (synchronous in the tap handler — iOS gesture rule).
 
@@ -60,3 +64,5 @@ S12.4 (UI kit): counts pluralised; excluded note shows a count only (no kr); rei
 - **DB tests:** `export DATABASE_URL=postgres://postgres:postgres@localhost:5432/club_test`; docker at `~/.rd/bin/docker`; container usually already running.
 - **Docs debt:** `docs/DECISIONS.md` is over its 40 KB cap (policy #192) — archive the oldest entries to `docs/history/` in a docs-only PR.
 - **Plan versions:** never edit a released plan file; next is v7, cut from v6 + the rulings above. Discarded content goes to `RECEIPTS-PLAN-discarded.md`.
+- **Security follow-up (integrator):** `src/worker/index.ts:14` logs `String(error)` for every 500 — raw database error text can carry PII from any route. Receipts no longer produces such errors (`ReceiptWriteError`), but the logger itself should be hardened to log error names/codes, not messages.
+- **Review pattern that worked:** spawn an independent reviewer (top model, max effort, own scratch worktree, "no edits, evidence-backed, probe with real requests") for every money-critical story (S12.1, S12.5 got it; S12.8 should too). Two independent reviews of S12.5 caught four majors between them, including one the other missed (the issue/reissue lock-order deadlock). Budget them explicitly and interrupt if a reviewer stalls with no worktree activity (one did).

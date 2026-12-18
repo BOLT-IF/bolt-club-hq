@@ -99,6 +99,13 @@
       "when": 1797526207075,
       "tag": "0013_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797596510265,
+      "tag": "0014_event_fee_mode",
+      "breakpoints": true
     }
   ]
 }

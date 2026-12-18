@@ -109,10 +109,10 @@ export async function findUnreversedCharge(
   eventId: string,
   memberId: string,
   guestId: string | null,
-): Promise<{ id: string } | undefined> {
+): Promise<{ id: string; amountSek: number } | undefined> {
   const reversal = alias(ledgerEntry, "reversal");
   const [row] = await tx
-    .select({ id: ledgerEntry.id })
+    .select({ id: ledgerEntry.id, amountSek: ledgerEntry.amountSek })
     .from(ledgerEntry)
     .where(
       and(
@@ -131,6 +131,16 @@ export async function findUnreversedCharge(
     .orderBy(asc(ledgerEntry.createdAt), asc(ledgerEntry.id))
     .limit(1);
   return row;
+}
+
+/**
+ * Per-seat fee charged on a closed event (0 for member one-offs; settled share in total mode).
+ */
+export function eventSeatFeeSek(
+  e: Pick<EventRow, "kind" | "adhocFee" | "adhocFeeMode" | "settledShareSek">,
+): number {
+  if (e.kind === "member_oneoff") return 0;
+  return e.adhocFeeMode === "total" ? (e.settledShareSek ?? 0) : e.adhocFee;
 }
 
 /**
@@ -154,7 +164,8 @@ export async function chargeConfirmedCandidate(
   keySuffix: string,
   options: { skipIfAlreadyCharged?: boolean } = {},
 ): Promise<void> {
-  if (e.kind === "member_oneoff" || e.adhocFee <= 0) return;
+  const amountSek = eventSeatFeeSek(e);
+  if (amountSek <= 0) return;
   if (!guestId && e.kind === "series" && tier === 1) return;
   if (options.skipIfAlreadyCharged && (await findUnreversedCharge(tx, e.id, memberId, guestId))) {
     return;
@@ -163,7 +174,7 @@ export async function chargeConfirmedCandidate(
   const ledger = createLedgerService({ db: tx, clock });
   await ledger.charge({
     memberId,
-    amountSek: e.adhocFee,
+    amountSek,
     reason: guestId ? "guest" : "adhoc",
     eventId: e.id,
     ...(guestId ? { guestId } : {}),
@@ -235,7 +246,7 @@ export async function afterSeatsFilled(
       category: "rsvp_status",
       title: "Spot refilled",
       body: unreversedCharge
-        ? `Your cancelled spot for ${e.title} was refilled and your ${String(e.adhocFee)} kr charge was reversed.`
+        ? `Your cancelled spot for ${e.title} was refilled and your ${String(unreversedCharge.amountSek)} kr charge was reversed.`
         : `Your cancelled spot for ${e.title} was refilled.`,
       link: `/events/${e.shareSlug}`,
       idempotencyKey: `refill-notify:${e.id}:${target.kind}:${target.id}:${String(now.getTime())}`,

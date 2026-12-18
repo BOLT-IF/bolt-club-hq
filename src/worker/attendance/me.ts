@@ -68,11 +68,22 @@ function explainEventWhy(input: {
   eventStatus: "scheduled" | "closed" | "cancelled" | "completed";
   eventKind: "series" | "member_oneoff" | "admin_oneoff";
   adhocFee: number;
+  adhocFeeMode: "per_person" | "total";
+  settledShareSek: number | null;
   rsvp: MemberAttendanceRsvp | null;
   ledgerEntries: readonly MemberAttendanceLedgerEntry[];
   netChargedSek: number;
 }): string {
-  const { eventStatus, eventKind, adhocFee, rsvp: r, ledgerEntries, netChargedSek } = input;
+  const {
+    eventStatus,
+    eventKind,
+    adhocFee,
+    adhocFeeMode,
+    settledShareSek,
+    rsvp: r,
+    ledgerEntries,
+    netChargedSek,
+  } = input;
   if (eventStatus === "cancelled") {
     return ledgerEntries.length > 0 && netChargedSek === 0
       ? "Event cancelled — all charges reversed."
@@ -90,6 +101,14 @@ function explainEventWhy(input: {
         : "Covered by season pass (0 kr event fee).";
     }
     if (adhocFee === 0 || eventKind === "member_oneoff") {
+      if (
+        eventKind === "admin_oneoff" &&
+        adhocFeeMode === "total" &&
+        settledShareSek === null &&
+        eventStatus === "scheduled"
+      ) {
+        return "Confirmed spot — share set when RSVPs close.";
+      }
       return "Confirmed spot — free event (0 kr).";
     }
     return r.attendance === "no_show"
@@ -203,6 +222,7 @@ export async function loadMemberAttendanceHistory(
     const guests = r ? (guestsByRsvp.get(r.id) ?? []) : [];
     const entries = ledgerByEvent.get(ev.id) ?? [];
     const netChargedSek = entries.reduce((sum, e) => sum + e.amountSek, 0);
+    const effectiveFee = ev.adhocFeeMode === "total" ? (ev.settledShareSek ?? 0) : ev.adhocFee;
 
     return {
       eventId: ev.id,
@@ -221,7 +241,9 @@ export async function loadMemberAttendanceHistory(
       why: explainEventWhy({
         eventStatus: ev.status,
         eventKind: ev.kind,
-        adhocFee: ev.adhocFee,
+        adhocFee: effectiveFee,
+        adhocFeeMode: ev.adhocFeeMode,
+        settledShareSek: ev.settledShareSek,
         rsvp: rsvpView,
         ledgerEntries: entries,
         netChargedSek,

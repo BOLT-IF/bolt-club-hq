@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { selectRefillTargets, type RefillCandidate } from "./refill";
+import { eventSeatFeeSek, selectRefillTargets, type RefillCandidate } from "./refill";
 
 const member = (id: string, at: number, memberId = `m-${id}`): RefillCandidate => ({
   kind: "member",
@@ -58,5 +58,45 @@ describe("selectRefillTargets (refill engine, F-I1-003/004)", () => {
 
   it("is stable when free spots cover all cancellers", () => {
     expect(selectRefillTargets([member("a", 100)], 1, 1)).toEqual([]);
+  });
+});
+
+describe("eventSeatFeeSek", () => {
+  it("returns 0 for member_oneoff regardless of fee mode", () => {
+    expect(
+      eventSeatFeeSek({
+        kind: "member_oneoff",
+        adhocFee: 200,
+        adhocFeeMode: "total",
+        settledShareSek: 50,
+      }),
+    ).toBe(0);
+  });
+
+  it("returns settledShareSek (or 0 when null) in total mode, and adhocFee in per_person mode", () => {
+    expect(
+      eventSeatFeeSek({
+        kind: "admin_oneoff",
+        adhocFee: 200,
+        adhocFeeMode: "total",
+        settledShareSek: 17,
+      }),
+    ).toBe(17);
+    expect(
+      eventSeatFeeSek({
+        kind: "admin_oneoff",
+        adhocFee: 200,
+        adhocFeeMode: "total",
+        settledShareSek: null,
+      }),
+    ).toBe(0);
+    expect(
+      eventSeatFeeSek({
+        kind: "admin_oneoff",
+        adhocFee: 120,
+        adhocFeeMode: "per_person",
+        settledShareSek: null,
+      }),
+    ).toBe(120);
   });
 });

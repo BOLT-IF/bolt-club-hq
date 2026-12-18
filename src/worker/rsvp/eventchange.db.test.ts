@@ -9,6 +9,7 @@ import {
   notification,
   rsvp,
   series,
+  seriesCaptain,
   term,
 } from "../../../db/schema";
 import { FixedClock } from "../core/clock";
@@ -349,5 +350,164 @@ describe("event cancellation + material changes (S4.4c)", () => {
     );
     expect(changeNotifs).toHaveLength(2);
     expect(changeNotifs.every((n) => n.category === "event_changes")).toBe(true);
+  });
+
+  describe("adhocFeeMode edits (S13.2)", () => {
+    async function seedOneoff(
+      createdBy: string,
+      over: Partial<Parameters<typeof createEvent>[1]> = {},
+    ) {
+      return createEvent(
+        { db: t.db, clock, publishOg: new FakePublishOg() },
+        {
+          seriesId: null,
+          kind: "admin_oneoff",
+          createdBy,
+          title: "Oneoff",
+          format: "Open",
+          startsAt: at(48),
+          endsAt: at(50),
+          rsvpCloseAt: at(24),
+          location: "Hall X",
+          capacity: 8,
+          adhocFee: 0,
+          adhocFeeMode: "per_person",
+          maxGuestsPerMember: 1,
+          allocationMode: "tiered",
+          ...over,
+        },
+      );
+    }
+
+    it("allows fee/mode edits on scheduled one-offs when settledShareSek is null, and returns adhocFeeMode + settledShareSek", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const ev = await seedOneoff(admin.id, { adhocFee: 0, adhocFeeMode: "per_person" });
+
+      const toTotal = await send("PATCH", `/events/${ev.id}/details`, admin.clerkUserId, {
+        body: { adhocFeeMode: "total", adhocFee: 200 },
+      });
+      expect(toTotal.status).toBe(200);
+      expect(await toTotal.json()).toMatchObject({
+        event: {
+          id: ev.id,
+          adhocFee: 200,
+          adhocFeeMode: "total",
+          settledShareSek: null,
+        },
+      });
+
+      const feeOnly = await send("PATCH", `/events/${ev.id}/details`, admin.clerkUserId, {
+        body: { adhocFee: 300 },
+      });
+      expect(feeOnly.status).toBe(200);
+      expect(await feeOnly.json()).toMatchObject({
+        event: { adhocFee: 300, adhocFeeMode: "total" },
+      });
+
+      // Member organizer can edit fee/mode on their own scheduled member_oneoff.
+      const organizer = await makeMember(t.db);
+      const memberEv = await seedOneoff(organizer.id, {
+        kind: "member_oneoff",
+        allocationMode: "instant",
+        adhocFee: 100,
+      });
+      const memEdit = await send("PATCH", `/events/${memberEv.id}/details`, organizer.clerkUserId, {
+        body: { adhocFeeMode: "total", adhocFee: 240 },
+      });
+      expect(memEdit.status).toBe(200);
+      expect(await memEdit.json()).toMatchObject({
+        event: { adhocFee: 240, adhocFeeMode: "total", settledShareSek: null },
+      });
+    });
+
+    it("rejects total with fee < 1, total on series events, and unknown adhocFeeMode with 400", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const seriesEv = await seedSeries(admin.id);
+      const oneoff = await seedOneoff(admin.id, { adhocFee: 0, adhocFeeMode: "per_person" });
+      const totalOneoff = await seedOneoff(admin.id, { adhocFee: 200, adhocFeeMode: "total" });
+
+      // Total on series -> 400.
+      const onSeries = await send("PATCH", `/events/${seriesEv.id}/details`, admin.clerkUserId, {
+        body: { adhocFeeMode: "total", adhocFee: 200 },
+      });
+      expect(onSeries.status).toBe(400);
+
+      // Switch to total with existing fee 0 -> 400.
+      const zeroExisting = await send("PATCH", `/events/${oneoff.id}/details`, admin.clerkUserId, {
+        body: { adhocFeeMode: "total" },
+      });
+      expect(zeroExisting.status).toBe(400);
+
+      // Total with patched fee 0 -> 400.
+      const zeroNew = await send("PATCH", `/events/${oneoff.id}/details`, admin.clerkUserId, {
+        body: { adhocFeeMode: "total", adhocFee: 0 },
+      });
+      expect(zeroNew.status).toBe(400);
+
+      // Lower fee to 0 on existing total event -> 400.
+      const lowerToZero = await send(
+        "PATCH",
+        `/events/${totalOneoff.id}/details`,
+        admin.clerkUserId,
+        { body: { adhocFee: 0 } },
+      );
+      expect(lowerToZero.status).toBe(400);
+
+      // Unknown fee mode -> 400.
+      const unknownMode = await send("PATCH", `/events/${oneoff.id}/details`, admin.clerkUserId, {
+        body: { adhocFeeMode: "split" },
+      });
+      expect(unknownMode.status).toBe(400);
+
+      // Series captain (non-admin manager) cannot change fee/mode on series event,
+      // even though they can edit other details (and send unchanged fee).
+      const captain = await makeMember(t.db);
+      await t.db.insert(seriesCaptain).values({ seriesId: "ser_1", memberId: captain.id });
+      const captainFeeEdit = await send(
+        "PATCH",
+        `/events/${seriesEv.id}/details`,
+        captain.clerkUserId,
+        { body: { adhocFee: 50 } },
+      );
+      expect(captainFeeEdit.status).toBe(403);
+      const captainOkEdit = await send(
+        "PATCH",
+        `/events/${seriesEv.id}/details`,
+        captain.clerkUserId,
+        { body: { location: "Hall Z", adhocFee: 120, adhocFeeMode: "per_person" } },
+      );
+      expect(captainOkEdit.status).toBe(200);
+    });
+
+    it("rejects fee/mode edits after close or when settledShareSek is non-null with 409 event_closed", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const player = await makeMember(t.db);
+      const ev = await seedOneoff(admin.id, { adhocFee: 200, adhocFeeMode: "total" });
+
+      await send("PUT", `/events/${ev.id}/rsvp`, player.clerkUserId, { body: { guests: [] } });
+      clock.set(at(24));
+      expect(await closeEvent(t.db, clock, ev.id)).toBe(true);
+
+      const editModeClosed = await send("PATCH", `/events/${ev.id}/details`, admin.clerkUserId, {
+        body: { adhocFeeMode: "per_person" },
+      });
+      expect(editModeClosed.status).toBe(409);
+      expect(await editModeClosed.json()).toEqual({ error: "event_closed" });
+
+      // Even if status were somehow scheduled, non-null settledShareSek blocks fee/mode edit.
+      const settledScheduled = await seedOneoff(admin.id, {
+        adhocFee: 200,
+        adhocFeeMode: "total",
+        settledShareSek: 100,
+      });
+      const blockedBySettled = await send(
+        "PATCH",
+        `/events/${settledScheduled.id}/details`,
+        admin.clerkUserId,
+        { body: { adhocFee: 300 } },
+      );
+      expect(blockedBySettled.status).toBe(409);
+      expect(await blockedBySettled.json()).toEqual({ error: "event_closed" });
+    });
   });
 });

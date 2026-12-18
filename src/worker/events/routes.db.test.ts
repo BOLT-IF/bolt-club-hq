@@ -186,6 +186,59 @@ describe("events routes (S3.0)", () => {
       expect((await byId.json<{ viewer: { canManage: boolean } }>()).viewer.canManage).toBe(true);
     });
 
+    it("exposes adhocFeeMode and settledShareSek on list, detail by id, and detail by slug", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const viewer = await makeMember(t.db);
+      const perPerson = await addEvent(admin.id);
+      const totalOpen = await addEvent(admin.id, {
+        kind: "admin_oneoff",
+        seriesId: null,
+        adhocFee: 200,
+        adhocFeeMode: "total",
+        settledShareSek: null,
+      });
+      const totalClosed = await addEvent(admin.id, {
+        kind: "admin_oneoff",
+        seriesId: null,
+        adhocFee: 200,
+        adhocFeeMode: "total",
+        settledShareSek: 17,
+        status: "closed",
+        closedProcessedAt: at(-1),
+      });
+
+      const listRes = await get("/events", viewer.clerkUserId);
+      expect(listRes.status).toBe(200);
+      const listBody = await listRes.json<{
+        events: Array<{ id: string; adhocFeeMode: string; settledShareSek: number | null }>;
+      }>();
+      const byEventId = new Map(listBody.events.map((e) => [e.id, e]));
+      expect(byEventId.get(perPerson.id)).toMatchObject({
+        adhocFeeMode: "per_person",
+        settledShareSek: null,
+      });
+      expect(byEventId.get(totalOpen.id)).toMatchObject({
+        adhocFeeMode: "total",
+        settledShareSek: null,
+      });
+      expect(byEventId.get(totalClosed.id)).toMatchObject({
+        adhocFeeMode: "total",
+        settledShareSek: 17,
+      });
+
+      const slugRes = await get(`/events/by-slug/${totalClosed.shareSlug}`, viewer.clerkUserId);
+      expect(slugRes.status).toBe(200);
+      expect(await slugRes.json<{ event: unknown }>()).toMatchObject({
+        event: { id: totalClosed.id, adhocFeeMode: "total", settledShareSek: 17 },
+      });
+
+      const idRes = await get(`/events/${totalOpen.id}`, viewer.clerkUserId);
+      expect(idRes.status).toBe(200);
+      expect(await idRes.json<{ event: unknown }>()).toMatchObject({
+        event: { id: totalOpen.id, adhocFeeMode: "total", settledShareSek: null },
+      });
+    });
+
     it("answers 404 for an unknown slug", async () => {
       const viewer = await makeMember(t.db);
       expect((await get("/events/by-slug/nope", viewer.clerkUserId)).status).toBe(404);

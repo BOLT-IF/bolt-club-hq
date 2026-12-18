@@ -32,6 +32,7 @@ describe("planOneoff", () => {
       capacity: 8,
       maxGuestsPerMember: 1,
       adhocFee: 0,
+      adhocFeeMode: "per_person",
       allocationMode: "instant",
     });
     expect(r.value.rsvpCloseAt.toISOString()).toBe(at(24));
@@ -135,12 +136,71 @@ describe("planOneoff", () => {
     ["negative fee", { adhocFee: -1 }],
     ["negative guests", { maxGuestsPerMember: -1 }],
     ["unknown format", { format: "invalid" }],
+    ["unknown fee mode", { adhocFeeMode: "split" }],
+    ["non-string fee mode", { adhocFeeMode: 42 }],
+    ["total mode with zero fee", { adhocFeeMode: "total", adhocFee: 0 }],
+    ["total mode with omitted fee", { adhocFeeMode: "total" }],
     ["unknown allocation", { allocationMode: "lottery" }],
     ["close after start", { rsvpCloseAt: at(49) }],
     ["close in the past", { rsvpCloseAt: at(-1) }],
     ["unknown field", { kind: "series" }],
   ])("rejects %s with 400", (_name, over) => {
     expect(planOneoff(admin, body(over), NOW)).toMatchObject({ ok: false, status: 400 });
+  });
+
+  it("supports total fee mode for both club and member one-offs, and never starts total club events closed (D6)", () => {
+    expect(planOneoff(admin, body({ adhocFeeMode: "split" }), NOW)).toMatchObject({
+      ok: false,
+      status: 400,
+      error: "invalid_body",
+      message: "Unknown fee mode",
+    });
+    expect(planOneoff(admin, body({ adhocFeeMode: "total", adhocFee: 0 }), NOW)).toMatchObject({
+      ok: false,
+      status: 400,
+      error: "invalid_body",
+      message: "Total cost must be at least 1 kr",
+    });
+
+    const memberTotal = planOneoff(member, body({ adhocFee: 200, adhocFeeMode: "total" }), NOW);
+    expect(memberTotal.ok && memberTotal.value).toMatchObject({
+      kind: "member_oneoff",
+      adhocFee: 200,
+      adhocFeeMode: "total",
+      allocationMode: "instant",
+      status: "scheduled",
+      closedProcessedAt: null,
+    });
+
+    // D6: paid club one-off in total mode < 24h out confirms immediately (instant) but starts scheduled, never closed.
+    const clubTotalUnder24h = planOneoff(
+      admin,
+      body({ startsAt: at(3), endsAt: at(5), adhocFee: 200, adhocFeeMode: "total" }),
+      NOW,
+    );
+    expect(clubTotalUnder24h.ok && clubTotalUnder24h.value).toMatchObject({
+      kind: "admin_oneoff",
+      adhocFee: 200,
+      adhocFeeMode: "total",
+      allocationMode: "instant",
+      status: "scheduled",
+      closedProcessedAt: null,
+    });
+    expect(clubTotalUnder24h.ok && clubTotalUnder24h.value.rsvpCloseAt.toISOString()).toBe(at(3));
+
+    const clubTotalInstantOver24h = planOneoff(
+      admin,
+      body({ adhocFee: 200, adhocFeeMode: "total", allocationMode: "instant" }),
+      NOW,
+    );
+    expect(clubTotalInstantOver24h.ok && clubTotalInstantOver24h.value).toMatchObject({
+      kind: "admin_oneoff",
+      adhocFee: 200,
+      adhocFeeMode: "total",
+      allocationMode: "instant",
+      status: "scheduled",
+      closedProcessedAt: null,
+    });
   });
 });
 

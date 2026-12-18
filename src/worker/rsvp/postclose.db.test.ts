@@ -742,4 +742,103 @@ describe("post-close RSVP, cancel, promotion, refill (S4.4a)", () => {
       expect(await cancelRes.json<{ error: string }>()).toEqual({ error: "event_ended" });
     });
   });
+
+  describe("split-total-cost one-offs (S13.2)", () => {
+    it("charges settledShareSek (never adhocFee) on late RSVP including guests", async () => {
+      const ev = await addEvent({
+        kind: "admin_oneoff",
+        seriesId: null,
+        capacity: 5,
+        adhocFee: 200,
+        adhocFeeMode: "total",
+      });
+      const m1 = await makeMember(t.db);
+      const m2 = await makeMember(t.db);
+      const late = await makeMember(t.db);
+
+      await putPre(ev.id, m1.clerkUserId);
+      await putPre(ev.id, m2.clerkUserId);
+
+      clock.set(at(25));
+      await closeEvent(t.db, clock, ev.id);
+      // 200 / 2 = 100 kr per seat.
+      expect(await balanceOf(m1.id)).toBe(100);
+      expect(await balanceOf(m2.id)).toBe(100);
+
+      const res = await putLate(ev.id, late.clerkUserId, ["Late Guest"]);
+      expect(res.status).toBe(200);
+      // 100 self + 100 guest = 200 kr total (NOT 400 kr!).
+      expect(await balanceOf(late.id)).toBe(200);
+    });
+
+    it("refill reverses cancelled share and charges replacement the same share; unrefilled late cancel keeps charge", async () => {
+      const ev = await addEvent({
+        kind: "admin_oneoff",
+        seriesId: null,
+        title: "Court Refill",
+        capacity: 2,
+        adhocFee: 200,
+        adhocFeeMode: "total",
+      });
+      const m1 = await makeMember(t.db);
+      const m2 = await makeMember(t.db);
+      const m3 = await makeMember(t.db);
+
+      await putPre(ev.id, m1.clerkUserId);
+      clock.advance(1000);
+      await putPre(ev.id, m2.clerkUserId);
+      clock.advance(1000);
+      await putPre(ev.id, m3.clerkUserId); // waitlisted
+
+      clock.set(at(25));
+      await closeEvent(t.db, clock, ev.id);
+      expect(await balanceOf(m1.id)).toBe(100);
+      expect(await balanceOf(m2.id)).toBe(100);
+      expect(await balanceOf(m3.id)).toBe(0);
+
+      // Before cutoff: m1 cancels -> m3 auto-promoted, charged 100 kr, m1's 100 kr reversed + notified with 100 kr.
+      clock.set(at(26));
+      const cancel1 = await lateCancel(ev.id, m1.clerkUserId);
+      expect(cancel1.status).toBe(200);
+      expect(await balanceOf(m1.id)).toBe(0);
+      expect(await balanceOf(m3.id)).toBe(100);
+
+      const m1Notes = await t.db
+        .select()
+        .from(notification)
+        .where(eq(notification.memberId, m1.id));
+      expect(m1Notes.find((n) => n.title === "Spot refilled")?.body).toContain(
+        "your 100 kr charge was reversed.",
+      );
+
+      // m2 late-cancels with no waitlist left -> 100 kr charge stands.
+      clock.set(at(27));
+      const cancel2 = await lateCancel(ev.id, m2.clerkUserId);
+      expect(cancel2.status).toBe(200);
+      expect(await balanceOf(m2.id)).toBe(100);
+    });
+
+    it("member total-mode one-off produces zero ledger entries post-close", async () => {
+      const ev = await addEvent({
+        kind: "member_oneoff",
+        seriesId: null,
+        allocationMode: "instant",
+        capacity: 3,
+        adhocFee: 200,
+        adhocFeeMode: "total",
+      });
+      const m1 = await makeMember(t.db);
+      const m2 = await makeMember(t.db);
+      await putPre(ev.id, m1.clerkUserId);
+
+      clock.set(at(25));
+      await closeEvent(t.db, clock, ev.id);
+
+      await putLate(ev.id, m2.clerkUserId);
+      await lateCancel(ev.id, m1.clerkUserId);
+
+      const entries = await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.eventId, ev.id));
+      expect(entries).toHaveLength(0);
+    });
+  });
 });

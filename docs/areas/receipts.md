@@ -2,7 +2,7 @@
 
 Period receipts ("Kvitto") for fees a member has fully paid, replacing the separate KvittoMaker app. The full spec is in [`docs/plans/RECEIPTS-PLAN-v6.md`](../plans/RECEIPTS-PLAN-v6.md); section numbers below refer to it. Decisions are in `docs/DECISIONS.md` (2026-12-17). Flag: `receipts` (`FLAG_RECEIPTS`). It is `"off"` in production and preview until the treasurer check (H2) and real-device QA (H4) pass, and receipts also need `FLAG_MONEY`.
 
-**Status:** S12.0 contract merged. S12.1 domain built. S12.3 PDF engine built (see "PDF engine"). S12.2 and S12.4–S12.9 not built yet. S12.9 completes this doc.
+**Status:** S12.0 contract, S12.1 domain, S12.2 settings, S12.3 PDF engine and S12.4 UI kit merged; S12.5 worker API built (see "API"). S12.6–S12.9 not built yet. S12.9 completes this doc.
 
 ## Data (migration `0013_receipts`, `db/schema/receipts.ts`)
 - `receipt`: one issued receipt, frozen at issue. Only `status`, `status_changed_*`, `void_reason` and `review_ack_*` change afterwards. Rows are never deleted. `layout_version` records which PDF layout draws it (§7.5).
@@ -47,6 +47,95 @@ The PDF is drawn in the browser with `pdf-lib` from the frozen `ReceiptSnapshot`
 
 ### Future
 - **Smaller fonts (candidate for layout v2).** v1 ships the full Source Sans 3 Regular and Bold files (about 403 KB gzip together), unmodified, because the files are frozen for years and a hand-rolled subsetter is a risk. For v2 the integrator can subset them to the charset with `pyftsubset` (fonttools), commit the output under `public/receipts/v2/fonts/` and add golden files for v2. Expected saving: about 330 KB of the roughly 973 KB first-PDF transfer.
+
+## API (S12.5, `src/worker/receipts/`)
+Plan §6, mounted at `/api/v1` by `routes.ts` (auto-registered). Files:
+- `routes.ts`: handlers;
+- `read.ts`: the one snapshot read and the view builders;
+- `service.ts`: write transactions;
+- `validate.ts`: payer and line text (printable set from `src/app/lib/receipt-pdf/charset.ts`);
+- `http.ts`: body parsing and error mapping;
+
+**Gates and guards, on every route:**
+- `FLAG_RECEIPTS` **and** `FLAG_MONEY` must be on (read from `c.env` with `flagsFromEnv`). Otherwise every route answers 404 `not_found` to every caller the guard admits. Signed-out and pending callers still get 401/403 first, as on every `/api/v1` route (the `members/join.db.test.ts` sweep).
+- `contextMiddleware()` is scoped to `/me/receipts/*`, `/admin/receipts/*` and `/admin/members/:memberId/receipts/*` only.
+- Member routes: `requireGuard("member", { allowInactive: true })`, because exited members keep their receipts. Pending and erased members get 403; signed-out callers get 401.
+- Admin routes: `requireGuard("admin")`.
+- Every POST needs `Idempotency-Key` (the `idempotent` middleware, scoped per actor and concrete path, route label `POST /api/v1/...`). Receipts POSTs use its options:
+  - 4xx answers aren't stored, so the same key can retry after the problem is fixed;
+  - a 201 is stored as the locator `{ receiptId }` (no PII), and a replay is rebuilt from the database: 201 snapshot with `Idempotent-Replayed` while active, 410 `receipt_not_active` once replaced or voided (⚑4);
+  - a retry whose HTTP record was lost finds the receipt by its derived idempotency key and answers the same way.
+- Another member's receipt is **404** `receipt_not_found` on `/me/...` routes, admins included.
+
+| Route | Guard | Returns | Errors |
+|---|---|---|---|
+| `GET /me/receipts` | member | `{ receipts: ReceiptListItem[] }`, active first, then replaced/voided, newest first | — |
+| `GET /me/receipts/periods` | member | `{ periods: ReceiptPeriodOption[] }`, last 3 Stockholm years | — |
+| `GET /me/receipts/preview?kind=&key=` | member | `ReceiptPreview` | 400 `invalid_period`, 409 `nothing_to_receipt`, 409 `unprintable_text` (`periodLabel`, `recipient.*`) |
+| `POST /me/receipts` | member + key | 201 `ReceiptSnapshot` | see "Issue errors" (includes 409 `over_cash`) |
+| `GET /me/receipts/:id` | member | `ReceiptSnapshot` (active only) | 404; 410 `receipt_not_active` with `{ status, replacedById, replacedByNumber, voidReason }` and never lines, payer or recipient (⚑4) |
+| `POST /me/receipts/:id/reissue` | member + key | 201 new `ReceiptSnapshot` | 404, 409 `not_active`, 409 `over_cash`, payer/line errors |
+| `GET /admin/receipts?status=&q=&kind=&key=` | admin | `{ receipts, needsReviewCount }`; needs review first, then active, then the rest. `needsReviewCount` is club-wide whatever the filter | 400 `invalid_status`, 400 `invalid_kind` |
+| `GET /admin/receipts/:id` | admin | `AdminReceiptView` in any status; `stateHash` and `reviewDetail` only while active | 404 |
+| `GET /admin/members/:memberId/receipts/periods` | admin | as the member route | 404 `member_not_found` |
+| `GET /admin/members/:memberId/receipts/preview` | admin | as the member route | 404 `member_not_found`, as above |
+| `POST /admin/members/:memberId/receipts` | admin + key | 201; when actor ≠ member, the member gets one `payment_status` inbox row (`push: false`) | 404 `member_not_found`, issue errors |
+| `POST /admin/receipts/:id/reissue` | admin + key | 201; when actor ≠ member, the member gets the same inbox-only notice with the new number | 404, 409 `not_active`, 409 `over_cash` |
+| `POST /admin/receipts/:id/void` | admin + key | `{ reason }` (1–500 after trim) → 200 `{ status: "voided" }` | 400 `invalid_reason`, 404, 409 `not_active` |
+| `POST /admin/receipts/:id/keep` | admin + key | `{ stateHash }` → 200 `{ needsReview: false }` | 404, 409 `not_active`, 409 `review_state_changed`, 409 `over_cash` |
+
+**Issue errors**, in the order they are checked:
+1. 400 `invalid_body` (shape);
+2. a receipt already stored under this request's key → 201 (active) or 410, replayed;
+3. 404 `member_not_found` (admin route);
+4. 409 `unprintable_text` for `recipient.<field>` (fix Receipt Details);
+5. 400 `invalid_period`;
+6. 409 `unprintable_text` for `periodLabel` (rename the term);
+7. 409 `preview_stale` (hash differs);
+8. 409 `nothing_to_receipt`;
+9. 409 `over_cash` (active receipts plus this one would exceed the cash paid);
+10. 400 `invalid_lines` (count ≠ preview lines, or a description outside 1–120 characters); for a line, 409 `unprintable_text` if it is the unchanged default, 400 if the issuer typed it;
+11. 400 `invalid_payer` / `personnummer_invalid`, then 400 `unprintable_text` for the payer;
+12. 409 `receipt_details_missing` (blank `orgName` or `orgNr` in settings);
+13. 409 `preview_stale` again, if a concurrent issue took an entry; 409 `retry` on a database deadlock or serialization failure (nothing written, try again);
+14. 409 `receipt_sequence_exhausted` (past 9999 in a year).
+
+Every `unprintable_text` 409 carries `field` and a `message` saying who can fix it. Preview answers the recipient and period-label 409s too, before the member types anything. No receipts write lets a raw database error escape (`ReceiptWriteError` keeps only the Postgres code and constraint).
+
+`unprintable_text` is a 400 with `field` set to `payer.name`, `payer.address` or `lineDescriptions[i]`: the text has characters outside the PDF's printable set.
+
+**How it works**
+- **One ledger read per request.** `loadMemberData` reads all of these in **one** `REPEATABLE READ, READ ONLY` transaction, and the domain builds the `ReceiptInput` from them:
+  - the member and all their ledger rows;
+  - their active `receipt_entry` rows;
+  - the terms, plus the series, events, passes and club fees those rows point at;
+  - for issue, the recipient block.
+- **Issue** (§6.1): recompute the statement and its hash, check, apply the descriptions and validate. Then **one** short write transaction:
+  1. `receipt_number_seq`: insert if missing, `SELECT … FOR UPDATE`, `+1`;
+  2. insert `receipt` and `receipt_entry`;
+  3. audit and notify;
+  4. commit.
+
+  A violation of `receipt_entry_one_active` rolls everything back, including the number, and answers `preview_stale`. The issue instant is one `clock.now()` per request; `receiptIssueDate` gives the year and `issuedOn`.
+- **Reissue:**
+  - lock the old receipt (it must be active and, on `/me`, the caller's); mark it `replaced` and free its entries;
+  - insert a new receipt with the **same entries and amounts** and the old lines with the new descriptions;
+  - it takes the new payer, the **current** recipient block and `CURRENT_LAYOUT_VERSION`;
+  - refused with 409 `over_cash` when the member's active receipts exceed the cash they paid (same guard as Keep As Is); a receipt that is only flagged can be reissued and stays flagged;
+  - the old `review_ack_hash`, `review_ack_at` and `review_ack_by` carry over unchanged, because the same entries give the same state hash.
+- **Void:** lock the receipt, mark it `voided` with the reason, free its entries.
+- **Keep As Is:** one read, then:
+  - 409 `review_state_changed` unless `stateHash` equals the current `reviewState(...).stateHash`;
+  - 409 `over_cash` unless `memberReceiptedWithinCash(rows, activeEntries).ok`;
+  - otherwise store the hash in `review_ack_*`.
+- **Needs review** comes from S12.1's `reviewState`, derived at read time; any change, in either direction, flags it. It is also true for every active receipt of a member whose active receipts exceed the cash they paid, and an ack can't silence that: `reviewDetail` then starts with `{ entryId: "over_cash", label: "Receipts exceed cash paid", was: "N kr receipted", now: "M kr paid" }`.
+- **Lock order:** every write locks the old receipt (reissue only), then the number row, then `receipt_entry`, so issue and reissue can't deadlock each other.
+- **Known scaling note:** `GET /admin/receipts` reads the ledger of every member with an active receipt on each call, to compute `needsReviewCount` and the over-cash flags. Fine at club size (tens of members); revisit with a cached count if the club grows to thousands.
+- **Audit:** `receipt.issue`, `receipt.reissue`, `receipt.void` and `receipt.keep`, in the same transaction as the change. Audit rows hold no personnummer digits at all, only `payerName`, `hasAddress` and `hasPersonnummer`.
+- **Immutability:** `wiring.test.ts` statically checks that:
+  - updates on `receipt` set only `status`, `status_changed_*`, `void_reason` and `review_ack_*`;
+  - `receipt_entry` updates only set `active: false`;
+  - nothing deletes, and nothing writes the ledger.
 
 ## Rules already in force
 - **The ledger is never written by receipts code.** Receipts only reference ledger rows.

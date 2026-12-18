@@ -670,7 +670,7 @@ W5  S12.9 E2E, docs, device QA
 - **Tests first (Testing Library):** every copy string in §8.1 C–D appears exactly; Issue is disabled until the name is valid; an invalid personnummer shows `Check the personnummer`; a description over 120 characters is blocked; the remember toggle writes and clears storage; the reissue-mode helper text; the Save button is disabled with `Preparing…` while status is `preparing`; axe has no violations; touch targets are ≥ 44 px (class assertions per the existing UI tests).
 
 ### S12.5 Receipts worker API · L · high tier
-- **Owns:** `src/worker/receipts/`
+- **Owns:** `src/worker/receipts/`, plus integrator-sanctioned (2026-12-18): `src/worker/core/idempotency.ts`, `src/worker/core/idempotency.test.ts` (backwards-compatible options so receipts POSTs don't cache 4xx responses, store PII-free replay locators, and re-check receipt status on replay — review of #234, findings 2/5/7; no behaviour change for existing routes)
 - **Depends on:** S12.1, S12.2.
 - **Tests first (workers-pool against Postgres):**
   1. the authz matrix for every route × {member, other member, admin, inactive member, pending, signed out} (another member's receipt → 404);

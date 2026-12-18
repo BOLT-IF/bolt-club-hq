@@ -10,9 +10,11 @@ import { requireActor } from "./permissions";
 /** Standard per-request idempotency middleware for guarded routes using `c.var.db` and `c.var.actor`. */
 export function idempotent(
   route: string | ((c: Context<AppEnv>) => string),
+  options: ResponseOptions<Context<AppEnv>> = {},
 ): MiddlewareHandler<AppEnv> {
   return (c, next) =>
     idempotencyKeyMiddleware({
+      ...(options as ResponseOptions<Parameters<MiddlewareHandler>[0]>),
       db: c.var.db,
       clock: c.var.clock,
       route: typeof route === "function" ? route(c) : route,
@@ -20,7 +22,26 @@ export function idempotent(
     })(c, next);
 }
 
-export interface IdempotencyOptions {
+/**
+ * Optional response handling (review of #234). Every option defaults to the original
+ * behaviour, so routes that pass none are unchanged.
+ */
+export interface ResponseOptions<C> {
+  /**
+   * Store and replay 4xx answers (default true). False releases the claim on a 4xx, like a
+   * 5xx, so the same key can run again once the problem is fixed.
+   */
+  cacheClientErrors?: boolean;
+  /** What to store for a kept answer (default: the response body as text). */
+  storeResponse?: (res: Response) => Promise<string>;
+  /**
+   * Builds a replay from the stored text (default: the stored body and status as they are).
+   * Return null to fall back to the default. The replay is marked `Idempotent-Replayed`.
+   */
+  replayResponse?: (c: C, stored: string, status: number) => Promise<Response | null>;
+}
+
+export interface IdempotencyOptions extends ResponseOptions<Parameters<MiddlewareHandler>[0]> {
   db: Db;
   /** Clock used for claim `createdAt` timestamps (defaults to `systemClock`). */
   clock?: Clock;
@@ -41,6 +62,8 @@ const MAX_KEY_LENGTH = 255;
  * so concurrent duplicates (a double-tap) can never run it twice. The others replay
  * the stored response if `requestHash` matches, or get 409 on payload mismatch or
  * while the first is still running. A handler that throws or returns 5xx releases the claim.
+ * `ResponseOptions` can also release on 4xx, store a locator instead of the body, and rebuild
+ * a replay from it (receipts: no PII in `idempotency_record`, no stale snapshots).
  */
 export function idempotencyKeyMiddleware(options: IdempotencyOptions): MiddlewareHandler {
   const clock = options.clock ?? systemClock;
@@ -79,8 +102,15 @@ export function idempotencyKeyMiddleware(options: IdempotencyOptions): Middlewar
         return c.json({ error: "idempotency_key_payload_mismatch", header: HEADER }, 409);
       }
       if (existing?.responseBody != null) {
+        const status = existing.responseStatus ?? 200;
+        const rebuilt = await options.replayResponse?.(c, existing.responseBody, status);
+        if (rebuilt) {
+          const replayed = new Response(rebuilt.body, rebuilt);
+          replayed.headers.set("Idempotent-Replayed", "true");
+          return replayed;
+        }
         return new Response(existing.responseBody, {
-          status: existing.responseStatus ?? 200,
+          status,
           headers: { "Content-Type": "application/json", "Idempotent-Replayed": "true" },
         });
       }
@@ -100,8 +130,15 @@ export function idempotencyKeyMiddleware(options: IdempotencyOptions): Middlewar
       await release();
       return;
     }
+    // Opt-in: a refused request (4xx) is not kept, so the key can retry after a fix.
+    if (options.cacheClientErrors === false && c.res.status >= 400) {
+      await release();
+      return;
+    }
 
-    const body = await c.res.clone().text();
+    const body = options.storeResponse
+      ? await options.storeResponse(c.res.clone())
+      : await c.res.clone().text();
     await options.db
       .update(idempotencyRecord)
       .set({ responseBody: body, responseStatus: c.res.status })

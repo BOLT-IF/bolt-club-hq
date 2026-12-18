@@ -212,6 +212,10 @@ export function RsvpPanel({ event }: SlotProps) {
         <p className="bcq-rsvp__hint">{statusHint}</p>
       ) : null}
 
+      {event.adhocFeeMode === "total" && event.kind !== "member_oneoff" && open ? (
+        <p className="bcq-rsvp__hint">Your share is set when RSVPs close.</p>
+      ) : null}
+
       {active && rsvp.guests.length > 0 ? (
         <ul className="bcq-rsvp__guests" aria-label="Your guests">
           {rsvp.guests.map((g) => (
@@ -398,11 +402,19 @@ export function RsvpPanel({ event }: SlotProps) {
             ))}
           </div>
           {event.adhocFee > 0 ? (
-            <p className="bcq-rsvp__fee-summary">
-              {draftNames.length > 0
-                ? `Guest fee: ${String(draftNames.length)} × ${String(event.adhocFee)} kr = ${String(draftNames.length * event.adhocFee)} kr`
-                : `No extra guest fee (${String(event.adhocFee)} kr per guest)`}
-            </p>
+            event.adhocFeeMode === "total" ? (
+              <p className="bcq-rsvp__fee-summary">
+                {event.kind === "member_oneoff"
+                  ? "Settled outside the app."
+                  : "Your share is set when RSVPs close."}
+              </p>
+            ) : (
+              <p className="bcq-rsvp__fee-summary">
+                {draftNames.length > 0
+                  ? `Guest fee: ${String(draftNames.length)} × ${String(event.adhocFee)} kr = ${String(draftNames.length * event.adhocFee)} kr`
+                  : `No extra guest fee (${String(event.adhocFee)} kr per guest)`}
+              </p>
+            )
           ) : null}
           {sheetError ? (
             <p role="alert" className="bcq-rsvp__error">

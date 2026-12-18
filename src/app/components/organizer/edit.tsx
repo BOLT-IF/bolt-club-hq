@@ -49,6 +49,7 @@ export function EventEditPanel({ event, viewer }: SlotProps) {
   }
 
   const isClosed = event.status === "closed";
+  const isTotalMode = event.adhocFeeMode === "total";
   const feeLocked = isClosed || event.kind === "member_oneoff";
 
   if (cancelledDone) {
@@ -90,8 +91,13 @@ export function EventEditPanel({ event, viewer }: SlotProps) {
     }
 
     const parsedFee = Number(fee);
-    if (!feeLocked && (!Number.isInteger(parsedFee) || parsedFee < 0)) {
-      setError("Fee must be a whole number of kronor (0 or more).");
+    const minFee = isTotalMode ? 1 : 0;
+    if (!feeLocked && (!Number.isInteger(parsedFee) || parsedFee < minFee)) {
+      setError(
+        isTotalMode
+          ? "Total cost must be a whole number of kronor (1 or more)."
+          : "Fee must be a whole number of kronor (0 or more).",
+      );
       return;
     }
 
@@ -253,14 +259,14 @@ export function EventEditPanel({ event, viewer }: SlotProps) {
 
         <div className="bcq-event-edit__field">
           <label className="bcq-event-edit__label" htmlFor="edit-event-fee">
-            Drop-In Fee (kr)
+            {isTotalMode ? "Total Cost (kr)" : "Drop-In Fee (kr)"}
           </label>
           <input
             id="edit-event-fee"
             className="bcq-event-edit__input bcq-tabular-nums"
             type="number"
             inputMode="numeric"
-            min={0}
+            min={isTotalMode ? 1 : 0}
             step={1}
             value={fee}
             onChange={(e) => {

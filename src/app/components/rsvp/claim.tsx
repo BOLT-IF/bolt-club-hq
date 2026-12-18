@@ -83,7 +83,8 @@ export function ClaimSpotPanel({ event }: SlotProps) {
   const offeredGuests = rsvp?.guests.filter((g) => g.status === "offered") ?? [];
   if (!memberOffered && offeredGuests.length === 0 && !claimedMessage) return null;
 
-  const paidEvent = event.kind !== "member_oneoff" && event.adhocFee > 0;
+  const seatFee = event.adhocFeeMode === "total" ? (event.settledShareSek ?? 0) : event.adhocFee;
+  const paidEvent = event.kind !== "member_oneoff" && seatFee > 0;
 
   const handleClaim = async (guestId?: string, guestName?: string) => {
     setBusy(true);
@@ -120,7 +121,7 @@ export function ClaimSpotPanel({ event }: SlotProps) {
           <p className="bcq-rsvp__hint">
             A spot is available — first to claim gets it.
             {paidEvent && rsvp.tier !== 1
-              ? ` Your balance will be charged ${String(event.adhocFee)} kr.`
+              ? ` Your balance will be charged ${String(seatFee)} kr.`
               : ""}
           </p>
           <Button type="button" block disabled={busy} onClick={() => void handleClaim()}>
@@ -133,7 +134,7 @@ export function ClaimSpotPanel({ event }: SlotProps) {
         <div key={g.id} className="bcq-rsvp__actions">
           <p className="bcq-rsvp__hint">
             A spot is available for your guest {g.name} — first to claim gets it.
-            {paidEvent ? ` Your balance will be charged ${String(event.adhocFee)} kr.` : ""}
+            {paidEvent ? ` Your balance will be charged ${String(seatFee)} kr.` : ""}
           </p>
           <Button
             type="button"

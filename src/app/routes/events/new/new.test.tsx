@@ -131,4 +131,102 @@ describe("/events/new", () => {
     const result = await axe.run(container);
     expect(result.violations).toEqual([]);
   });
+
+  it("renders segmented cost mode toggle with accessible radiogroup and 44px touch targets", async () => {
+    stubApi(me("member"));
+    render(<NewEventPage />);
+    const group = await screen.findByRole("radiogroup", { name: "Cost mode" });
+    const perPerson = screen.getByRole("radio", { name: "Each attendee pays" });
+    const total = screen.getByRole("radio", { name: "Split total cost" });
+    expect(group.contains(perPerson)).toBe(true);
+    expect(group.contains(total)).toBe(true);
+    expect(perPerson.getAttribute("aria-checked")).toBe("true");
+    expect(total.getAttribute("aria-checked")).toBe("false");
+    expect(perPerson.className).toContain("bcq-segmented__btn");
+    expect(total.className).toContain("bcq-segmented__btn");
+  });
+
+  it("switches to Total cost (kr), clears 0, and shows scope-dependent helper text", async () => {
+    stubApi(me("admin"));
+    render(<NewEventPage />);
+    await screen.findByLabelText(/club fee/i);
+
+    fireEvent.click(screen.getByRole("radio", { name: "Split total cost" }));
+    const totalInput = screen.getByLabelText<HTMLInputElement>("Total cost (kr)");
+    expect(totalInput.value).toBe("");
+    expect(totalInput.min).toBe("1");
+    expect(totalInput.required).toBe(true);
+    expect(
+      screen.getByText("Each attendee's share is billed through BOLT HQ when RSVPs close."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Paid immediate events charge on confirmation/i)).toBeNull();
+
+    // Switching admin scope to member shows member-scope split helper.
+    fireEvent.change(screen.getByLabelText(/event type/i), { target: { value: "member" } });
+    expect(screen.getByLabelText("Total cost (kr)")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "The split is shown for information. You collect the money outside the app.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("submits adhocFee and adhocFeeMode: total for both club and member events", async () => {
+    const clubCalls = stubApi({
+      ...me("admin"),
+      "POST /events": { status: 201, body: { event: { id: "evt_1", slug: "club-total" } } },
+    });
+    render(<NewEventPage />);
+    await screen.findByLabelText(/event type/i);
+    fill();
+    fireEvent.click(screen.getByRole("radio", { name: "Split total cost" }));
+    fireEvent.change(screen.getByLabelText("Total cost (kr)"), { target: { value: "200" } });
+    fireEvent.click(screen.getByRole("button", { name: /create event/i }));
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/events/club-total");
+    });
+    const clubPost = clubCalls.find((c) => c.init?.method === "POST")!;
+    expect(JSON.parse(clubPost.init!.body as string)).toMatchObject({
+      eventScope: "club",
+      adhocFee: 200,
+      adhocFeeMode: "total",
+    });
+
+    cleanup();
+    window.history.replaceState({}, "", "/events/new");
+    const memberCalls = stubApi({
+      ...me("member"),
+      "POST /events": { status: 201, body: { event: { id: "evt_2", slug: "member-total" } } },
+    });
+    render(<NewEventPage />);
+    await screen.findByLabelText(/title/i);
+    fill();
+    fireEvent.click(screen.getByRole("radio", { name: "Split total cost" }));
+    expect(
+      screen.getByText(
+        "The split is shown for information. You collect the money outside the app.",
+      ),
+    ).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Total cost (kr)"), { target: { value: "200" } });
+    fireEvent.click(screen.getByRole("button", { name: /create event/i }));
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/events/member-total");
+    });
+    const memberPost = memberCalls.find((c) => c.init?.method === "POST")!;
+    expect(JSON.parse(memberPost.init!.body as string)).toMatchObject({
+      adhocFee: 200,
+      adhocFeeMode: "total",
+    });
+  });
+
+  it("has no axe violations in total mode", async () => {
+    stubApi(me("admin"));
+    const { container } = render(<NewEventPage />);
+    await screen.findByLabelText(/fee/i);
+    fireEvent.click(screen.getByRole("radio", { name: "Split total cost" }));
+    const result = await axe.run(container);
+    expect(result.violations).toEqual([]);
+  });
 });

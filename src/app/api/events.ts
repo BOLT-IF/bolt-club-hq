@@ -1,5 +1,7 @@
 import { apiFetch } from "./client";
 
+export type AdhocFeeMode = "per_person" | "total";
+
 export interface EventDetail {
   readonly id: string;
   readonly slug: string;
@@ -13,6 +15,8 @@ export interface EventDetail {
   readonly location: string | null;
   readonly capacity: number;
   readonly adhocFee: number;
+  readonly adhocFeeMode?: AdhocFeeMode;
+  readonly settledShareSek?: number | null;
   readonly maxGuestsPerMember: number;
   readonly rsvpCloseAt: string;
   readonly allocationMode: "tiered" | "instant";

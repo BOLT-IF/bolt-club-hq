@@ -206,4 +206,41 @@ describe("ClaimSpotPanel & CapacityPanel (S4.4b)", () => {
     });
     expect(screen.queryByText("Spot offered")).toBeNull();
   });
+
+  it("uses settledShareSek instead of adhocFee for total-mode events", async () => {
+    configureApiClient({
+      fetch: () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              rsvp: view({
+                status: "offered",
+                guests: [{ id: "g1", name: "Kim", status: "offered" }],
+              }),
+              freeSpots: 1,
+              waitlistCount: 0,
+              isPastCutoff: false,
+            }),
+            { status: 200 },
+          ),
+        ),
+    });
+
+    render(
+      <ClaimSpotPanel
+        event={closedEvent({
+          kind: "admin_oneoff",
+          seriesId: null,
+          adhocFee: 200,
+          adhocFeeMode: "total",
+          settledShareSek: 14,
+        })}
+        viewer={viewer}
+      />,
+    );
+
+    const charges = await screen.findAllByText(/Your balance will be charged 14 kr\./);
+    expect(charges).toHaveLength(2);
+    expect(screen.queryByText(/200 kr/)).toBeNull();
+  });
 });

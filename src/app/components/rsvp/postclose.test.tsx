@@ -195,4 +195,25 @@ describe("PostCloseRsvpPanel (S4.4a)", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Join/i })).toBeNull();
   });
+
+  it("uses settledShareSek instead of adhocFee in late-cancel confirmation for total-mode events", async () => {
+    stub({ rsvp: view({ status: "confirmed" }), freeSpots: 0, waitlistCount: 0 });
+    render(
+      <PostCloseRsvpPanel
+        event={closedEvent({
+          kind: "admin_oneoff",
+          seriesId: null,
+          adhocFee: 200,
+          adhocFeeMode: "total",
+          settledShareSek: 14,
+        })}
+        viewer={viewer}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Late cancel" }));
+    expect(
+      await screen.findByText("Your 14 kr charge stands unless your spot is refilled."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/200 kr/)).toBeNull();
+  });
 });

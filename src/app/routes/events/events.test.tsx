@@ -1,4 +1,5 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import axe from "axe-core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { configureApiClient } from "../../api/client";
@@ -167,5 +168,96 @@ describe("EventDetailPage", () => {
     expect(screen.getByRole("link", { name: "Request to join" }).getAttribute("href")).toBe(
       "/join/event/k3f9xq2m",
     );
+  });
+
+  it("shows total cost split copy without per-head estimate before close for club total events", async () => {
+    stubApi({
+      "/events/by-slug/k3f9xq2m": {
+        body: {
+          event: detail({
+            kind: "admin_oneoff",
+            seriesId: null,
+            capacity: 15,
+            adhocFee: 200,
+            adhocFeeMode: "total",
+            settledShareSek: null,
+          }),
+          viewer: viewer(),
+        },
+      },
+    });
+    const { container } = render(<EventDetailPage />);
+    expect(await screen.findByText("Cost: 200 kr total, split among attendees")).toBeTruthy();
+    expect(screen.getByText("Billed via BOLT HQ when RSVPs close")).toBeTruthy();
+    expect(screen.queryByText(/Each attendee pays/i)).toBeNull();
+    expect(screen.queryByText(/14 kr|13 kr/i)).toBeNull();
+    const result = await axe.run(container);
+    expect(result.violations).toEqual([]);
+  });
+
+  it("shows settled share after close for club total events", async () => {
+    stubApi({
+      "/events/by-slug/k3f9xq2m": {
+        body: {
+          event: detail({
+            kind: "admin_oneoff",
+            seriesId: null,
+            status: "closed",
+            capacity: 15,
+            adhocFee: 200,
+            adhocFeeMode: "total",
+            settledShareSek: 14,
+          }),
+          viewer: viewer(),
+        },
+      },
+    });
+    const { container } = render(<EventDetailPage />);
+    expect(await screen.findByText("Each attendee pays 14 kr")).toBeTruthy();
+    expect(screen.getByText("200 kr total · Billed via BOLT HQ")).toBeTruthy();
+    const result = await axe.run(container);
+    expect(result.violations).toEqual([]);
+  });
+
+  it("shows outside-app framing for member total events before and after close", async () => {
+    stubApi({
+      "/events/by-slug/k3f9xq2m": {
+        body: {
+          event: detail({
+            kind: "member_oneoff",
+            seriesId: null,
+            capacity: 15,
+            adhocFee: 200,
+            adhocFeeMode: "total",
+            settledShareSek: null,
+          }),
+          viewer: viewer(),
+        },
+      },
+    });
+    render(<EventDetailPage />);
+    expect(await screen.findByText("Cost: 200 kr total, split among attendees")).toBeTruthy();
+    expect(screen.getByText("Settled outside the app")).toBeTruthy();
+    cleanup();
+
+    stubApi({
+      "/events/by-slug/k3f9xq2m": {
+        body: {
+          event: detail({
+            kind: "member_oneoff",
+            seriesId: null,
+            status: "closed",
+            capacity: 15,
+            adhocFee: 200,
+            adhocFeeMode: "total",
+            settledShareSek: 14,
+          }),
+          viewer: viewer(),
+        },
+      },
+    });
+    render(<EventDetailPage />);
+    expect(await screen.findByText("Each attendee pays 14 kr")).toBeTruthy();
+    expect(screen.getByText("200 kr total · Settled outside the app")).toBeTruthy();
   });
 });

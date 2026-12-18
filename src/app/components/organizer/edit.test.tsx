@@ -152,4 +152,29 @@ describe("EventEditPanel (S4.4c)", () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it("shows Total Cost (kr) with min 1 and validation message for total-mode events", async () => {
+    render(
+      <EventEditPanel
+        event={{
+          ...baseEvent,
+          kind: "admin_oneoff",
+          seriesId: null,
+          adhocFee: 200,
+          adhocFeeMode: "total",
+        }}
+        viewer={managerViewer}
+      />,
+    );
+
+    const feeInput = screen.getByLabelText<HTMLInputElement>("Total Cost (kr)");
+    expect(feeInput.min).toBe("1");
+
+    fireEvent.change(feeInput, { target: { value: "0" } });
+    fireEvent.submit(feeInput.closest("form")!);
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Total cost must be a whole number of kronor (1 or more).",
+    );
+  });
 });

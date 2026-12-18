@@ -2,6 +2,66 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-18: S12.5 review fixes (#234): over-cash at issue, locator replays, no raw DB errors
+
+Two independent reviews of #234 found three majors (all reproduced against Postgres) plus a lock-order deadlock. Ashok approved these fixes on 2026-12-18. The first reviewer's 12 probes are ported into the receipts suites, inverted to assert the fix; reviewer B's parallel issue-vs-reissue probe is a test too.
+
+- **Over-cash is refused at issue (Ashok: "Refuse + un-silenceable flag").**
+  - `POST /me/receipts` and `POST /admin/members/:memberId/receipts` answer 409 `over_cash` when the member's active receipt entries **plus the new statement's entries** exceed the cash they paid (`memberReceiptedWithinCash`). Keep As Is and reissue already refused. Example: A and B receipted, A reversed, the freed cash pays C — C's issue is now refused.
+  - **Needs review is also true whenever the member is over cash, and an ack can't silence it.** An ack still silences ordinary per-entry state changes, never over-cash. `needsReviewCount`, `?status=needs_review`, the member's list and `reviewDetail` include it. The detail row is `{ entryId: "over_cash", label: "Receipts exceed cash paid", was: "300 kr receipted", now: "200 kr paid" }`. Example: keep, then a refund (reverse the 200 kr payment, record the 100 kr really kept) flags the receipt again, and both Keep and reissue answer 409 `over_cash` until an admin voids it.
+- **Replays never hand out a non-active receipt (⚑4).** The `idempotent` middleware gained backwards-compatible options (`src/worker/core/idempotency.ts`, granted by #236; every other route is unchanged):
+  - `cacheClientErrors: false` releases the claim on a 4xx instead of storing it, so the same key can retry once the problem is fixed. This covers a cached `receipt_details_missing` or `preview_stale` blocking S12.8's deterministic `bulk-receipt:{kind}:{key}:{memberId}` re-runs.
+  - `storeResponse` stores a **PII-free locator** `{ receiptId }` for a 201 snapshot: no payer, address, personnummer or lines in `idempotency_record`.
+  - `replayResponse` rebuilds a replay from the database: 201 snapshot with `Idempotent-Replayed` while the receipt is active, 410 `receipt_not_active` with the status-only body once it is replaced or voided.
+- **Lost HTTP record (corrects the 2026-12-17 "Receipt id" entry, which was wrong):** issue and reissue first look up a receipt already stored under the request's receipt idempotency key and answer from it (201 if active, else 410). A unique violation on `receipt.idempotency_key` during the write (two copies of one request racing) does the same. Before this fix the retry answered 409 `preview_stale` while the receipt was active and 500 once it was not.
+- **No raw database error leaves a receipts write.** Drizzle's error text lists every insert parameter (payer, address, personnummer). Issue, reissue, void and keep convert any other database error into `ReceiptWriteError`, whose message keeps only the Postgres code and constraint. The global `request.failed` logger (`src/worker/index.ts`, `String(error)` for every route) is an integrator follow-up, out of scope here.
+- **Unprintable text the issuer can't fix is a 409 with guidance**, so an undrawable receipt is never numbered. Typed text the issuer can fix stays 400 `unprintable_text` with `field`. The 409s are:
+  - the period label (a term named `Sommar 🏸 2027`): `field: "periodLabel"`, "Ask an admin to rename the term", at preview and issue;
+  - the recipient block: `field: "recipient.<field>"`, "An admin can fix them in Settings under Receipt Details", at preview, issue and reissue;
+  - a line sent back **unchanged** from the default (or from the old receipt on reissue): `field: "lineDescriptions[i]"`, "Edit it on the issue sheet";
+  - a receipt frozen with an unprintable label can't be reissued ("Void it and issue a new receipt").
+- **Lock order (reviewer B, F3).** Every receipts write locks in one order: the old receipt (reissue only), then the `receipt_number_seq` row, then `receipt_entry`. Reissue used to deactivate the old entries before taking the number, while issue held the number lock and then inserted entries; in parallel the two deadlocked (6 of 8 rounds, 500s, no double-receipting). Reissue now takes the number right after locking the old receipt. A deadlock (40P01) or serialization failure (40001) that still occurs answers 409 `retry` (nothing was written) instead of 500.
+- **The lost-record lookup runs first (reviewer B, F2).** `issue()` and `reissue()` look up a receipt stored under the request's derived key **before** the ledger read, so a retry after the HTTP record was lost reaches it through the real routes; it no longer stops at `preview_stale` or `not_active`.
+- **Test 14 sweeps every table.** After issuing with a personnummer (as the member and as an admin for the member), every public table is searched for the digits; only `receipt` may hold them. `idempotency_record` is clean with the locator design.
+- **Admin register `?kind=`** outside `term`, `club_year`, `calendar_year` → 400 `invalid_kind`, like `?status=`.
+- **Nit:** the idempotency route label is `POST /api/v1/me/receipts`; the doubled `/api/v1` is gone (records written before this used the old label, so a replay across the deploy re-runs and then answers from the stored receipt).
+
+## 2026-12-17: S12.5 receipts worker API details
+
+Choices made while building `src/worker/receipts/` (plan §6). The integrator's rulings below are applied as given:
+- receipts count cash only;
+- `previewHash` takes `{ ref, periodLabel, entries, lines }`;
+- `normalizePersonnummer(raw, issuedOn)`;
+- needs-review flags any change;
+- Keep As Is also refuses with 409 `over_cash`;
+- text the PDF can't draw is refused with 400 `unprintable_text` and the field name;
+- both flags gate every route;
+- one ledger read per request.
+
+Q1–Q7 below are the integrator's confirmed answers (2026-12-18).
+
+- **Flag gate order (forced by an existing test):** the guard runs first, then the flag gate. Signed-out and pending callers get 401/403 as on every `/api/v1` route, because the `members/join.db.test.ts` pending sweep requires 403. Every caller the guard admits gets 404 while `FLAG_RECEIPTS` or `FLAG_MONEY` is off.
+- **One read, then one write (Q4, confirmed):** each request reads in one `REPEATABLE READ, READ ONLY` transaction, then writes in one short transaction. A ledger change committed between the two isn't seen by that request; needs-review flags it on the next read. This is the plan's order.
+- **Issue check order (Q7, confirmed):** the literal §6.1 order, so `preview_stale` comes before `nothing_to_receipt`. A race loser always gets `preview_stale`, and its re-preview then answers `nothing_to_receipt`.
+- **Reissue (Q1–Q3, confirmed):**
+  - It copies `review_ack_hash`, `review_ack_at` and `review_ack_by` unchanged. This is safe because an acknowledgement only silences that exact state, so a later ledger change still flags the new receipt.
+  - When an admin reissues another member's receipt, the member gets the same `push: false` inbox item with the new number (key `receipt-ready:{newId}`). A self-reissue sends nothing.
+  - It is refused with 409 `over_cash` when `memberReceiptedWithinCash` is false for the member, the same guard as Keep As Is, so an over-stated receipt can't be refreshed into a clean new number.
+  - A receipt that is merely flagged (an amount changed, but still within cash) can be reissued. Its stale amounts stay flagged, and the admin can void it.
+  - It stamps the **current** recipient block and layout version.
+- **Admin issue-for-member (Q5, confirmed):** 404 `member_not_found` only for an unknown id. A pending or exited member with no receiptable entries gets `nothing_to_receipt`; with paid charges they get a receipt.
+- **Audit (Q6, confirmed):** audit rows hold no personnummer digits at all, not even masked. `after` holds `payerName`, `hasAddress` and `hasPersonnummer` (booleans). The keep audit id includes the time, because a state hash can recur.
+- **Error codes the plan doesn't name (Q7, confirmed):**
+  - 400 `invalid_body`: the request body has the wrong shape;
+  - 400 `invalid_status`: an unknown `?status=`;
+  - 400 `invalid_reason`: a void reason that is blank or longer than 500 characters;
+  - 409 `receipt_sequence_exhausted`;
+  - 404 `receipt_not_found` / `member_not_found`.
+- **Receipt id:** `rcp_` plus the first 32 hex characters of sha256(actor + route + HTTP key); `idempotency_key` holds the same string. (Corrected 2026-12-18: the lost-record retry did not return the stored receipt until the review fixes; see that entry.)
+- **`needsReviewCount`** counts the whole club, whatever filter the register uses.
+- **`reviewDetail`:** each label is `{Pass|Drop-in|Guest|Club fee} {English term}` (a manual charge shows its note instead). `was` is `N kr paid`, and `now` is `N kr paid`, `reversed`, `unpaid` or `partly paid`.
+- **Printable set:** the worker imports `isReceiptPrintable` from `src/app/lib/receipt-pdf/charset.ts` (S12.3). That module has no browser or pdf-lib imports and was written to be shared with the Worker; no repo rule forbids the import. It is the only app import in `src/worker/`.
+
 ## 2026-12-17: S12.4 UI kit copy and API details
 
 Answers from the integrator while building `src/app/components/receipts/` (plan §8.1, §9 S12.4). Presentational only: no fetching, no API imports.

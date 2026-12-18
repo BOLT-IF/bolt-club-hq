@@ -32,6 +32,7 @@ A five-iteration whitebox deep-dive ([`docs/qa/WHITEBOX-PLAN-v2.md`](./qa/WHITEB
 | Sharing | S7.1 share links, edge OG, request-to-join (#71) | merged |
 | Brand and deploy | BOLT HQ theme, logo icons, KV/Hyperdrive/R2 config (#53), deploy.yml migrate-and-smoke (#72) | merged |
 | Integration & QA | Chore follow-up wiring (#55, #75), S11.2 member import (#58), S11.1 club-week scenarios (#74), S11.3 launch checklist (#73) | merged |
+| Split-total-cost one-offs | E13 (`S13.0`–`S13.4`): `adhoc_fee_mode` (`per_person` \| `total`), `settled_share_sek`, close/refill/post-close billing, UI + E2E (`0014_event_fee_mode.sql`) | implemented |
 
 ### Post-story enhancements & polish (`#76`–`#93`, all on `main`)
 
@@ -48,7 +49,7 @@ A five-iteration whitebox deep-dive ([`docs/qa/WHITEBOX-PLAN-v2.md`](./qa/WHITEB
 | `#87`, `#88` | "Not going" (`declined`) RSVP option (`0005_rsvp_declined.sql`, suppresses un-RSVPed reminders) + RSVP quick actions (`RSVP` / `Not going`) in Web Push, Home, and Inbox |
 | `#90`–`#93` | Full mobile PWA UI/UX redesign & audit across all 35 routes (`docs/PWA_UI_Rules.md`): 4-tier Apple HIG button hierarchy, `GroupedList`, `ActionSheet`, `CopyButton`, `DisclosureSection`, compact `EmptyState`, 44px touch targets, 16px inputs, WCAG AA contrast (`--bcq-muted: #526075`) |
 
-Six migrations exist in a single linear chain: `0000_initial`, `0001_polls`, `0002_series_discount`, `0003_event_audience`, `0004_club_fees`, `0005_rsvp_declined`.
+15 migrations exist in a single linear chain: `0000_initial` through `0014_event_fee_mode` (latest: `0014_event_fee_mode.sql` for E13 split-total-cost one-offs).
 
 ## Remaining planned stories (2 human-blocked)
 

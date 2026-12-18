@@ -28,6 +28,7 @@ await ledger.itemize(memberId);   // FIFO allocation: owedSek, creditSek, per-en
 - Self-ledger guard: an admin writing on their own ledger is blocked (`self_ledger_blocked`) while another **active** admin exists. The only admin is allowed, and the audit row carries `selfLedgerFlagged: true`.
 - Amounts must be non-zero safe integers within Postgres `integer` (`invalid_amount` otherwise). `LedgerError.code` is stable.
 - `createdAt` comes from the injected `Clock`, not the database default.
+- Split-total-cost one-offs (E13): club (`admin_oneoff`) `total`-mode events charge each confirmed seat `settled_share_sek` (`ceil(total / confirmedSeats)`) at RSVP close using the existing `close:<eventId>:<memberId>` (`adhoc`) and `close:<eventId>:guest:<guestId>` (`guest`) keys, and post-close claims/refills use `settled_share_sek`. Member (`member_oneoff`) `total`-mode events are display-only and never write to the ledger. See [`docs/areas/events.md`](./events.md) and [`docs/plans/SPLIT-COST-PLAN-v1.md`](../plans/SPLIT-COST-PLAN-v1.md).
 
 ## FIFO itemization (`src/domain/ledger/itemize.ts`)
 

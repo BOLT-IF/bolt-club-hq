@@ -2,6 +2,14 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-18: E13 split-total-cost implementation rulings
+
+Implementation rulings resolved while building epic E13 (`S13.0`–`S13.4`, `docs/plans/SPLIT-COST-PLAN-v1.md`):
+
+- **Persist `settled_share_sek` for both club and member `total`-mode events:** `closeEvent` (`src/worker/rsvp/close.ts`) sets `settled_share_sek = splitTotalCost(adhocFee, confirmedSeats).shareSek` whenever `adhocFeeMode === "total"` and `confirmedSeats > 0`, for both `admin_oneoff` and `member_oneoff`, so display-only member events show the frozen `"Each attendee pays N kr"` after close without touching the ledger.
+- **Instant `< 24h` club `total`-mode close notification:** pre-confirmed instant attendees on `< 24h` club `total`-mode events still receive the close share-charge notification (`"You were charged N kr for your share of ..."`) at close even though their RSVP status did not transition from `requested` to `confirmed` at close.
+- **Post-close surfaces & refill notifications read settled share / reversed ledger amount:** `ClaimSpotPanel`, `PostCloseRsvpPanel`, `EventEditPanel`, and `attendance/me.ts` read `settledShareSek` (never `adhocFee`) when `adhocFeeMode === "total"`, and `afterSeatsFilled` (`src/worker/rsvp/refill.ts`) uses the actual reversed ledger `amountSek` in the refill notification.
+
 ## 2026-12-18: E13 split-total-cost one-offs — product decisions
 
 Interview with Ashok (organizer pays a fixed total, e.g. 200 kr for a court, and wants it divided among whoever attends). Full spec: `docs/plans/SPLIT-COST-PLAN-v1.md`; epic E13 in STORIES. Nothing implemented yet.

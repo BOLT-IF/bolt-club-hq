@@ -61,15 +61,18 @@ Plan §6, mounted at `/api/v1` by `routes.ts` (auto-registered). Files:
 - `contextMiddleware()` is scoped to `/me/receipts/*`, `/admin/receipts/*` and `/admin/members/:memberId/receipts/*` only.
 - Member routes: `requireGuard("member", { allowInactive: true })`, because exited members keep their receipts. Pending and erased members get 403; signed-out callers get 401.
 - Admin routes: `requireGuard("admin")`.
-- Every POST needs `Idempotency-Key` (the `idempotent` middleware, scoped per actor and concrete path). The receipt id is derived from actor + route + key, so a replay whose HTTP record was lost still returns the same receipt.
+- Every POST needs `Idempotency-Key` (the `idempotent` middleware, scoped per actor and concrete path, route label `POST /api/v1/...`). Receipts POSTs use its options:
+  - 4xx answers aren't stored, so the same key can retry after the problem is fixed;
+  - a 201 is stored as the locator `{ receiptId }` (no PII), and a replay is rebuilt from the database: 201 snapshot with `Idempotent-Replayed` while active, 410 `receipt_not_active` once replaced or voided (⚑4);
+  - a retry whose HTTP record was lost finds the receipt by its derived idempotency key and answers the same way.
 - Another member's receipt is **404** `receipt_not_found` on `/me/...` routes, admins included.
 
 | Route | Guard | Returns | Errors |
 |---|---|---|---|
 | `GET /me/receipts` | member | `{ receipts: ReceiptListItem[] }`, active first, then replaced/voided, newest first | — |
 | `GET /me/receipts/periods` | member | `{ periods: ReceiptPeriodOption[] }`, last 3 Stockholm years | — |
-| `GET /me/receipts/preview?kind=&key=` | member | `ReceiptPreview` | 400 `invalid_period`, 409 `nothing_to_receipt` |
-| `POST /me/receipts` | member + key | 201 `ReceiptSnapshot` | see "Issue errors" |
+| `GET /me/receipts/preview?kind=&key=` | member | `ReceiptPreview` | 400 `invalid_period`, 409 `nothing_to_receipt`, 409 `unprintable_text` (`periodLabel`, `recipient.*`) |
+| `POST /me/receipts` | member + key | 201 `ReceiptSnapshot` | see "Issue errors" (includes 409 `over_cash`) |
 | `GET /me/receipts/:id` | member | `ReceiptSnapshot` (active only) | 404; 410 `receipt_not_active` with `{ status, replacedById, replacedByNumber, voidReason }` and never lines, payer or recipient (⚑4) |
 | `POST /me/receipts/:id/reissue` | member + key | 201 new `ReceiptSnapshot` | 404, 409 `not_active`, 409 `over_cash`, payer/line errors |
 | `GET /admin/receipts?status=&q=&kind=&key=` | admin | `{ receipts, needsReviewCount }`; needs review first, then active, then the rest. `needsReviewCount` is club-wide whatever the filter | 400 `invalid_status` |
@@ -83,15 +86,21 @@ Plan §6, mounted at `/api/v1` by `routes.ts` (auto-registered). Files:
 
 **Issue errors**, in the order they are checked:
 1. 400 `invalid_body` (shape);
-2. 404 `member_not_found` (admin route);
-3. 400 `invalid_period`;
-4. 409 `preview_stale` (hash differs);
-5. 409 `nothing_to_receipt`;
-6. 400 `invalid_lines` (count ≠ preview lines, or a description outside 1–120 characters), then `unprintable_text` for a line;
-7. 400 `invalid_payer` / `personnummer_invalid`, then `unprintable_text` for the payer;
-8. 409 `receipt_details_missing` (blank `orgName` or `orgNr` in settings);
-9. 409 `preview_stale` again, if a concurrent issue took an entry;
-10. 409 `receipt_sequence_exhausted` (past 9999 in a year).
+2. a receipt already stored under this request's key → 201 (active) or 410, replayed;
+3. 404 `member_not_found` (admin route);
+4. 409 `unprintable_text` for `recipient.<field>` (fix Receipt Details);
+5. 400 `invalid_period`;
+6. 409 `unprintable_text` for `periodLabel` (rename the term);
+7. 409 `preview_stale` (hash differs);
+8. 409 `nothing_to_receipt`;
+9. 409 `over_cash` (active receipts plus this one would exceed the cash paid);
+10. 400 `invalid_lines` (count ≠ preview lines, or a description outside 1–120 characters); for a line, 409 `unprintable_text` if it is the unchanged default, 400 if the issuer typed it;
+11. 400 `invalid_payer` / `personnummer_invalid`, then 400 `unprintable_text` for the payer;
+12. 409 `receipt_details_missing` (blank `orgName` or `orgNr` in settings);
+13. 409 `preview_stale` again, if a concurrent issue took an entry;
+14. 409 `receipt_sequence_exhausted` (past 9999 in a year).
+
+Every `unprintable_text` 409 carries `field` and a `message` saying who can fix it. Preview answers the recipient and period-label 409s too, before the member types anything. No receipts write lets a raw database error escape (`ReceiptWriteError` keeps only the Postgres code and constraint).
 
 `unprintable_text` is a 400 with `field` set to `payer.name`, `payer.address` or `lineDescriptions[i]`: the text has characters outside the PDF's printable set.
 
@@ -119,7 +128,7 @@ Plan §6, mounted at `/api/v1` by `routes.ts` (auto-registered). Files:
   - 409 `review_state_changed` unless `stateHash` equals the current `reviewState(...).stateHash`;
   - 409 `over_cash` unless `memberReceiptedWithinCash(rows, activeEntries).ok`;
   - otherwise store the hash in `review_ack_*`.
-- **Needs review** comes from S12.1's `reviewState`, derived at read time; any change, in either direction, flags it.
+- **Needs review** comes from S12.1's `reviewState`, derived at read time; any change, in either direction, flags it. It is also true for every active receipt of a member whose active receipts exceed the cash they paid, and an ack can't silence that: `reviewDetail` then starts with `{ entryId: "over_cash", label: "Receipts exceed cash paid", was: "N kr receipted", now: "M kr paid" }`.
 - **Audit:** `receipt.issue`, `receipt.reissue`, `receipt.void` and `receipt.keep`, in the same transaction as the change. Audit rows hold no personnummer digits at all, only `payerName`, `hasAddress` and `hasPersonnummer`.
 - **Immutability:** `wiring.test.ts` statically checks that:
   - updates on `receipt` set only `status`, `status_changed_*`, `void_reason` and `review_ack_*`;

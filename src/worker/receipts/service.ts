@@ -8,21 +8,21 @@
 import { and, eq, sql } from "drizzle-orm";
 
 import { receipt, receiptEntry, receiptNumberSeq } from "../../../db/schema";
-import { formatReceiptNumber, receiptIssueDate, sha256Hex } from "../../domain/receipts";
+import {
+  formatReceiptNumber,
+  ReceiptError,
+  receiptIssueDate,
+  sha256Hex,
+} from "../../domain/receipts";
 import { CURRENT_LAYOUT_VERSION } from "../../domain/receipts/layout-version";
-import type {
-  ReceiptLine,
-  ReceiptPeriodRef,
-  ReceiptRecipient,
-  ReceiptSnapshot,
-} from "../../domain/receipts/types";
+import type { ReceiptLine, ReceiptPeriodRef, ReceiptRecipient } from "../../domain/receipts/types";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
 import type { Db, Tx } from "../core/db/client";
 import type { CurrentMember } from "../core/ports";
 import { createNotifyPort } from "../notifications/notify";
 import { isUniqueViolation, Refused } from "./http";
-import { snapshotOf, type ReceiptRow } from "./read";
+import { findReceiptForReply, type ReceiptRow } from "./read";
 import type { ValidPayer } from "./validate";
 
 /** Takes the next gap-free number for `year` under a row lock (plan §6.1 step 4). */
@@ -171,32 +171,74 @@ function auditAfter(row: ReceiptRow) {
   };
 }
 
-/** A replay whose HTTP record was lost: the receipt with this key already exists. */
-async function existingByKey(db: Db, idempotencyKey: string): Promise<ReceiptSnapshot | null> {
-  const [row] = await db.select().from(receipt).where(eq(receipt.idempotencyKey, idempotencyKey));
-  return row && row.status === "active" ? snapshotOf(row) : null;
+/** Outcome of an issue or reissue: a new receipt, or the one already stored under the key. */
+export type WriteResult =
+  | { created: true; row: ReceiptRow }
+  | { created: false; row: ReceiptRow; replacement: { id: string; number: string } | undefined };
+
+/**
+ * A database error from a receipts write, stripped of its text. Drizzle's error message lists
+ * every insert parameter (payer, address, personnummer), so it must never reach a log line
+ * (review of #234, fix 3). The Postgres code and constraint are kept for diagnosis.
+ */
+export class ReceiptWriteError extends Error {
+  constructor(error: unknown) {
+    const pg = pgFields(error);
+    super(
+      `receipts: write failed (${pg.code ?? "unknown"}${pg.constraint ? `, ${pg.constraint}` : ""})`,
+    );
+    this.name = "ReceiptWriteError";
+  }
+}
+
+function pgFields(error: unknown): { code?: string; constraint?: string } {
+  for (let e: unknown = error, depth = 0; e && depth < 3; depth++) {
+    const pg = e as { code?: unknown; constraint?: unknown; cause?: unknown };
+    if (typeof pg.code === "string") {
+      return {
+        code: pg.code,
+        ...(typeof pg.constraint === "string" ? { constraint: pg.constraint } : {}),
+      };
+    }
+    e = pg.cause;
+  }
+  return {};
+}
+
+/** Runs a write and never lets a raw database error (and its parameters) escape. */
+async function scrubbed<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (error instanceof Refused || error instanceof ReceiptError) throw error;
+    throw new ReceiptWriteError(error);
+  }
 }
 
 /** Maps the concurrency outcomes of an issue/reissue transaction (plan §6.1 step 6). */
 async function guarded(
   db: Db,
   idempotencyKey: string,
-  fn: () => Promise<ReceiptSnapshot>,
-): Promise<ReceiptSnapshot> {
+  fn: () => Promise<ReceiptRow>,
+): Promise<WriteResult> {
   try {
-    return await fn();
+    return { created: true, row: await fn() };
   } catch (error) {
+    if (error instanceof Refused || error instanceof ReceiptError) throw error;
     // A concurrent issue took an entry: everything, including the number, rolled back.
-    if (isUniqueViolation(error, "receipt_entry_one_active"))
+    if (isUniqueViolation(error, "receipt_entry_one_active")) {
       throw new Refused(409, "preview_stale");
+    }
+    // The same request already wrote its receipt (its HTTP record was lost, or two copies of
+    // one request raced): answer with that receipt, active or not.
     if (
       isUniqueViolation(error, "receipt_idempotency_key_unique") ||
       isUniqueViolation(error, "receipt_pkey")
     ) {
-      const existing = await existingByKey(db, idempotencyKey);
-      if (existing) return existing;
+      const found = await findReceiptForReply(db, { idempotencyKey });
+      if (found) return { created: false, row: found.row, replacement: found.replacement };
     }
-    throw error;
+    throw new ReceiptWriteError(error);
   }
 }
 
@@ -214,7 +256,7 @@ export interface IssueInput {
 }
 
 /** Plan §6.1 steps 4–9: number, insert, audit, notify, commit. */
-export function issueReceipt(deps: WriteDeps, input: IssueInput): Promise<ReceiptSnapshot> {
+export function issueReceipt(deps: WriteDeps, input: IssueInput): Promise<WriteResult> {
   const { db, clock, actor } = deps;
   return guarded(db, input.keys.idempotencyKey, () =>
     db.transaction(async (tx) => {
@@ -246,7 +288,7 @@ export function issueReceipt(deps: WriteDeps, input: IssueInput): Promise<Receip
         `aud_receipt-issue:${row.id}`,
       );
       await notifyMember(tx, clock, actor, row);
-      return snapshotOf(row);
+      return row;
     }),
   );
 }
@@ -289,7 +331,7 @@ export interface ReissueInput {
  * entries, and insert a new receipt with the SAME entries and amounts, a new number, the new
  * payer and descriptions, the current recipient block and the current layout version.
  */
-export function reissueReceipt(deps: WriteDeps, input: ReissueInput): Promise<ReceiptSnapshot> {
+export function reissueReceipt(deps: WriteDeps, input: ReissueInput): Promise<WriteResult> {
   const { db, clock, actor } = deps;
   return guarded(db, input.keys.idempotencyKey, () =>
     db.transaction(async (tx) => {
@@ -333,7 +375,7 @@ export function reissueReceipt(deps: WriteDeps, input: ReissueInput): Promise<Re
         `aud_receipt-reissue:${row.id}`,
       );
       await notifyMember(tx, clock, actor, row);
-      return snapshotOf(row);
+      return row;
     }),
   );
 }
@@ -345,35 +387,37 @@ export async function voidReceipt(
   reason: string,
 ): Promise<void> {
   const { db, clock, actor } = deps;
-  await db.transaction(async (tx) => {
-    const row = await lockReceipt(tx, receiptId, null);
-    await tx
-      .update(receipt)
-      .set({
-        status: "voided",
-        statusChangedAt: clock.now(),
-        statusChangedBy: actor.id,
-        voidReason: reason,
-      })
-      .where(eq(receipt.id, row.id));
-    await deactivateEntries(tx, row.id);
-    await audit(
-      tx,
-      clock,
-      {
-        actorId: actor.id,
-        action: "receipt.void",
-        entity: "receipt",
-        entityId: row.id,
-        before: {
-          number: row.number,
-          status: "active",
+  await scrubbed(() =>
+    db.transaction(async (tx) => {
+      const row = await lockReceipt(tx, receiptId, null);
+      await tx
+        .update(receipt)
+        .set({
+          status: "voided",
+          statusChangedAt: clock.now(),
+          statusChangedBy: actor.id,
+          voidReason: reason,
+        })
+        .where(eq(receipt.id, row.id));
+      await deactivateEntries(tx, row.id);
+      await audit(
+        tx,
+        clock,
+        {
+          actorId: actor.id,
+          action: "receipt.void",
+          entity: "receipt",
+          entityId: row.id,
+          before: {
+            number: row.number,
+            status: "active",
+          },
+          after: { number: row.number, status: "voided", reason },
         },
-        after: { number: row.number, status: "voided", reason },
-      },
-      `aud_receipt-void:${row.id}`,
-    );
-  });
+        `aud_receipt-void:${row.id}`,
+      );
+    }),
+  );
 }
 
 /**
@@ -387,27 +431,29 @@ export async function keepReceipt(
   stateHash: string,
 ): Promise<void> {
   const { db, clock, actor } = deps;
-  await db.transaction(async (tx) => {
-    const row = await lockReceipt(tx, receiptId, null);
-    if (row.reviewAckHash === stateHash) return;
-    const now = clock.now();
-    await tx
-      .update(receipt)
-      .set({ reviewAckHash: stateHash, reviewAckAt: now, reviewAckBy: actor.id })
-      .where(eq(receipt.id, row.id));
-    await audit(
-      tx,
-      clock,
-      {
-        actorId: actor.id,
-        action: "receipt.keep",
-        entity: "receipt",
-        entityId: row.id,
-        before: { number: row.number, reviewAckHash: row.reviewAckHash },
-        after: { number: row.number, reviewAckHash: stateHash },
-      },
-      // A state can recur (h1 → h2 → h1), so the id carries the instant, not just the hash.
-      `aud_receipt-keep:${row.id}:${String(now.getTime())}`,
-    );
-  });
+  await scrubbed(() =>
+    db.transaction(async (tx) => {
+      const row = await lockReceipt(tx, receiptId, null);
+      if (row.reviewAckHash === stateHash) return;
+      const now = clock.now();
+      await tx
+        .update(receipt)
+        .set({ reviewAckHash: stateHash, reviewAckAt: now, reviewAckBy: actor.id })
+        .where(eq(receipt.id, row.id));
+      await audit(
+        tx,
+        clock,
+        {
+          actorId: actor.id,
+          action: "receipt.keep",
+          entity: "receipt",
+          entityId: row.id,
+          before: { number: row.number, reviewAckHash: row.reviewAckHash },
+          after: { number: row.number, reviewAckHash: stateHash },
+        },
+        // A state can recur (h1 → h2 → h1), so the id carries the instant, not just the hash.
+        `aud_receipt-keep:${row.id}:${String(now.getTime())}`,
+      );
+    }),
+  );
 }

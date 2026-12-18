@@ -22,12 +22,14 @@ import {
   attributeCharge,
   classifyCharges,
   formatCurrency,
+  memberReceiptedWithinCash,
   reviewState,
   termLabelEnglish,
   type ActiveReceiptEntry,
   type ReceiptContext,
   type ReceiptInput,
   type ReceiptLedgerRow,
+  type ReceiptedWithinCash,
   type ReviewState,
 } from "../../domain/receipts";
 import type {
@@ -294,25 +296,110 @@ export function listItemOf(
   };
 }
 
-/** Review state of each ACTIVE receipt in `rows`, from its member's ledger rows. */
+/**
+ * Over-cash check per member (review of #234, fix 1): the member's ACTIVE receipts must never
+ * state more kronor than they paid in cash. `rows` must hold every active receipt of each
+ * member it covers, with its entries in `entries`.
+ */
+export function cashByMember(
+  rows: readonly ReceiptRow[],
+  entries: ReadonlyMap<string, { ledgerEntryId: string; amountSek: number }[]>,
+  ledger: ReadonlyMap<string, ReceiptLedgerRow[]>,
+): Map<string, ReceiptedWithinCash> {
+  const activeByMember = new Map<string, { amountSek: number }[]>();
+  for (const row of rows) {
+    if (row.status !== "active") continue;
+    const list = activeByMember.get(row.memberId) ?? [];
+    list.push(...(entries.get(row.id) ?? []));
+    activeByMember.set(row.memberId, list);
+  }
+  return new Map(
+    [...activeByMember].map(([memberId, active]) => [
+      memberId,
+      memberReceiptedWithinCash(ledger.get(memberId) ?? [], active),
+    ]),
+  );
+}
+
+/** Review state of one active receipt plus the member's over-cash result. */
+export interface ReceiptReview {
+  state: ReviewState;
+  cash: ReceiptedWithinCash;
+  /**
+   * Changed and not acknowledged, OR the member's receipts exceed their cash. Over-cash is
+   * never silenced by an acknowledgement.
+   */
+  needsReview: boolean;
+}
+
+export function combineReview(state: ReviewState, cash: ReceiptedWithinCash): ReceiptReview {
+  return { state, cash, needsReview: state.needsReview || !cash.ok };
+}
+
+/** Review of each ACTIVE receipt in `rows`, from its member's ledger rows and active entries. */
 export async function reviewStates(
   rows: readonly ReceiptRow[],
   entries: ReadonlyMap<string, { ledgerEntryId: string; amountSek: number }[]>,
   ledger: ReadonlyMap<string, ReceiptLedgerRow[]>,
-): Promise<Map<string, ReviewState>> {
-  const states = new Map<string, ReviewState>();
+): Promise<Map<string, ReceiptReview>> {
+  const cash = cashByMember(rows, entries, ledger);
+  const reviews = new Map<string, ReceiptReview>();
   for (const row of rows) {
     if (row.status !== "active") continue;
-    states.set(
+    const state = await reviewState({
+      rows: ledger.get(row.memberId) ?? [],
+      entries: entries.get(row.id) ?? [],
+      reviewAckHash: row.reviewAckHash,
+    });
+    reviews.set(
       row.id,
-      await reviewState({
-        rows: ledger.get(row.memberId) ?? [],
-        entries: entries.get(row.id) ?? [],
-        reviewAckHash: row.reviewAckHash,
-      }),
+      combineReview(state, cash.get(row.memberId) ?? { receiptedSek: 0, cashSek: 0, ok: true }),
     );
   }
-  return states;
+  return reviews;
+}
+
+/** The detail row the admin sheet shows while the member's receipts exceed their cash. */
+export function overCashDetail(
+  cash: ReceiptedWithinCash,
+): AdminReceiptView["reviewDetail"][number] {
+  return {
+    entryId: "over_cash",
+    label: "Receipts exceed cash paid",
+    was: `${formatCurrency(cash.receiptedSek)} receipted`,
+    now: `${formatCurrency(cash.cashSek)} paid`,
+  };
+}
+
+/** `410 receipt_not_active` body: status fields only, never lines, payer or recipient (⚑4). */
+export function notActiveBody(
+  row: ReceiptRow,
+  replacement: { id: string; number: string } | undefined,
+) {
+  return {
+    error: "receipt_not_active" as const,
+    status: row.status,
+    replacedById: row.status === "replaced" ? (replacement?.id ?? null) : null,
+    replacedByNumber: row.status === "replaced" ? (replacement?.number ?? null) : null,
+    voidReason: row.status === "voided" ? row.voidReason : null,
+  };
+}
+
+/** A receipt found by id or by its idempotency key, with its replacement (if replaced). */
+export async function findReceiptForReply(
+  db: Db,
+  by: { id: string } | { idempotencyKey: string },
+): Promise<{ row: ReceiptRow; replacement: { id: string; number: string } | undefined } | null> {
+  return snapshotRead(db, async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(receipt)
+      .where("id" in by ? eq(receipt.id, by.id) : eq(receipt.idempotencyKey, by.idempotencyKey));
+    if (!row) return null;
+    const replacement =
+      row.status === "replaced" ? (await replacementsOf(tx, [row.id])).get(row.id) : undefined;
+    return { row, replacement };
+  });
 }
 
 /** A member's receipts, newest first (callers re-sort). */

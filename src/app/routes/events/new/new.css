@@ -194,3 +194,33 @@
   outline: 3px solid var(--bcq-focus);
   outline-offset: 2px;
 }
+.bcq-new-switch-group {
+  border-radius: var(--bcq-radius-sm);
+  border: 1px solid var(--bcq-line);
+  background: var(--bcq-bg);
+  overflow: hidden;
+}
+.bcq-new-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 52px;
+  padding: 0.625rem 0.875rem;
+  box-sizing: border-box;
+  cursor: pointer;
+}
+.bcq-new-switch-row__text {
+  display: grid;
+  gap: 0.125rem;
+  min-width: 0;
+  flex: 1;
+}
+.bcq-new-switch-row__label {
+  font: 600 0.875rem/1.3 var(--bcq-font);
+  color: var(--bcq-ink);
+}
+.bcq-new-switch-row__sub {
+  font: 400 0.75rem/1.35 var(--bcq-font);
+  color: var(--bcq-muted);
+}

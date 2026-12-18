@@ -221,6 +221,31 @@ describe("/events/new", () => {
     });
   });
 
+  it("supports arrow-key roving focus on the cost-mode radiogroup and uses a switch for Tiered Allocation", async () => {
+    stubApi(me("admin"));
+    render(<NewEventPage />);
+    await screen.findByLabelText(/event type/i);
+
+    const perPerson = screen.getByRole("radio", { name: "Each attendee pays" });
+    const splitTotal = screen.getByRole("radio", { name: "Split total cost" });
+    expect(perPerson.getAttribute("tabindex")).toBe("0");
+    expect(splitTotal.getAttribute("tabindex")).toBe("-1");
+
+    perPerson.focus();
+    fireEvent.keyDown(perPerson, { key: "ArrowRight" });
+    expect(splitTotal.getAttribute("aria-checked")).toBe("true");
+    expect(splitTotal.getAttribute("tabindex")).toBe("0");
+    expect(perPerson.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement).toBe(splitTotal);
+
+    fireEvent.keyDown(splitTotal, { key: "ArrowLeft" });
+    expect(perPerson.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(perPerson);
+
+    const tieredSwitch = screen.getByRole("switch", { name: /tiered allocation/i });
+    expect((tieredSwitch as HTMLInputElement).checked).toBe(true);
+  });
+
   it("has no axe violations in total mode", async () => {
     stubApi(me("admin"));
     const { container } = render(<NewEventPage />);

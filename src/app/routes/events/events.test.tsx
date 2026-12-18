@@ -260,4 +260,70 @@ describe("EventDetailPage", () => {
     expect(await screen.findByText("Each attendee pays 14 kr")).toBeTruthy();
     expect(screen.getByText("200 kr total · Settled outside the app")).toBeTruthy();
   });
+
+  it("shows accurate non-stale sub-copy when a total event closes with 0 attendees or is cancelled", async () => {
+    stubApi({
+      "/events/by-slug/k3f9xq2m": {
+        body: {
+          event: detail({
+            kind: "admin_oneoff",
+            seriesId: null,
+            status: "closed",
+            capacity: 15,
+            adhocFee: 200,
+            adhocFeeMode: "total",
+            settledShareSek: null,
+          }),
+          viewer: viewer(),
+        },
+      },
+    });
+    render(<EventDetailPage />);
+    expect(await screen.findByText("Cost: 200 kr total, split among attendees")).toBeTruthy();
+    expect(screen.getByText("No attendees confirmed — no charges")).toBeTruthy();
+    expect(screen.queryByText(/when RSVPs close/i)).toBeNull();
+    cleanup();
+
+    stubApi({
+      "/events/by-slug/k3f9xq2m": {
+        body: {
+          event: detail({
+            kind: "member_oneoff",
+            seriesId: null,
+            status: "closed",
+            capacity: 15,
+            adhocFee: 200,
+            adhocFeeMode: "total",
+            settledShareSek: null,
+          }),
+          viewer: viewer(),
+        },
+      },
+    });
+    render(<EventDetailPage />);
+    expect(
+      await screen.findByText("No attendees confirmed · Settled outside the app"),
+    ).toBeTruthy();
+    cleanup();
+
+    stubApi({
+      "/events/by-slug/k3f9xq2m": {
+        body: {
+          event: detail({
+            kind: "admin_oneoff",
+            seriesId: null,
+            status: "cancelled",
+            capacity: 15,
+            adhocFee: 200,
+            adhocFeeMode: "total",
+            settledShareSek: null,
+          }),
+          viewer: viewer(),
+        },
+      },
+    });
+    render(<EventDetailPage />);
+    expect(await screen.findByText("Event cancelled")).toBeTruthy();
+    expect(screen.queryByText(/when RSVPs close/i)).toBeNull();
+  });
 });

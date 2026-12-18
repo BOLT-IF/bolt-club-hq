@@ -230,9 +230,17 @@ export function EventDetailPage() {
                         Cost: {String(event.adhocFee)} kr total, split among attendees
                       </span>
                       <span className="bcq-event-hero__meta-sub">
-                        {event.kind === "member_oneoff"
-                          ? "Settled outside the app"
-                          : "Billed via BOLT HQ when RSVPs close"}
+                        {event.status === "cancelled"
+                          ? event.kind === "member_oneoff"
+                            ? "Event cancelled · Settled outside the app"
+                            : "Event cancelled"
+                          : event.status === "closed" || event.status === "completed"
+                            ? event.kind === "member_oneoff"
+                              ? "No attendees confirmed · Settled outside the app"
+                              : "No attendees confirmed — no charges"
+                            : event.kind === "member_oneoff"
+                              ? "Settled outside the app"
+                              : "Billed via BOLT HQ when RSVPs close"}
                       </span>
                     </>
                   )

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type SyntheticEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type SyntheticEvent } from "react";
 
 import { ApiError, apiFetch, newIdempotencyKey } from "../../../api/client";
 import type { AdhocFeeMode } from "../../../api/events";
@@ -98,6 +98,36 @@ export function NewEventPage() {
   const [error, setError] = useState<string | null>(null);
   // One key per filled-in form, so a double tap or a retry after a timeout creates one event.
   const key = useRef(newIdempotencyKey());
+  const perPersonRadioRef = useRef<HTMLButtonElement>(null);
+  const totalRadioRef = useRef<HTMLButtonElement>(null);
+  const tieredLabelId = useId();
+  const tieredSubId = useId();
+
+  function selectFeeMode(next: AdhocFeeMode, moveFocus = false) {
+    setFeeMode(next);
+    if (next === "per_person") {
+      setFeeValue((current) => (current.trim() === "" ? "0" : current));
+      if (moveFocus) perPersonRadioRef.current?.focus();
+    } else {
+      setFeeValue((current) => {
+        const n = Number(current.trim());
+        return current.trim() === "0" || !Number.isFinite(n) || n <= 0 ? "" : current;
+      });
+      if (moveFocus) totalRadioRef.current?.focus();
+    }
+  }
+
+  function onFeeModeKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+    if (
+      event.key === "ArrowLeft" ||
+      event.key === "ArrowRight" ||
+      event.key === "ArrowUp" ||
+      event.key === "ArrowDown"
+    ) {
+      event.preventDefault();
+      selectFeeMode(feeMode === "per_person" ? "total" : "per_person", true);
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -376,29 +406,30 @@ export function NewEventPage() {
 
             <div className="bcq-segmented" role="radiogroup" aria-label="Cost mode">
               <button
+                ref={perPersonRadioRef}
                 type="button"
                 role="radio"
                 aria-checked={feeMode === "per_person"}
+                tabIndex={feeMode === "per_person" ? 0 : -1}
                 className="bcq-segmented__btn"
                 onClick={() => {
-                  setFeeMode("per_person");
-                  setFeeValue((current) => (current.trim() === "" ? "0" : current));
+                  selectFeeMode("per_person");
                 }}
+                onKeyDown={onFeeModeKeyDown}
               >
                 Each attendee pays
               </button>
               <button
+                ref={totalRadioRef}
                 type="button"
                 role="radio"
                 aria-checked={feeMode === "total"}
+                tabIndex={feeMode === "total" ? 0 : -1}
                 className="bcq-segmented__btn"
                 onClick={() => {
-                  setFeeMode("total");
-                  setFeeValue((current) => {
-                    const n = Number(current.trim());
-                    return current.trim() === "0" || !Number.isFinite(n) || n <= 0 ? "" : current;
-                  });
+                  selectFeeMode("total");
                 }}
+                onKeyDown={onFeeModeKeyDown}
               >
                 Split total cost
               </button>
@@ -436,10 +467,27 @@ export function NewEventPage() {
 
             {isClubEvent ? (
               <>
-                <label className="bcq-form__check">
-                  <input name="tiered" type="checkbox" defaultChecked />
-                  <span>Tiered allocation: members first, then guests, when RSVP closes</span>
-                </label>
+                <div className="bcq-new-switch-group">
+                  <label className="bcq-new-switch-row">
+                    <span className="bcq-new-switch-row__text">
+                      <span id={tieredLabelId} className="bcq-new-switch-row__label">
+                        Tiered Allocation
+                      </span>
+                      <span id={tieredSubId} className="bcq-new-switch-row__sub">
+                        Members first, then guests, when RSVPs close.
+                      </span>
+                    </span>
+                    <input
+                      name="tiered"
+                      type="checkbox"
+                      role="switch"
+                      className="bcq-switch"
+                      defaultChecked
+                      aria-labelledby={tieredLabelId}
+                      aria-describedby={tieredSubId}
+                    />
+                  </label>
+                </div>
                 {feeMode === "per_person" ? (
                   <p className="bcq-form__hint">
                     Events starting within 24 hours confirm right away (first-come). Paid immediate

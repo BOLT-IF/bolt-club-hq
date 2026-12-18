@@ -417,4 +417,40 @@ describe("event capacity changes (S4.4b)", () => {
     ).reduce((s, x) => s + x.amountSek, 0);
     expect(m1After).toBe(120); // the fee stands: the seat was never taken
   });
+
+  it("raising capacity on a closed total-mode club one-off charges promoted members settledShareSek (never adhocFee)", async () => {
+    const { admin, event: e } = await addEvent({
+      seriesId: null,
+      kind: "admin_oneoff",
+      title: "Friday Court Split",
+      capacity: 2,
+      adhocFee: 200,
+      adhocFeeMode: "total",
+    });
+    const m1 = await makeMember(t.db);
+    const m2 = await makeMember(t.db);
+    const w1 = await makeMember(t.db);
+
+    for (const m of [m1, m2, w1]) {
+      await send("PUT", `/events/${e.id}/rsvp`, m.clerkUserId, { body: { guests: [] } });
+      clock.advance(1000);
+    }
+
+    // Close: m1 and m2 confirmed -> settledShareSek = ceil(200 / 2) = 100 kr; w1 waitlisted.
+    clock.set(at(25));
+    await closeEvent(t.db, clock, e.id);
+
+    // Raise capacity from 2 -> 3 before cutoff: w1 is promoted and charged settledShareSek (100 kr), NOT 200 kr.
+    clock.set(at(30));
+    const res = await send("PATCH", `/events/${e.id}/capacity`, admin.clerkUserId, {
+      body: { capacity: 3 },
+    });
+    expect(res.status).toBe(200);
+
+    const [w1Row] = await t.db.select().from(rsvp).where(eq(rsvp.memberId, w1.id));
+    expect(w1Row?.status).toBe("confirmed");
+
+    const w1Entries = await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.memberId, w1.id));
+    expect(w1Entries.map((x) => x.amountSek)).toEqual([100]);
+  });
 });

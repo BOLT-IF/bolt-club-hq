@@ -5,6 +5,7 @@ import { allocate, type Candidate } from "../../domain/allocation";
 import type { Clock } from "../core/clock";
 import type { Db, Tx } from "../core/db/client";
 import { publishEvent } from "../core/events";
+import { splitTotalCost } from "../events/cost-split";
 import { createLedgerService } from "../ledger/service";
 import { createNotifyPort } from "../notifications/notify";
 
@@ -40,17 +41,25 @@ function buildCloseNotification(
       body: `You're on the waitlist for ${e.title}`,
     };
   }
-  const parts: string[] = [e.title];
+  const guestParts: string[] = [];
   if (confirmedGuestCount > 0) {
-    parts.push(
+    guestParts.push(
       `${String(confirmedGuestCount)} ${confirmedGuestCount === 1 ? "guest" : "guests"} confirmed`,
     );
   }
   if (waitlistedGuestCount > 0) {
-    parts.push(
+    guestParts.push(
       `${String(waitlistedGuestCount)} ${waitlistedGuestCount === 1 ? "guest" : "guests"} waitlisted`,
     );
   }
+  if (e.kind === "admin_oneoff" && e.adhocFeeMode === "total" && memberChargedSek > 0) {
+    const shareSentence = `You were charged ${String(memberChargedSek)} kr for your share of ${e.title}.`;
+    return {
+      title: memberChanged ? "You're in" : "RSVP update",
+      body: guestParts.length > 0 ? `${shareSentence} · ${guestParts.join(" · ")}` : shareSentence,
+    };
+  }
+  const parts: string[] = [e.title, ...guestParts];
   if (memberChargedSek > 0) {
     parts.push(`${String(memberChargedSek)} kr charged`);
   }
@@ -141,15 +150,27 @@ export async function closeEvent(db: Db | Tx, clock: Clock, eventId: string): Pr
       waitlistedGuestIds,
     );
 
-    await tx
+    const confirmedSeats = confirmedMemberIds.size + confirmedGuestIds.size;
+    const settledShareSek =
+      e.adhocFeeMode === "total" && confirmedSeats > 0
+        ? splitTotalCost(e.adhocFee, confirmedSeats).shareSek
+        : null;
+
+    const [closedEvent] = await tx
       .update(event)
-      .set({ status: "closed", closedProcessedAt: now })
-      .where(eq(event.id, e.id));
+      .set({
+        status: "closed",
+        closedProcessedAt: now,
+        ...(settledShareSek !== null ? { settledShareSek } : {}),
+      })
+      .where(eq(event.id, e.id))
+      .returning();
+    if (!closedEvent) throw new Error("closeEvent: update returned no row");
 
     const chargedByMember = await chargeConfirmed(
       tx,
       clock,
-      e,
+      closedEvent,
       activeRsvps,
       activeGuests,
       confirmedMemberIds,
@@ -159,7 +180,7 @@ export async function closeEvent(db: Db | Tx, clock: Clock, eventId: string): Pr
     await notifyParticipants(
       tx,
       clock,
-      e,
+      closedEvent,
       activeRsvps,
       activeGuests,
       confirmedMemberIds,
@@ -239,8 +260,12 @@ async function chargeConfirmed(
   confirmedGuestIds: ReadonlySet<string>,
 ): Promise<Map<string, number>> {
   const chargedByMember = new Map<string, number>();
-  // PLAN §5.2 inv. 6, §6.4: member one-offs are always free and never touch the ledger.
+  // PLAN §5.2 inv. 6, §6.4: member one-offs never touch the ledger.
   if (e.kind === "member_oneoff" || e.adhocFee <= 0) {
+    return chargedByMember;
+  }
+  const unitFee = e.adhocFeeMode === "total" ? (e.settledShareSek ?? 0) : e.adhocFee;
+  if (unitFee <= 0) {
     return chargedByMember;
   }
 
@@ -255,12 +280,12 @@ async function chargeConfirmed(
 
     await ledger.charge({
       memberId: r.memberId,
-      amountSek: e.adhocFee,
+      amountSek: unitFee,
       reason: "adhoc",
       eventId: e.id,
       idempotencyKey: `close:${e.id}:${r.memberId}`,
     });
-    chargedByMember.set(r.memberId, (chargedByMember.get(r.memberId) ?? 0) + e.adhocFee);
+    chargedByMember.set(r.memberId, (chargedByMember.get(r.memberId) ?? 0) + unitFee);
   }
 
   for (const g of activeGuests) {
@@ -271,13 +296,13 @@ async function chargeConfirmed(
     // Guests are always charged to their host, even when the host is prepaid (PLAN §6.4).
     await ledger.charge({
       memberId: host.memberId,
-      amountSek: e.adhocFee,
+      amountSek: unitFee,
       reason: "guest",
       eventId: e.id,
       guestId: g.id,
       idempotencyKey: `close:${e.id}:guest:${g.id}`,
     });
-    chargedByMember.set(host.memberId, (chargedByMember.get(host.memberId) ?? 0) + e.adhocFee);
+    chargedByMember.set(host.memberId, (chargedByMember.get(host.memberId) ?? 0) + unitFee);
   }
 
   return chargedByMember;
@@ -318,13 +343,20 @@ async function notifyParticipants(
       if (g.status !== gAfter) guestChanged = true;
     }
 
-    if (!memberChanged && !guestChanged) continue;
+    const memberCharged = chargedByMember.get(r.memberId) ?? 0;
+    if (
+      !memberChanged &&
+      !guestChanged &&
+      !(e.kind === "admin_oneoff" && e.adhocFeeMode === "total" && memberCharged > 0)
+    ) {
+      continue;
+    }
 
     const { title, body } = buildCloseNotification(
       e,
       afterStatus,
       memberChanged,
-      chargedByMember.get(r.memberId) ?? 0,
+      memberCharged,
       confirmedGuestCount,
       waitlistedGuestCount,
     );

@@ -1,5 +1,7 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
+  check,
   date,
   integer,
   pgEnum,
@@ -117,31 +119,39 @@ export const eventStatus = pgEnum("event_status", [
   "completed",
 ]);
 export const allocationMode = pgEnum("allocation_mode", ["tiered", "instant"]);
+export const ADHOC_FEE_MODES = ["per_person", "total"] as const;
+export type AdhocFeeMode = (typeof ADHOC_FEE_MODES)[number];
 
-export const event = pgTable("event", {
-  id: text("id").primaryKey(),
-  seriesId: text("series_id").references(() => series.id),
-  kind: eventKind("kind").notNull(),
-  createdBy: text("created_by")
-    .notNull()
-    .references(() => member.id),
-  title: text("title").notNull(),
-  format: seriesFormat("format").notNull(),
-  startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
-  endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
-  location: text("location"),
-  capacity: integer("capacity").notNull(),
-  adhocFee: integer("adhoc_fee").notNull(),
-  maxGuestsPerMember: integer("max_guests_per_member").notNull().default(0),
-  rsvpCloseAt: timestamp("rsvp_close_at", { withTimezone: true }).notNull(),
-  allocationMode: allocationMode("allocation_mode").notNull(),
-  audienceKind: text("audience_kind").notNull().default("all"),
-  audienceSeriesId: text("audience_series_id").references(() => series.id),
-  status: eventStatus("status").notNull().default("scheduled"),
-  shareSlug: text("share_slug").notNull().unique(),
-  closedProcessedAt: timestamp("closed_processed_at", { withTimezone: true }),
-  materialChangeAt: timestamp("material_change_at", { withTimezone: true }),
-});
+export const event = pgTable(
+  "event",
+  {
+    id: text("id").primaryKey(),
+    seriesId: text("series_id").references(() => series.id),
+    kind: eventKind("kind").notNull(),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => member.id),
+    title: text("title").notNull(),
+    format: seriesFormat("format").notNull(),
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+    endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
+    location: text("location"),
+    capacity: integer("capacity").notNull(),
+    adhocFee: integer("adhoc_fee").notNull(),
+    adhocFeeMode: text("adhoc_fee_mode").$type<AdhocFeeMode>().notNull().default("per_person"),
+    settledShareSek: integer("settled_share_sek"),
+    maxGuestsPerMember: integer("max_guests_per_member").notNull().default(0),
+    rsvpCloseAt: timestamp("rsvp_close_at", { withTimezone: true }).notNull(),
+    allocationMode: allocationMode("allocation_mode").notNull(),
+    audienceKind: text("audience_kind").notNull().default("all"),
+    audienceSeriesId: text("audience_series_id").references(() => series.id),
+    status: eventStatus("status").notNull().default("scheduled"),
+    shareSlug: text("share_slug").notNull().unique(),
+    closedProcessedAt: timestamp("closed_processed_at", { withTimezone: true }),
+    materialChangeAt: timestamp("material_change_at", { withTimezone: true }),
+  },
+  (t) => [check("event_adhoc_fee_mode_check", sql`${t.adhocFeeMode} in ('per_person', 'total')`)],
+);
 
 export const eventEligibleMember = pgTable(
   "event_eligible_member",

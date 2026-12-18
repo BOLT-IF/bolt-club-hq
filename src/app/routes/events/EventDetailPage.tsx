@@ -212,12 +212,48 @@ export function EventDetailPage() {
                 <FeeMetaIcon />
               </span>
               <div className="bcq-event-hero__meta-stack">
-                <span className="bcq-event-hero__meta-primary">{event.adhocFee} kr</span>
-                <span className="bcq-event-hero__meta-sub">
-                  {event.kind === "member_oneoff"
-                    ? "Settled directly with organizer"
-                    : "Ad-hoc fee · Billed via BOLT HQ"}
-                </span>
+                {event.adhocFeeMode === "total" ? (
+                  event.settledShareSek !== null && event.settledShareSek !== undefined ? (
+                    <>
+                      <span className="bcq-event-hero__meta-primary bcq-tabular-nums">
+                        Each attendee pays {String(event.settledShareSek)} kr
+                      </span>
+                      <span className="bcq-event-hero__meta-sub bcq-tabular-nums">
+                        {event.kind === "member_oneoff"
+                          ? `${String(event.adhocFee)} kr total · Settled outside the app`
+                          : `${String(event.adhocFee)} kr total · Billed via BOLT HQ`}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="bcq-event-hero__meta-primary bcq-tabular-nums">
+                        Cost: {String(event.adhocFee)} kr total, split among attendees
+                      </span>
+                      <span className="bcq-event-hero__meta-sub">
+                        {event.status === "cancelled"
+                          ? event.kind === "member_oneoff"
+                            ? "Event cancelled · Settled outside the app"
+                            : "Event cancelled"
+                          : event.status === "closed" || event.status === "completed"
+                            ? event.kind === "member_oneoff"
+                              ? "No attendees confirmed · Settled outside the app"
+                              : "No attendees confirmed — no charges"
+                            : event.kind === "member_oneoff"
+                              ? "Settled outside the app"
+                              : "Billed via BOLT HQ when RSVPs close"}
+                      </span>
+                    </>
+                  )
+                ) : (
+                  <>
+                    <span className="bcq-event-hero__meta-primary">{event.adhocFee} kr</span>
+                    <span className="bcq-event-hero__meta-sub">
+                      {event.kind === "member_oneoff"
+                        ? "Settled directly with organizer"
+                        : "Ad-hoc fee · Billed via BOLT HQ"}
+                    </span>
+                  </>
+                )}
               </div>
             </li>
           ) : null}

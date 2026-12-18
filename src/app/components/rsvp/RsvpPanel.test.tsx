@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import axe from "axe-core";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -269,5 +270,53 @@ describe("RsvpPanel (S4.2)", () => {
     expect(screen.getByText("You're in (2 guests).")).toBeTruthy();
     const put = calls.find((c) => c.method === "PUT")!;
     expect(put.body).toEqual({ guests: ["Kim", "Alex"] });
+  });
+
+  it("shows share-at-close hint for club total events without price or guest multiplication, and is axe-clean", async () => {
+    stub(view({ status: "confirmed", guests: [{ id: "g1", name: "Kim", status: "confirmed" }] }));
+    const { container } = render(
+      <RsvpPanel
+        event={event({
+          kind: "admin_oneoff",
+          seriesId: null,
+          adhocFee: 200,
+          adhocFeeMode: "total",
+        })}
+        viewer={viewer}
+      />,
+    );
+    expect(await screen.findByText("Your share is set when RSVPs close.")).toBeTruthy();
+    expect(screen.queryByText(/200 kr/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Update RSVP" }));
+    const sheet = await screen.findByRole("dialog", { name: "Update RSVP" });
+    expect(within(sheet).queryByText(/Guest fee:/i)).toBeNull();
+    expect(within(sheet).getByText("Your share is set when RSVPs close.")).toBeTruthy();
+    fireEvent.click(within(sheet).getByRole("button", { name: "Cancel" }));
+
+    const result = await axe.run(container);
+    expect(result.violations).toEqual([]);
+  });
+
+  it("keeps member framing without club billing hint for member total events", async () => {
+    stub(view({ status: "confirmed", guests: [] }));
+    render(
+      <RsvpPanel
+        event={event({
+          kind: "member_oneoff",
+          seriesId: null,
+          adhocFee: 200,
+          adhocFeeMode: "total",
+        })}
+        viewer={viewer}
+      />,
+    );
+    await screen.findByRole("button", { name: "Update RSVP" });
+    expect(screen.queryByText("Your share is set when RSVPs close.")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Update RSVP" }));
+    const sheet = await screen.findByRole("dialog", { name: "Update RSVP" });
+    expect(within(sheet).queryByText(/Guest fee:/i)).toBeNull();
+    expect(within(sheet).getByText("Settled outside the app.")).toBeTruthy();
   });
 });

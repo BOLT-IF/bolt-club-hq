@@ -46,6 +46,17 @@ const oneoffRoutes = new Hono<AppEnv>()
       canSetFee: c.var.actor?.role === "admin",
       series: seriesRows,
       members: memberRows,
+      feeModes: [
+        { value: "per_person", label: "Each attendee pays" },
+        {
+          value: "total",
+          label: "Split total cost",
+          hints: {
+            club: "Each attendee's share is billed through BOLT HQ when RSVPs close.",
+            member: "The split is shown for information. You collect the money outside the app.",
+          },
+        },
+      ],
     });
   })
   .post("/events", requireGuard("member"), idempotent("POST /api/v1/events"), async (c) => {

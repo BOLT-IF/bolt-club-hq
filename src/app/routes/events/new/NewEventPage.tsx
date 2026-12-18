@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type SyntheticEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type SyntheticEvent } from "react";
 
 import { ApiError, apiFetch, newIdempotencyKey } from "../../../api/client";
+import type { AdhocFeeMode } from "../../../api/events";
 import { Button, ErrorState, Skeleton } from "../../../components/ui";
 import { navigate } from "../../../lib/navigate";
 import { stockholmToUtc } from "./stockholm";
@@ -85,6 +86,8 @@ function errorMessage(error: unknown): string {
 export function NewEventPage() {
   const [options, setOptions] = useState<Options | "loading" | "error">("loading");
   const [eventScope, setEventScope] = useState<"club" | "member">("club");
+  const [feeMode, setFeeMode] = useState<AdhocFeeMode>("per_person");
+  const [feeValue, setFeeValue] = useState("0");
   const [audienceKind, setAudienceKind] = useState<AudienceKind>("all");
   const [audienceSeriesId, setAudienceSeriesId] = useState("");
   const [pickedMembers, setPickedMembers] = useState<ReadonlySet<string>>(() => new Set());
@@ -95,6 +98,36 @@ export function NewEventPage() {
   const [error, setError] = useState<string | null>(null);
   // One key per filled-in form, so a double tap or a retry after a timeout creates one event.
   const key = useRef(newIdempotencyKey());
+  const perPersonRadioRef = useRef<HTMLButtonElement>(null);
+  const totalRadioRef = useRef<HTMLButtonElement>(null);
+  const tieredLabelId = useId();
+  const tieredSubId = useId();
+
+  function selectFeeMode(next: AdhocFeeMode, moveFocus = false) {
+    setFeeMode(next);
+    if (next === "per_person") {
+      setFeeValue((current) => (current.trim() === "" ? "0" : current));
+      if (moveFocus) perPersonRadioRef.current?.focus();
+    } else {
+      setFeeValue((current) => {
+        const n = Number(current.trim());
+        return current.trim() === "0" || !Number.isFinite(n) || n <= 0 ? "" : current;
+      });
+      if (moveFocus) totalRadioRef.current?.focus();
+    }
+  }
+
+  function onFeeModeKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+    if (
+      event.key === "ArrowLeft" ||
+      event.key === "ArrowRight" ||
+      event.key === "ArrowUp" ||
+      event.key === "ArrowDown"
+    ) {
+      event.preventDefault();
+      selectFeeMode(feeMode === "per_person" ? "total" : "per_person", true);
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -131,8 +164,13 @@ export function NewEventPage() {
       return typeof value === "string" ? value.trim() : "";
     };
     const date = text("date");
-    const feeRaw = text("fee");
+    const feeRaw = feeValue.trim();
     const fee = feeRaw === "" ? 0 : Number(feeRaw);
+
+    if (feeMode === "total" && (feeRaw === "" || !Number.isInteger(fee) || fee < 1)) {
+      setError("Total cost must be at least 1 kr.");
+      return;
+    }
 
     const body: Record<string, unknown> = {
       title: text("title"),
@@ -147,9 +185,15 @@ export function NewEventPage() {
     if (options.canSetFee) {
       body.eventScope = eventScope;
       body.adhocFee = fee;
+      if (feeMode === "total") {
+        body.adhocFeeMode = "total";
+      }
       if (isClubEvent) {
         body.allocationMode = f.get("tiered") === "on" ? "tiered" : "instant";
       }
+    } else if (feeMode === "total") {
+      body.adhocFee = fee;
+      body.adhocFeeMode = "total";
     } else if (fee > 0) {
       body.adhocFee = fee;
     }
@@ -360,43 +404,98 @@ export function NewEventPage() {
               </label>
             </div>
 
+            <div className="bcq-segmented" role="radiogroup" aria-label="Cost mode">
+              <button
+                ref={perPersonRadioRef}
+                type="button"
+                role="radio"
+                aria-checked={feeMode === "per_person"}
+                tabIndex={feeMode === "per_person" ? 0 : -1}
+                className="bcq-segmented__btn"
+                onClick={() => {
+                  selectFeeMode("per_person");
+                }}
+                onKeyDown={onFeeModeKeyDown}
+              >
+                Each attendee pays
+              </button>
+              <button
+                ref={totalRadioRef}
+                type="button"
+                role="radio"
+                aria-checked={feeMode === "total"}
+                tabIndex={feeMode === "total" ? 0 : -1}
+                className="bcq-segmented__btn"
+                onClick={() => {
+                  selectFeeMode("total");
+                }}
+                onKeyDown={onFeeModeKeyDown}
+              >
+                Split total cost
+              </button>
+            </div>
+
+            <label className="bcq-form__field">
+              {feeMode === "total"
+                ? "Total cost (kr)"
+                : isClubEvent
+                  ? "Club Fee in kr (0 for Free)"
+                  : "Estimated Cost in kr (Optional, Settled Outside App)"}
+              <input
+                className="bcq-tabular-nums"
+                name="fee"
+                type="number"
+                inputMode="numeric"
+                min={feeMode === "total" ? 1 : 0}
+                step={1}
+                placeholder={feeMode === "total" ? "e.g., 200" : undefined}
+                required={feeMode === "total"}
+                value={feeValue}
+                onChange={(e) => {
+                  setFeeValue(e.target.value);
+                }}
+              />
+            </label>
+
+            {feeMode === "total" ? (
+              <p className="bcq-form__hint">
+                {isClubEvent
+                  ? "Each attendee's share is billed through BOLT HQ when RSVPs close."
+                  : "The split is shown for information. You collect the money outside the app."}
+              </p>
+            ) : null}
+
             {isClubEvent ? (
               <>
-                <label className="bcq-form__field">
-                  Club Fee in kr (0 for Free)
-                  <input
-                    className="bcq-tabular-nums"
-                    name="fee"
-                    type="number"
-                    inputMode="numeric"
-                    min={0}
-                    step={1}
-                    defaultValue={0}
-                  />
-                </label>
-                <label className="bcq-form__check">
-                  <input name="tiered" type="checkbox" defaultChecked />
-                  <span>Tiered allocation: members first, then guests, when RSVP closes</span>
-                </label>
-                <p className="bcq-form__hint">
-                  Events starting within 24 hours confirm right away (first-come). Paid immediate
-                  events charge on confirmation and follow late-cancel rules.
-                </p>
+                <div className="bcq-new-switch-group">
+                  <label className="bcq-new-switch-row">
+                    <span className="bcq-new-switch-row__text">
+                      <span id={tieredLabelId} className="bcq-new-switch-row__label">
+                        Tiered Allocation
+                      </span>
+                      <span id={tieredSubId} className="bcq-new-switch-row__sub">
+                        Members first, then guests, when RSVPs close.
+                      </span>
+                    </span>
+                    <input
+                      name="tiered"
+                      type="checkbox"
+                      role="switch"
+                      className="bcq-switch"
+                      defaultChecked
+                      aria-labelledby={tieredLabelId}
+                      aria-describedby={tieredSubId}
+                    />
+                  </label>
+                </div>
+                {feeMode === "per_person" ? (
+                  <p className="bcq-form__hint">
+                    Events starting within 24 hours confirm right away (first-come). Paid immediate
+                    events charge on confirmation and follow late-cancel rules.
+                  </p>
+                ) : null}
               </>
-            ) : (
-              <label className="bcq-form__field">
-                Estimated Cost in kr (Optional, Settled Outside App)
-                <input
-                  className="bcq-tabular-nums"
-                  name="fee"
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  step={1}
-                  defaultValue={0}
-                />
-              </label>
-            )}
+            ) : null}
 
             {seriesOptions.length > 0 || memberOptions.length > 0 ? (
               <div className="bcq-form__group">

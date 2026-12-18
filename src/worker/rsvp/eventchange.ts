@@ -2,7 +2,7 @@ import { and, asc, eq, inArray, notExists } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { alias } from "drizzle-orm/pg-core";
 
-import { event, guest, ledgerEntry, rsvp } from "../../../db/schema";
+import { event, guest, ledgerEntry, rsvp, type AdhocFeeMode } from "../../../db/schema";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
@@ -228,6 +228,7 @@ export interface EventDetailsPatch {
   endsAt?: Date;
   rsvpCloseAt?: Date;
   adhocFee?: number;
+  adhocFeeMode?: AdhocFeeMode;
 }
 
 const ALLOWED_PATCH_KEYS = new Set([
@@ -237,6 +238,7 @@ const ALLOWED_PATCH_KEYS = new Set([
   "endsAt",
   "rsvpCloseAt",
   "adhocFee",
+  "adhocFeeMode",
 ]);
 
 function parseIsoDate(value: unknown): Date | null {
@@ -278,6 +280,9 @@ export function parseDetailsPatch(body: unknown): EventDetailsPatch | null {
     } else if (key === "adhocFee") {
       if (typeof value !== "number" || !Number.isInteger(value) || value < 0) return null;
       patch.adhocFee = value;
+    } else if (key === "adhocFeeMode") {
+      if (value !== "per_person" && value !== "total") return null;
+      patch.adhocFeeMode = value;
     }
   }
   return patch;
@@ -305,15 +310,26 @@ export async function updateEventDetails(
     if (e.status === "completed" || e.endsAt <= now) return { ok: false, error: "event_read_only" };
 
     const { patch } = input;
-    if (patch.adhocFee !== undefined) {
-      if (e.status === "closed" || e.closedProcessedAt !== null) {
+    if (patch.adhocFee !== undefined || patch.adhocFeeMode !== undefined) {
+      if (e.status !== "scheduled" || e.closedProcessedAt !== null || e.settledShareSek !== null) {
         return { ok: false, error: "event_closed" };
       }
-      if (e.kind === "member_oneoff" && patch.adhocFee !== 0) {
+      const feeChanged = patch.adhocFee !== undefined && patch.adhocFee !== e.adhocFee;
+      const modeChanged = patch.adhocFeeMode !== undefined && patch.adhocFeeMode !== e.adhocFeeMode;
+      if (
+        e.kind !== "member_oneoff" &&
+        input.actor.role !== "admin" &&
+        (feeChanged || modeChanged)
+      ) {
         return { ok: false, error: "forbidden" };
       }
-      if (input.actor.role !== "admin" && patch.adhocFee !== e.adhocFee) {
-        return { ok: false, error: "forbidden" };
+      if (e.kind === "series" && patch.adhocFeeMode === "total") {
+        return { ok: false, error: "invalid_body" };
+      }
+      const nextFee = patch.adhocFee ?? e.adhocFee;
+      const nextFeeMode = patch.adhocFeeMode ?? e.adhocFeeMode;
+      if (nextFeeMode === "total" && nextFee < 1) {
+        return { ok: false, error: "invalid_body" };
       }
     }
 
@@ -340,6 +356,7 @@ export async function updateEventDetails(
         ...(patch.endsAt !== undefined ? { endsAt: patch.endsAt } : {}),
         ...(patch.rsvpCloseAt !== undefined ? { rsvpCloseAt: patch.rsvpCloseAt } : {}),
         ...(patch.adhocFee !== undefined ? { adhocFee: patch.adhocFee } : {}),
+        ...(patch.adhocFeeMode !== undefined ? { adhocFeeMode: patch.adhocFeeMode } : {}),
         ...(isMaterialAfterClose ? { materialChangeAt: now } : {}),
       })
       .where(eq(event.id, e.id))
@@ -386,6 +403,7 @@ export async function updateEventDetails(
           endsAt: e.endsAt.toISOString(),
           rsvpCloseAt: e.rsvpCloseAt.toISOString(),
           adhocFee: e.adhocFee,
+          adhocFeeMode: e.adhocFeeMode,
         },
         after: {
           title: updated.title,
@@ -394,6 +412,7 @@ export async function updateEventDetails(
           endsAt: updated.endsAt.toISOString(),
           rsvpCloseAt: updated.rsvpCloseAt.toISOString(),
           adhocFee: updated.adhocFee,
+          adhocFeeMode: updated.adhocFeeMode,
           materialChangeAt: updated.materialChangeAt?.toISOString() ?? null,
         },
       },
@@ -423,6 +442,8 @@ function reply(c: Context<AppEnv>, result: EventChangeResult) {
         endsAt: result.event.endsAt,
         rsvpCloseAt: result.event.rsvpCloseAt,
         adhocFee: result.event.adhocFee,
+        adhocFeeMode: result.event.adhocFeeMode,
+        settledShareSek: result.event.settledShareSek,
         status: result.event.status,
         materialChangeAt: result.event.materialChangeAt,
       },

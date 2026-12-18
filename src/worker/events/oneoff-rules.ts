@@ -1,3 +1,4 @@
+import type { AdhocFeeMode } from "../../../db/schema";
 import type { CurrentMember } from "../core/ports";
 import type { EventAudienceKind } from "./audience";
 
@@ -10,6 +11,7 @@ const FORMATS = [
   "Open",
 ] as const;
 const MODES = ["tiered", "instant"] as const;
+const FEE_MODES: readonly AdhocFeeMode[] = ["per_person", "total"];
 const SCOPES = ["club", "member"] as const;
 const AUDIENCE_KINDS = ["all", "series", "members"] as const;
 const MAX_TITLE = 80;
@@ -27,6 +29,7 @@ const ALLOWED_KEYS = new Set([
   "maxGuestsPerMember",
   "rsvpCloseAt",
   "adhocFee",
+  "adhocFeeMode",
   "allocationMode",
   "eventScope",
   "audienceKind",
@@ -45,6 +48,7 @@ export interface OneoffPlan {
   readonly maxGuestsPerMember: number;
   readonly rsvpCloseAt: Date;
   readonly adhocFee: number;
+  readonly adhocFeeMode: AdhocFeeMode;
   readonly allocationMode: (typeof MODES)[number];
   readonly status: "scheduled" | "closed";
   readonly closedProcessedAt: Date | null;
@@ -123,6 +127,18 @@ export function planOneoff(actor: CurrentMember, body: unknown, now: Date): Plan
 
   const fee = b.adhocFee ?? 0;
   if (!isInt(fee, 0)) return bad("The fee must be whole kronor");
+
+  if (
+    b.adhocFeeMode !== undefined &&
+    (typeof b.adhocFeeMode !== "string" ||
+      !(FEE_MODES as readonly string[]).includes(b.adhocFeeMode))
+  ) {
+    return bad("Unknown fee mode");
+  }
+  const adhocFeeMode: AdhocFeeMode = (b.adhocFeeMode as AdhocFeeMode | undefined) ?? "per_person";
+  if (adhocFeeMode === "total" && fee < 1) {
+    return bad("Total cost must be at least 1 kr");
+  }
 
   if (
     b.allocationMode !== undefined &&
@@ -207,9 +223,14 @@ export function planOneoff(actor: CurrentMember, body: unknown, now: Date): Plan
     allocationMode = requestedMode ?? "tiered";
   }
 
-  // Paid club events in instant mode start in `closed` state so RSVPs confirm & charge immediately
-  // and cancellations follow late-cancel/refill rules.
-  const immediatePaidClub = kind === "admin_oneoff" && allocationMode === "instant" && fee > 0;
+  // Paid club events in instant + per_person mode start in `closed` state so RSVPs confirm &
+  // charge immediately and cancellations follow late-cancel/refill rules (D6: total mode always
+  // waits until close so the denominator is known).
+  const immediatePaidClub =
+    kind === "admin_oneoff" &&
+    allocationMode === "instant" &&
+    fee > 0 &&
+    adhocFeeMode === "per_person";
 
   let rsvpCloseAt: Date;
   if (immediatePaidClub) {
@@ -240,6 +261,7 @@ export function planOneoff(actor: CurrentMember, body: unknown, now: Date): Plan
       maxGuestsPerMember: maxGuests,
       rsvpCloseAt,
       adhocFee: fee,
+      adhocFeeMode,
       allocationMode,
       status: immediatePaidClub ? "closed" : "scheduled",
       closedProcessedAt: immediatePaidClub ? now : null,

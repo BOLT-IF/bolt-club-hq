@@ -16,6 +16,7 @@ import {
 import { FixedClock } from "../core/clock";
 import { configureRequestDeps } from "../core/context";
 import { TEST_IDENTITY_HEADER } from "../core/test-identity";
+import { loadMemberAttendanceHistory } from "../attendance/me";
 import { createEvent } from "../events/model";
 import { configureEventsDeps } from "../events/deps";
 import eventsRoutes from "../events/routes";
@@ -580,6 +581,208 @@ describe("close processing + charges (S4.3)", () => {
       });
       expect(res.status).toBe(201);
       expect(store.get(NEXT_DUE_KEY)).toBe(String(closeAt.getTime()));
+    });
+  });
+
+  describe("split-total-cost one-offs (S13.2)", () => {
+    it("bills ceil(total / confirmedSeats) across members + guests, persists settledShareSek, notifies share copy, and is idempotent on replay", async () => {
+      const e = await addEvent({
+        kind: "admin_oneoff",
+        seriesId: null,
+        title: "Court Share",
+        adhocFee: 200,
+        adhocFeeMode: "total",
+        capacity: 12,
+        maxGuestsPerMember: 2,
+        allocationMode: "tiered",
+      });
+
+      const members = await Promise.all(Array.from({ length: 10 }, () => makeMember(t.db)));
+      // 10 members (tier 2) + 3 guests (tier 3) for capacity 12 -> 10 members + 2 earliest guests confirmed, Guest C waitlisted.
+      await putRsvpHttp(e.id, members[0]!.clerkUserId, ["Guest A"]);
+      clock.advance(1_000);
+      await putRsvpHttp(e.id, members[1]!.clerkUserId, ["Guest B"]);
+      clock.advance(1_000);
+      await putRsvpHttp(e.id, members[2]!.clerkUserId, ["Guest C"]);
+      for (let i = 3; i < 10; i++) {
+        clock.advance(1_000);
+        await putRsvpHttp(e.id, members[i]!.clerkUserId);
+      }
+
+      clock.set(at(24));
+      expect(await closeEvent(t.db, clock, e.id)).toBe(true);
+
+      // 10 confirmed members + 2 confirmed guests = 12 seats -> ceil(200 / 12) = 17 kr each.
+      const [closedRow] = await t.db.select().from(event).where(eq(event.id, e.id));
+      expect(closedRow?.status).toBe("closed");
+      expect(closedRow?.settledShareSek).toBe(17);
+
+      const entries = await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.eventId, e.id));
+      expect(entries).toHaveLength(12);
+      expect(entries.every((x) => x.amountSek === 17)).toBe(true);
+      expect(entries.reduce((sum, x) => sum + x.amountSek, 0)).toBe(204);
+
+      const host0Entries = entries.filter((x) => x.memberId === members[0]!.id);
+      expect(host0Entries.map((x) => x.reason).sort()).toEqual(["adhoc", "guest"]);
+      expect(host0Entries.reduce((sum, x) => sum + x.amountSek, 0)).toBe(34);
+      // Host of waitlisted Guest C only pays their own 17 kr seat.
+      const host2Entries = entries.filter((x) => x.memberId === members[2]!.id);
+      expect(host2Entries.map((x) => x.reason)).toEqual(["adhoc"]);
+      expect(host2Entries[0]?.amountSek).toBe(17);
+
+      const notifs = await t.db.select().from(notification);
+      const soloNotif = notifs.find((n) => n.memberId === members[3]!.id);
+      expect(soloNotif?.body).toBe("You were charged 17 kr for your share of Court Share.");
+      const hostNotif = notifs.find((n) => n.memberId === members[0]!.id);
+      expect(hostNotif?.body).toBe(
+        "You were charged 34 kr for your share of Court Share. · 1 guest confirmed",
+      );
+      const waitlistedGuestHostNotif = notifs.find((n) => n.memberId === members[2]!.id);
+      expect(waitlistedGuestHostNotif?.body).toBe(
+        "You were charged 17 kr for your share of Court Share. · 1 guest waitlisted",
+      );
+
+      // Attendance history explains the settled share (17 kr), never the 200 kr total cost.
+      const soloHistory = await loadMemberAttendanceHistory(t.db, members[3]!.id);
+      expect(soloHistory.items[0]?.why).toBe("Confirmed spot — 17 kr event fee.");
+
+      // Replay is an idempotent no-op.
+      const snapshot = async () => ({
+        events: await t.db.select().from(event).where(eq(event.id, e.id)),
+        ledger: await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.eventId, e.id)),
+        notifications: await t.db.select().from(notification),
+        outbox: await t.db
+          .select()
+          .from(domainEventOutbox)
+          .where(eq(domainEventOutbox.type, "event_closed")),
+      });
+      const beforeReplay = await snapshot();
+      clock.advance(60_000);
+      expect(await closeEvent(t.db, clock, e.id)).toBe(false);
+      expect(await closeDueEvents(t.db, clock)).toBe(0);
+      expect(await snapshot()).toEqual(beforeReplay);
+    });
+
+    it("leaves settledShareSek null and writes zero charges when confirmed seats is 0", async () => {
+      const e = await addEvent({
+        kind: "admin_oneoff",
+        seriesId: null,
+        adhocFee: 200,
+        adhocFeeMode: "total",
+        capacity: 10,
+      });
+
+      clock.set(at(24));
+      expect(await closeEvent(t.db, clock, e.id)).toBe(true);
+
+      const [closedRow] = await t.db.select().from(event).where(eq(event.id, e.id));
+      expect(closedRow?.status).toBe("closed");
+      expect(closedRow?.settledShareSek).toBeNull();
+      expect(
+        await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.eventId, e.id)),
+      ).toHaveLength(0);
+    });
+
+    it("member total-mode one-off bills nobody (0 ledger entries) and persists settledShareSek at close", async () => {
+      const creator = await makeMember(t.db);
+      const res = await send("POST", "/events", creator.clerkUserId, {
+        body: {
+          title: "Member Split",
+          startsAt: at(48).toISOString(),
+          endsAt: at(50).toISOString(),
+          capacity: 6,
+          adhocFee: 200,
+          adhocFeeMode: "total",
+          rsvpCloseAt: at(24).toISOString(),
+        },
+      });
+      expect(res.status).toBe(201);
+      const { event: created } = await res.json<{ event: { id: string } }>();
+
+      const players = await Promise.all([
+        makeMember(t.db),
+        makeMember(t.db),
+        makeMember(t.db),
+        makeMember(t.db),
+      ]);
+      for (const p of players) {
+        await putRsvpHttp(created.id, p.clerkUserId);
+      }
+
+      clock.set(at(24));
+      expect(await closeEvent(t.db, clock, created.id)).toBe(true);
+
+      const [closedRow] = await t.db.select().from(event).where(eq(event.id, created.id));
+      expect(closedRow?.status).toBe("closed");
+      expect(closedRow?.settledShareSek).toBe(50);
+      expect(
+        await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.eventId, created.id)),
+      ).toHaveLength(0);
+
+      const memberHistory = await loadMemberAttendanceHistory(t.db, players[0].id);
+      expect(memberHistory.items[0]?.why).toBe("Confirmed spot — free event (0 kr).");
+    });
+
+    it("<24h total-mode club event starts scheduled, confirms immediately, and charges + notifies at close (D6)", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const res = await send("POST", "/events", admin.clerkUserId, {
+        body: {
+          title: "Same Day Split",
+          startsAt: at(4).toISOString(),
+          endsAt: at(6).toISOString(),
+          capacity: 6,
+          adhocFee: 200,
+          adhocFeeMode: "total",
+        },
+      });
+      expect(res.status).toBe(201);
+      const { event: created } = await res.json<{ event: { id: string } }>();
+
+      const [beforeClose] = await t.db.select().from(event).where(eq(event.id, created.id));
+      expect(beforeClose?.status).toBe("scheduled");
+      expect(beforeClose?.allocationMode).toBe("instant");
+      expect(beforeClose?.closedProcessedAt).toBeNull();
+      expect(beforeClose?.rsvpCloseAt.toISOString()).toBe(at(4).toISOString());
+
+      const m1 = await makeMember(t.db);
+      const m2 = await makeMember(t.db);
+      const m3 = await makeMember(t.db);
+      for (const m of [m1, m2, m3]) {
+        const r = await putRsvpHttp(created.id, m.clerkUserId);
+        expect(r.status).toBe(200);
+        expect(await r.json<{ rsvp: { status: string } }>()).toMatchObject({
+          rsvp: { status: "confirmed" },
+        });
+      }
+      // Confirmed immediately, zero ledger entries before close.
+      expect(
+        await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.eventId, created.id)),
+      ).toHaveLength(0);
+
+      // Advance clock to startsAt (rsvpCloseAt) -> close charges ceil(200/3) = 67 kr each and notifies pre-confirmed attendees.
+      clock.set(at(4));
+      expect(await closeEvent(t.db, clock, created.id)).toBe(true);
+
+      const [afterClose] = await t.db.select().from(event).where(eq(event.id, created.id));
+      expect(afterClose?.status).toBe("closed");
+      expect(afterClose?.settledShareSek).toBe(67);
+
+      const entries = await t.db
+        .select()
+        .from(ledgerEntry)
+        .where(eq(ledgerEntry.eventId, created.id));
+      expect(entries).toHaveLength(3);
+      expect(entries.every((x) => x.amountSek === 67)).toBe(true);
+
+      const closeNotifs = (await t.db.select().from(notification)).filter((n) =>
+        n.idempotencyKey.startsWith(`close-notify:${created.id}:`),
+      );
+      expect(closeNotifs).toHaveLength(3);
+      expect(
+        closeNotifs.every(
+          (n) => n.body === "You were charged 67 kr for your share of Same Day Split.",
+        ),
+      ).toBe(true);
     });
   });
 });

@@ -333,4 +333,93 @@ describe("one-off events (S3.3)", () => {
       403,
     );
   });
+
+  it("GET /events/oneoff/options returns feeModes alongside canSetFee, series, and members", async () => {
+    const m = await makeMember(t.db, { displayName: "Regular" });
+    const a = await makeMember(t.db, { role: "admin", displayName: "Admin" });
+
+    const getOptions = (clerkUserId: string) =>
+      app().request(
+        "/events/oneoff/options",
+        { headers: { [TEST_IDENTITY_HEADER]: clerkUserId } },
+        testEnv,
+      );
+
+    const expectedFeeModes = [
+      { value: "per_person", label: "Each attendee pays" },
+      {
+        value: "total",
+        label: "Split total cost",
+        hints: {
+          club: "Each attendee's share is billed through BOLT HQ when RSVPs close.",
+          member: "The split is shown for information. You collect the money outside the app.",
+        },
+      },
+    ];
+
+    const mRes = await getOptions(m.clerkUserId);
+    expect(mRes.status).toBe(200);
+    expect(await mRes.json()).toMatchObject({
+      canSetFee: false,
+      feeModes: expectedFeeModes,
+    });
+
+    const aRes = await getOptions(a.clerkUserId);
+    expect(aRes.status).toBe(200);
+    expect(await aRes.json()).toMatchObject({
+      canSetFee: true,
+      feeModes: expectedFeeModes,
+    });
+  });
+
+  it("POST /events accepts adhocFeeMode, defaults to per_person, rejects total with fee < 1, and starts <24h total club events scheduled", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const m = await makeMember(t.db);
+
+    const def = await create(admin.clerkUserId, { adhocFee: 100 });
+    expect(def.res.status).toBe(201);
+    expect(await row(def.body.event!.id)).toMatchObject({
+      adhocFeeMode: "per_person",
+      settledShareSek: null,
+    });
+
+    const badZero = await create(admin.clerkUserId, { adhocFeeMode: "total", adhocFee: 0 });
+    expect(badZero.res.status).toBe(400);
+    expect(badZero.body.error).toBe("invalid_body");
+
+    const badOmittedFee = await create(admin.clerkUserId, { adhocFeeMode: "total" });
+    expect(badOmittedFee.res.status).toBe(400);
+
+    const badMode = await create(admin.clerkUserId, { adhocFeeMode: "invalid", adhocFee: 100 });
+    expect(badMode.res.status).toBe(400);
+
+    const memberTotal = await create(m.clerkUserId, { adhocFeeMode: "total", adhocFee: 200 });
+    expect(memberTotal.res.status).toBe(201);
+    expect(await row(memberTotal.body.event!.id)).toMatchObject({
+      kind: "member_oneoff",
+      adhocFee: 200,
+      adhocFeeMode: "total",
+      settledShareSek: null,
+      status: "scheduled",
+    });
+
+    const clubTotalUnder24h = await create(admin.clerkUserId, {
+      startsAt: at(3),
+      endsAt: at(5),
+      adhocFee: 200,
+      adhocFeeMode: "total",
+    });
+    expect(clubTotalUnder24h.res.status).toBe(201);
+    const saved = await row(clubTotalUnder24h.body.event!.id);
+    expect(saved).toMatchObject({
+      kind: "admin_oneoff",
+      adhocFee: 200,
+      adhocFeeMode: "total",
+      settledShareSek: null,
+      allocationMode: "instant",
+      status: "scheduled",
+      closedProcessedAt: null,
+    });
+    expect(saved.rsvpCloseAt.toISOString()).toBe(at(3));
+  });
 });

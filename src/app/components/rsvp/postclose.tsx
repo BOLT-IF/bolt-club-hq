@@ -192,7 +192,8 @@ export function PostCloseRsvpPanel({ event }: SlotProps) {
   const freeSpots = state?.freeSpots ?? 0;
   const waitlistCount = state?.waitlistCount ?? 0;
   const maxGuests = event.maxGuestsPerMember;
-  const paidEvent = event.kind !== "member_oneoff" && event.adhocFee > 0;
+  const seatFee = event.adhocFeeMode === "total" ? (event.settledShareSek ?? 0) : event.adhocFee;
+  const paidEvent = event.kind !== "member_oneoff" && seatFee > 0;
   const instantPaid = event.allocationMode === "instant";
 
   return (
@@ -320,7 +321,7 @@ export function PostCloseRsvpPanel({ event }: SlotProps) {
         title="Late cancel RSVP?"
         description={[
           paidEvent
-            ? `Your ${String(event.adhocFee)} kr charge stands unless your spot is refilled.`
+            ? `Your ${String(seatFee)} kr charge stands unless your spot is refilled.`
             : "Your spot will be given to the next person.",
           rsvp && rsvp.guests.length > 0 ? "Your guests will also be cancelled." : "",
         ]

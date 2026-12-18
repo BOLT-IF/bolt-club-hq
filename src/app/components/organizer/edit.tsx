@@ -1,6 +1,7 @@
-import { useRef, useState, type SyntheticEvent } from "react";
+import { useRef, useState, type KeyboardEvent, type SyntheticEvent } from "react";
 
 import { ApiError, apiFetch, newIdempotencyKey } from "../../api/client";
+import type { AdhocFeeMode } from "../../api/events";
 import type { SlotProps } from "../../routes/events/slots";
 import { stockholmInputToUtc, utcToStockholmInput } from "../../routes/events/new/stockholm";
 import { Button, ConfirmDialog, StatusChip } from "../ui";
@@ -33,6 +34,7 @@ export function EventEditPanel({ event, viewer }: SlotProps) {
   const [startsLocal, setStartsLocal] = useState(() => utcToStockholmInput(event.startsAt));
   const [endsLocal, setEndsLocal] = useState(() => utcToStockholmInput(event.endsAt));
   const [fee, setFee] = useState(String(event.adhocFee));
+  const [feeMode, setFeeMode] = useState<AdhocFeeMode>(event.adhocFeeMode ?? "per_person");
 
   const [saving, setSaving] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -43,13 +45,45 @@ export function EventEditPanel({ event, viewer }: SlotProps) {
 
   const saveKeyRef = useRef<string>(newIdempotencyKey());
   const cancelKeyRef = useRef<string>(newIdempotencyKey());
+  const perPersonRadioRef = useRef<HTMLButtonElement>(null);
+  const totalRadioRef = useRef<HTMLButtonElement>(null);
 
   if (!viewer.canManage || event.readOnly || event.status === "cancelled") {
     return null;
   }
 
   const isClosed = event.status === "closed";
-  const feeLocked = isClosed || event.kind === "member_oneoff";
+  const isOneoff = event.kind !== "series";
+  const isTotalMode = isOneoff && feeMode === "total";
+  const feeLocked = isClosed;
+
+  const selectFeeMode = (next: AdhocFeeMode, moveFocus = false) => {
+    if (feeLocked) return;
+    setFeeMode(next);
+    if (next === "per_person") {
+      setFee((current) => (current.trim() === "" ? "0" : current));
+      if (moveFocus) perPersonRadioRef.current?.focus();
+    } else {
+      setFee((current) => {
+        const n = Number(current.trim());
+        return current.trim() === "0" || !Number.isFinite(n) || n <= 0 ? "" : current;
+      });
+      if (moveFocus) totalRadioRef.current?.focus();
+    }
+  };
+
+  const onFeeModeKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
+    if (feeLocked) return;
+    if (
+      e.key === "ArrowLeft" ||
+      e.key === "ArrowRight" ||
+      e.key === "ArrowUp" ||
+      e.key === "ArrowDown"
+    ) {
+      e.preventDefault();
+      selectFeeMode(feeMode === "per_person" ? "total" : "per_person", true);
+    }
+  };
 
   if (cancelledDone) {
     return (
@@ -89,9 +123,15 @@ export function EventEditPanel({ event, viewer }: SlotProps) {
       return;
     }
 
-    const parsedFee = Number(fee);
-    if (!feeLocked && (!Number.isInteger(parsedFee) || parsedFee < 0)) {
-      setError("Fee must be a whole number of kronor (0 or more).");
+    const feeTrimmed = fee.trim();
+    const parsedFee = feeTrimmed === "" ? NaN : Number(feeTrimmed);
+    const minFee = isTotalMode ? 1 : 0;
+    if (!feeLocked && (!Number.isInteger(parsedFee) || parsedFee < minFee)) {
+      setError(
+        isTotalMode
+          ? "Total cost must be a whole number of kronor (1 or more)."
+          : "Fee must be a whole number of kronor (0 or more).",
+      );
       return;
     }
 
@@ -103,6 +143,9 @@ export function EventEditPanel({ event, viewer }: SlotProps) {
     };
     if (!feeLocked) {
       body.adhocFee = parsedFee;
+      if (isOneoff) {
+        body.adhocFeeMode = feeMode;
+      }
     }
 
     setSaving(true);
@@ -251,16 +294,64 @@ export function EventEditPanel({ event, viewer }: SlotProps) {
           </div>
         </div>
 
+        {isOneoff ? (
+          <div className="bcq-event-edit__field">
+            <span className="bcq-event-edit__label" id="edit-cost-mode-label">
+              Cost Mode
+            </span>
+            <div
+              className="bcq-event-edit__segmented"
+              role="radiogroup"
+              aria-labelledby="edit-cost-mode-label"
+            >
+              <button
+                ref={perPersonRadioRef}
+                type="button"
+                role="radio"
+                aria-checked={feeMode === "per_person"}
+                tabIndex={feeMode === "per_person" ? 0 : -1}
+                disabled={feeLocked}
+                className="bcq-event-edit__segmented-btn"
+                onClick={() => {
+                  selectFeeMode("per_person");
+                }}
+                onKeyDown={onFeeModeKeyDown}
+              >
+                Each attendee pays
+              </button>
+              <button
+                ref={totalRadioRef}
+                type="button"
+                role="radio"
+                aria-checked={feeMode === "total"}
+                tabIndex={feeMode === "total" ? 0 : -1}
+                disabled={feeLocked}
+                className="bcq-event-edit__segmented-btn"
+                onClick={() => {
+                  selectFeeMode("total");
+                }}
+                onKeyDown={onFeeModeKeyDown}
+              >
+                Split total cost
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         <div className="bcq-event-edit__field">
           <label className="bcq-event-edit__label" htmlFor="edit-event-fee">
-            Drop-In Fee (kr)
+            {isTotalMode
+              ? "Total Cost (kr)"
+              : event.kind === "member_oneoff"
+                ? "Estimated Cost (kr)"
+                : "Drop-In Fee (kr)"}
           </label>
           <input
             id="edit-event-fee"
             className="bcq-event-edit__input bcq-tabular-nums"
             type="number"
             inputMode="numeric"
-            min={0}
+            min={isTotalMode ? 1 : 0}
             step={1}
             value={fee}
             onChange={(e) => {
@@ -268,6 +359,13 @@ export function EventEditPanel({ event, viewer }: SlotProps) {
             }}
             disabled={feeLocked}
           />
+          {!isClosed && isTotalMode ? (
+            <p className="bcq-event-edit__hint">
+              {event.kind === "member_oneoff"
+                ? "The split is shown for information. You collect the money outside the app."
+                : "Each attendee's share is billed through BOLT HQ when RSVPs close."}
+            </p>
+          ) : null}
           {isClosed ? (
             <p className="bcq-event-edit__hint">
               Fee cannot change after close. Changing date, time, or location notifies participants

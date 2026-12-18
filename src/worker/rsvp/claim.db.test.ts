@@ -261,4 +261,58 @@ describe("claim-a-spot (S4.4b)", () => {
     expect(res.status).toBe(409);
     expect(await res.json<{ error: string }>()).toEqual({ error: "event_ended" });
   });
+
+  it("charges settledShareSek (not adhocFee) and reverses host's share on total-mode claim", async () => {
+    const e = await addEvent({
+      kind: "admin_oneoff",
+      seriesId: null,
+      title: "Split Claim",
+      capacity: 2,
+      adhocFee: 200,
+      adhocFeeMode: "total",
+    });
+    const host = await makeMember(t.db);
+    const other = await makeMember(t.db);
+    const wait = await makeMember(t.db);
+
+    await send("PUT", `/events/${e.id}/rsvp`, host.clerkUserId, { body: { guests: [] } });
+    clock.advance(1000);
+    await send("PUT", `/events/${e.id}/rsvp`, other.clerkUserId, { body: { guests: [] } });
+    clock.advance(1000);
+    await send("PUT", `/events/${e.id}/rsvp`, wait.clerkUserId, { body: { guests: [] } });
+
+    clock.set(at(25));
+    await closeEvent(t.db, clock, e.id);
+    // 200 / 2 confirmed = 100 kr settled share.
+    expect(
+      (await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.memberId, host.id)))[0]
+        ?.amountSek,
+    ).toBe(100);
+
+    clock.set(at(46)); // inside cutoff -> wait becomes offered
+    await send("POST", `/events/${e.id}/rsvp/late-cancel`, host.clerkUserId, { body: {} });
+
+    const claimRes = await send("POST", `/events/${e.id}/claim`, wait.clerkUserId, { body: {} });
+    expect(claimRes.status).toBe(200);
+
+    const waitEntries = await t.db
+      .select()
+      .from(ledgerEntry)
+      .where(eq(ledgerEntry.memberId, wait.id));
+    expect(waitEntries.reduce((s, x) => s + x.amountSek, 0)).toBe(100);
+
+    const hostEntries = await t.db
+      .select()
+      .from(ledgerEntry)
+      .where(eq(ledgerEntry.memberId, host.id));
+    expect(hostEntries.reduce((s, x) => s + x.amountSek, 0)).toBe(0);
+
+    const hostNotes = await t.db
+      .select()
+      .from(notification)
+      .where(eq(notification.memberId, host.id));
+    expect(hostNotes.find((n) => n.title === "Spot refilled")?.body).toContain(
+      "your 100 kr charge was reversed.",
+    );
+  });
 });

@@ -75,4 +75,38 @@ describe("migrations", () => {
       "poll_id",
     ]);
   });
+
+  it("0014_event_fee_mode defaults adhoc_fee_mode to per_person, settled_share_sek to NULL, and enforces check constraint", async () => {
+    await t.db.execute(sql`
+      insert into member (id, clerk_user_id, email, display_name, payment_ref, role, status)
+      values ('mem_mig14', 'clk_mig14', 'mig14@example.com', 'Mig 14', 'BC-MIG14', 'admin', 'active')
+    `);
+    await t.db.execute(sql`
+      insert into event (
+        id, kind, created_by, title, format, starts_at, ends_at, capacity,
+        adhoc_fee, rsvp_close_at, allocation_mode, share_slug
+      ) values (
+        'evt_mig14_default', 'admin_oneoff', 'mem_mig14', 'Default Mode', 'Open',
+        '2027-04-02T18:00:00Z', '2027-04-02T19:30:00Z', 12,
+        100, '2027-04-01T18:00:00Z', 'tiered', 'mig14-default'
+      )
+    `);
+    const rows = await t.db.execute<{ adhoc_fee_mode: string; settled_share_sek: number | null }>(
+      sql`select adhoc_fee_mode, settled_share_sek from event where id = 'evt_mig14_default'`,
+    );
+    expect(rows.rows).toEqual([{ adhoc_fee_mode: "per_person", settled_share_sek: null }]);
+
+    await expect(
+      t.db.execute(sql`
+        insert into event (
+          id, kind, created_by, title, format, starts_at, ends_at, capacity,
+          adhoc_fee, adhoc_fee_mode, rsvp_close_at, allocation_mode, share_slug
+        ) values (
+          'evt_mig14_bad', 'admin_oneoff', 'mem_mig14', 'Bad Mode', 'Open',
+          '2027-04-02T18:00:00Z', '2027-04-02T19:30:00Z', 12,
+          200, 'bogus', '2027-04-01T18:00:00Z', 'tiered', 'mig14-bad'
+        )
+      `),
+    ).rejects.toThrow();
+  });
 });

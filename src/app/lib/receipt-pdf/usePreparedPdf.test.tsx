@@ -2,6 +2,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ReceiptPdfError } from "./errors";
 import { ONE_LINE_FIXTURE } from "./golden/fixtures";
 
 const drawReceiptPdf = vi.fn<(s: unknown) => Promise<Uint8Array>>();
@@ -30,20 +31,39 @@ describe("usePreparedPdf", () => {
     expect(result.current.filename).toBe("kvitto-20270001-Åsa-Öberg.pdf");
   });
 
-  it("reports an error, and retry draws again", async () => {
-    drawReceiptPdf.mockRejectedValueOnce(new Error("boom")).mockResolvedValue(new Uint8Array([9]));
+  it("reports an error, preserves errorCode for ReceiptPdfError, and retry draws again", async () => {
+    drawReceiptPdf
+      .mockRejectedValueOnce(new ReceiptPdfError("receipt_asset_unavailable", "v1/logo.png (404)"))
+      .mockResolvedValue(new Uint8Array([9]));
     const { result } = renderHook(() => usePreparedPdf(ONE_LINE_FIXTURE));
     await waitFor(() => {
       expect(result.current.status).toBe("error");
     });
+    expect(result.current.errorCode).toBe("receipt_asset_unavailable");
+    const firstRetry = result.current.retry;
     act(() => {
       result.current.retry();
     });
     expect(result.current.status).toBe("preparing");
+    expect(result.current.errorCode).toBeNull();
+    expect(result.current.retry).toBe(firstRetry);
     await waitFor(() => {
       expect(result.current.status).toBe("ready");
     });
+    expect(result.current.errorCode).toBeNull();
     expect(drawReceiptPdf).toHaveBeenCalledTimes(2);
+  });
+
+  it("sets errorCode to null and logs error name for unexpected non-domain errors", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    drawReceiptPdf.mockRejectedValueOnce(new TypeError("boom"));
+    const { result } = renderHook(() => usePreparedPdf(ONE_LINE_FIXTURE));
+    await waitFor(() => {
+      expect(result.current.status).toBe("error");
+    });
+    expect(result.current.errorCode).toBeNull();
+    expect(errSpy).toHaveBeenCalledWith("Failed to prepare receipt PDF", "TypeError");
+    errSpy.mockRestore();
   });
 
   it("does not redraw when re-rendered with an equal snapshot object", async () => {

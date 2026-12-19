@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { savePdf } from "./savePdf";
+import { isTouchPrimary, savePdf } from "./savePdf";
 
 const bytes = new Uint8Array([37, 80, 68, 70]);
 const filename = "kvitto-20270001-Anna-Andersson.pdf";
@@ -105,5 +105,56 @@ describe("savePdf", () => {
     const share = vi.fn().mockRejectedValue(new DOMException("denied", "NotAllowedError"));
     setup({ canShare: true, coarse: true, share });
     await expect(savePdf(bytes, filename)).rejects.toThrow("denied");
+  });
+
+  it("falls back to download when navigator.canShare is missing", async () => {
+    const share = vi.fn();
+    const { click } = setup({ canShare: true, coarse: true, share });
+    Reflect.deleteProperty(navigator, "canShare");
+    await expect(savePdf(bytes, filename)).resolves.toBe("downloaded");
+    expect(share).not.toHaveBeenCalled();
+    expect(click).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to download when navigator.canShare is not a function", async () => {
+    const share = vi.fn();
+    const { click } = setup({ canShare: true, coarse: true, share });
+    Object.defineProperty(navigator, "canShare", { configurable: true, value: true });
+    await expect(savePdf(bytes, filename)).resolves.toBe("downloaded");
+    expect(share).not.toHaveBeenCalled();
+    expect(click).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to download when navigator.canShare throws", async () => {
+    const share = vi.fn();
+    const { click } = setup({ canShare: true, coarse: true, share });
+    Object.defineProperty(navigator, "canShare", {
+      configurable: true,
+      value: vi.fn(() => {
+        throw new TypeError("unsupported");
+      }),
+    });
+    await expect(savePdf(bytes, filename)).resolves.toBe("downloaded");
+    expect(share).not.toHaveBeenCalled();
+    expect(click).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("isTouchPrimary", () => {
+  it("returns true for coarse pointers and false for fine pointers or missing matchMedia", () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({ matches: query.includes("coarse") })),
+    );
+    expect(isTouchPrimary()).toBe(true);
+
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn(() => ({ matches: false })),
+    );
+    expect(isTouchPrimary()).toBe(false);
+
+    vi.stubGlobal("matchMedia", undefined);
+    expect(isTouchPrimary()).toBe(false);
   });
 });

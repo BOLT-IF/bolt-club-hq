@@ -1,3 +1,17 @@
+/** True on touch-primary devices (phones/tablets), where the OS share sheet is preferred. */
+export function isTouchPrimary(): boolean {
+  return typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+}
+
+function canShareFile(file: File): boolean {
+  if (typeof navigator.canShare !== "function") return false;
+  try {
+    return navigator.canShare({ files: [file] });
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Hand a finished PDF to the user (plan §7.4). Call it synchronously from the tap handler with
  * bytes that are already prepared (`usePreparedPdf`): iOS rejects `navigator.share` when too much
@@ -9,9 +23,8 @@ export async function savePdf(
   filename: string,
 ): Promise<"shared" | "downloaded" | "cancelled"> {
   const file = new File([bytes as BlobPart], filename, { type: "application/pdf" });
-  const touchPrimary = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 
-  if (touchPrimary && "canShare" in navigator && navigator.canShare({ files: [file] })) {
+  if (isTouchPrimary() && canShareFile(file)) {
     try {
       await navigator.share({ files: [file], title: filename.replace(/\.pdf$/, "") });
       return "shared";

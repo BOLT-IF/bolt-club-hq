@@ -67,7 +67,7 @@ describe("parsePayerCsv", () => {
 
   it("parses UTF-8 BOM, semicolon delimiter, and normalized headers", () => {
     const csv = [
-      "\uFEFFE-mail; Street_Address ; Person-Nummer ",
+      "\uFEFFE-mail; _Address_ ; Person-Nummer ",
       "ANNA@example.com;Storgatan 1, 111 22 Stockholm;19811218-9876",
       "bo@example.com;;",
     ].join("\r\n");
@@ -120,11 +120,9 @@ describe("parsePayerCsv", () => {
   });
 
   it("reports unknown emails and erased member emails", () => {
-    const csv = [
-      "email,address,personnummer",
-      "nobody@example.com,,",
-      "gone@example.com,,",
-    ].join("\n");
+    const csv = ["email,address,personnummer", "nobody@example.com,,", "gone@example.com,,"].join(
+      "\n",
+    );
     const res = parsePayerCsv(csv, MEMBERS, ISSUED_ON);
     expect(res.fileErrors).toEqual([]);
     expect(res.rowErrors).toHaveLength(2);
@@ -135,11 +133,7 @@ describe("parsePayerCsv", () => {
   });
 
   it("reports duplicate emails (case-insensitive)", () => {
-    const csv = [
-      "email,address",
-      "anna@example.com,First",
-      "ANNA@example.com,Second",
-    ].join("\n");
+    const csv = ["email,address", "anna@example.com,First", "ANNA@example.com,Second"].join("\n");
     const res = parsePayerCsv(csv, MEMBERS, ISSUED_ON);
     expect(res.rowErrors).toHaveLength(1);
     expect(res.rowErrors[0]?.line).toBe(3);
@@ -276,7 +270,13 @@ describe("classifyReviewRow", () => {
   it("classifies ready, already receipted, nothing to receipt, and errors", () => {
     const ready = classifyReviewRow(
       member,
-      { memberId: "m1", email: "anna@example.com", address: "Street 1", personnummer: null, line: 2 },
+      {
+        memberId: "m1",
+        email: "anna@example.com",
+        address: "Street 1",
+        personnummer: null,
+        line: 2,
+      },
       new Set(["m1"]),
       { ok: true, preview },
     );

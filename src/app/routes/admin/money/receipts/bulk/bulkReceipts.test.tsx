@@ -82,11 +82,18 @@ const RECIPIENT = {
   reference: "Kassör",
 };
 
-function makePreview(memberId: string, name: string, totalSek: number, hash = "h1"): ReceiptPreview {
+function makePreview(
+  memberId: string,
+  name: string,
+  totalSek: number,
+  hash = "h1",
+): ReceiptPreview {
   return {
     ref: { kind: "term", key: "t_spring_27" },
     periodLabel: "Vårtermin 2027",
-    lines: [{ description: "Terminsavgift", unitPriceSek: totalSek, quantity: 1, sumSek: totalSek }],
+    lines: [
+      { description: "Terminsavgift", unitPriceSek: totalSek, quantity: 1, sumSek: totalSek },
+    ],
     totalSek,
     previewHash: `${hash}-${memberId}`,
     alreadyOnReceipts: [],
@@ -110,7 +117,9 @@ function makeSnapshot(
     periodLabel: "Vårtermin 2027",
     payer: { name, address, personnummer },
     recipient: RECIPIENT,
-    lines: [{ description: "Terminsavgift", unitPriceSek: totalSek, quantity: 1, sumSek: totalSek }],
+    lines: [
+      { description: "Terminsavgift", unitPriceSek: totalSek, quantity: 1, sumSek: totalSek },
+    ],
     totalSek,
     layoutVersion: 1,
     status: "active",
@@ -119,7 +128,7 @@ function makeSnapshot(
 
 function renderPage(flags = { money: true, receipts: true }) {
   return render(
-    <FeatureFlagsProvider value={flags}>
+    <FeatureFlagsProvider flags={flags}>
       <ToastProvider>
         <BulkReceiptsPage />
       </ToastProvider>
@@ -183,18 +192,21 @@ describe("BulkReceiptsPage", () => {
     });
 
     renderPage();
-    const select = await screen.findByLabelText(/Period/i);
+    const select = await screen.findByRole("combobox", { name: "Period" });
     expect((select as HTMLSelectElement).value).toBe("t_spring_27");
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
     const textarea = await screen.findByLabelText(/Paste CSV/i);
     fireEvent.change(textarea, {
-      target: { value: "email,personnummer\nunknown@example.com,bad-pnr" },
+      target: { value: "email,personnummer\nunknown@example.com,\nanna@example.com,bad-pnr" },
     });
 
-    expect(await screen.findByText(/unknown@example\.com/i)).toBeTruthy();
-    expect(screen.getByText(/personnummer/i)).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Continue to Review" }) as HTMLButtonElement).disabled).toBe(true);
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText(/unknown@example\.com/i)).toBeTruthy();
+    expect(within(alert).getByText(/personnummer/i)).toBeTruthy();
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Continue to Review" }).disabled,
+    ).toBe(true);
 
     // Fixing CSV re-enables Continue to Review
     fireEvent.change(textarea, {
@@ -202,7 +214,7 @@ describe("BulkReceiptsPage", () => {
     });
     await waitFor(() => {
       expect(
-        (screen.getByRole("button", { name: "Continue to Review" }) as HTMLButtonElement).disabled,
+        screen.getByRole<HTMLButtonElement>("button", { name: "Continue to Review" }).disabled,
       ).toBe(false);
     });
   });
@@ -284,21 +296,29 @@ describe("BulkReceiptsPage", () => {
     let m2PreviewVersion = 1;
 
     configureApiClient({
-      fetch: async (url, init) => {
-        if (url.endsWith("/terms")) return json(200, { terms: TERMS });
+      fetch: (url, init) => {
+        if (url.endsWith("/terms")) return Promise.resolve(json(200, { terms: TERMS }));
         if (url.endsWith("/admin/members")) {
-          return json(200, { members: MEMBERS.slice(0, 4) });
+          return Promise.resolve(json(200, { members: MEMBERS.slice(0, 4) }));
         }
         if (url.includes("/admin/receipts?")) {
-          return json(200, { receipts: [], needsReviewCount: 0 });
+          return Promise.resolve(json(200, { receipts: [], needsReviewCount: 0 }));
         }
         if (url.includes("/receipts/preview?")) {
-          if (url.includes("/m1/")) return json(200, makePreview("m1", "Anna Andersson", 1200));
-          if (url.includes("/m2/")) {
-            return json(200, makePreview("m2", "Bo Berg", 800, `v${String(m2PreviewVersion)}`));
+          if (url.includes("/m1/")) {
+            return Promise.resolve(json(200, makePreview("m1", "Anna Andersson", 1200)));
           }
-          if (url.includes("/m3/")) return json(200, makePreview("m3", "Carin Carlsson", 600));
-          if (url.includes("/m4/")) return json(200, makePreview("m4", "David Dahl", 400));
+          if (url.includes("/m2/")) {
+            return Promise.resolve(
+              json(200, makePreview("m2", "Bo Berg", 800, `v${String(m2PreviewVersion)}`)),
+            );
+          }
+          if (url.includes("/m3/")) {
+            return Promise.resolve(json(200, makePreview("m3", "Carin Carlsson", 600)));
+          }
+          if (url.includes("/m4/")) {
+            return Promise.resolve(json(200, makePreview("m4", "David Dahl", 400)));
+          }
         }
         if (init?.method === "POST" && url.includes("/admin/members/")) {
           const match = /\/admin\/members\/([^/]+)\/receipts$/.exec(url);
@@ -309,51 +329,62 @@ describe("BulkReceiptsPage", () => {
           issueCalls.push({ memberId, key, body });
 
           if (memberId === "m1") {
-            return json(
-              201,
-              makeSnapshot("m1", "Anna Andersson", "20270001", 1200, "Storgatan 1", "19811218-9876"),
+            return Promise.resolve(
+              json(
+                201,
+                makeSnapshot(
+                  "m1",
+                  "Anna Andersson",
+                  "20270001",
+                  1200,
+                  "Storgatan 1",
+                  "19811218-9876",
+                ),
+              ),
             );
           }
           if (memberId === "m2") {
             if (failM2Once) {
               failM2Once = false;
               m2PreviewVersion = 2;
-              return json(409, { error: "preview_stale" });
+              return Promise.resolve(json(409, { error: "preview_stale" }));
             }
-            return json(201, makeSnapshot("m2", "Bo Berg", "20270002", 800));
+            return Promise.resolve(json(201, makeSnapshot("m2", "Bo Berg", "20270002", 800)));
           }
           if (memberId === "m3") {
-            return json(201, makeSnapshot("m3", "Carin Carlsson", "20270003", 600), {
-              "Idempotent-Replayed": "true",
-            });
+            return Promise.resolve(
+              json(201, makeSnapshot("m3", "Carin Carlsson", "20270003", 600), {
+                "Idempotent-Replayed": "true",
+              }),
+            );
           }
           if (memberId === "m4") {
-            return json(410, {
-              error: "receipt_not_active",
-              status: "voided",
-              voidReason: "Duplicate",
-            });
+            return Promise.resolve(
+              json(410, {
+                error: "receipt_not_active",
+                status: "voided",
+                voidReason: "Duplicate",
+              }),
+            );
           }
         }
-        return json(404, { error: "not_found" });
+        return Promise.resolve(json(404, { error: "not_found" }));
       },
     });
 
     // Capture ZIP download blob & filename
     let capturedBlob: Blob | null = null;
     let capturedFilename = "";
-    const origCreateObjectURL = URL.createObjectURL;
-    const origRevokeObjectURL = URL.revokeObjectURL;
-    URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+    const createUrlSpy = vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
       capturedBlob = blob as Blob;
       return "blob:mock-zip";
     });
-    URL.revokeObjectURL = vi.fn();
-    const clickSpy = vi
-      .spyOn(HTMLAnchorElement.prototype, "click")
-      .mockImplementation(function (this: HTMLAnchorElement) {
-        capturedFilename = this.download;
-      });
+    const revokeUrlSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      capturedFilename = this.download;
+    });
 
     try {
       renderPage();
@@ -395,8 +426,9 @@ describe("BulkReceiptsPage", () => {
       // Retry Failed re-previews m2 (getting fresh hash) and retries m2 and m4 with same deterministic keys
       issueCalls.length = 0;
       fireEvent.click(screen.getByRole("button", { name: "Retry Failed" }));
+      const retryTable = await screen.findByRole("table");
       await waitFor(() => {
-        expect(within(resultsTable).getByText("20270002")).toBeTruthy();
+        expect(within(retryTable).getByText("20270002")).toBeTruthy();
       });
       expect(issueCalls.map((c) => c.key)).toEqual([
         "bulk-receipt:term:t_spring_27:m2",
@@ -420,10 +452,14 @@ describe("BulkReceiptsPage", () => {
         receiptFilename(makeSnapshot("m3", "Carin Carlsson", "20270003", 600)),
       ].sort();
       expect(Object.keys(unzipped).sort()).toEqual(expectedNames);
-      expect(new TextDecoder().decode(unzipped[expectedNames[0]!]!)).toContain("%PDF-1.4 20270001");
+      const firstName = expectedNames[0];
+      expect(firstName).toBeDefined();
+      const firstFile = firstName ? unzipped[firstName] : undefined;
+      expect(firstFile).toBeDefined();
+      expect(new TextDecoder().decode(firstFile)).toContain("%PDF-1.4 20270001");
     } finally {
-      URL.createObjectURL = origCreateObjectURL;
-      URL.revokeObjectURL = origRevokeObjectURL;
+      createUrlSpy.mockRestore();
+      revokeUrlSpy.mockRestore();
       clickSpy.mockRestore();
     }
   });

@@ -53,6 +53,8 @@ export interface IdempotencyOptions extends ResponseOptions<Parameters<Middlewar
 
 const HEADER = "Idempotency-Key";
 const MAX_KEY_LENGTH = 255;
+/** Internal response header telling the middleware to release the claim instead of caching it. */
+export const SKIP_IDEMPOTENCY_STORE_HEADER = "X-Internal-Idempotency-Skip-Store";
 
 /**
  * Requires an `Idempotency-Key` header on money and RSVP POSTs (PLAN §5.2 invariant 2).
@@ -135,14 +137,25 @@ export function idempotencyKeyMiddleware(options: IdempotencyOptions): Middlewar
       await release();
       return;
     }
+    // Replays answered from the domain DB after a lost record must not store the retry's hash.
+    if (c.res.headers.has(SKIP_IDEMPOTENCY_STORE_HEADER)) {
+      c.res.headers.delete(SKIP_IDEMPOTENCY_STORE_HEADER);
+      await release();
+      return;
+    }
 
-    const body = options.storeResponse
-      ? await options.storeResponse(c.res.clone())
-      : await c.res.clone().text();
-    await options.db
-      .update(idempotencyRecord)
-      .set({ responseBody: body, responseStatus: c.res.status })
-      .where(match);
+    try {
+      const body = options.storeResponse
+        ? await options.storeResponse(c.res.clone())
+        : await c.res.clone().text();
+      await options.db
+        .update(idempotencyRecord)
+        .set({ responseBody: body, responseStatus: c.res.status })
+        .where(match);
+    } catch (error) {
+      await release().catch(() => undefined);
+      throw error;
+    }
   };
 }
 

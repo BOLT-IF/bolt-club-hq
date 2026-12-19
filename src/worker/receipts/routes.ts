@@ -14,12 +14,15 @@ import { member, receipt } from "../../../db/schema";
 import {
   assertHasEntries,
   buildStatement,
+  indexMemberLedger,
+  isWellFormed,
   listPeriodOptions,
   memberReceiptedWithinCash,
   parsePeriodRef,
   receiptIssueDate,
-  reviewState,
+  reviewStateFromIndex,
   statementHash,
+  withinCashFromIndex,
 } from "../../domain/receipts";
 import type {
   AdminReceiptView,
@@ -30,7 +33,7 @@ import type {
 } from "../../domain/receipts/types";
 import { flagsFromEnv } from "../config/flags";
 import { contextMiddleware } from "../core/context";
-import { idempotent as createIdempotent } from "../core/idempotency";
+import { idempotent as createIdempotent, SKIP_IDEMPOTENCY_STORE_HEADER } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { Tx } from "../core/db/client";
 import type { AppEnv } from "../types";
@@ -47,21 +50,24 @@ import {
   activeEntriesOf,
   combineReview,
   entriesOf,
-  findReceiptForReply,
-  notActiveBody,
-  overCashDetail,
   findMember,
+  findReceiptForReply,
   issuedOn,
-  ledgerRowsOf,
+  ledgerSummaryRowsOf,
+  LIST_RECEIPT_COLUMNS,
   listItemOf,
   loadMemberData,
+  loadMemberInputInTx,
   loadRecipient,
+  notActiveBody,
+  overCashDetail,
   receiptsOfMember,
   replacementsOf,
   reviewDetailOf,
   reviewStates,
   snapshotOf,
   snapshotRead,
+  type ReceiptListRow,
   type ReceiptRow,
 } from "./read";
 import { issueReceipt, keepReceipt, receiptKeys, reissueReceipt, voidReceipt } from "./service";
@@ -120,14 +126,16 @@ const minYear = (c: Context<AppEnv>) => receiptIssueDate(c.var.clock.now()).year
 const idempotencyKeyOf = (c: Context<AppEnv>) => c.req.header("Idempotency-Key") ?? "";
 
 /** Status order for lists: active first, then replaced / voided; newest first within. */
-function byStatusThenNewest(a: ReceiptRow, b: ReceiptRow): number {
-  const rank = (r: ReceiptRow) => (r.status === "active" ? 0 : 1);
+function byStatusThenNewest(a: ReceiptListRow, b: ReceiptListRow): number {
+  const rank = (r: ReceiptListRow) => (r.status === "active" ? 0 : 1);
   return (
     rank(a) - rank(b) ||
     b.issuedAt.getTime() - a.issuedAt.getTime() ||
     (a.number < b.number ? 1 : a.number > b.number ? -1 : 0)
   );
 }
+
+const hasBadChars = (value: string): boolean => value.includes("\u0000") || !isWellFormed(value);
 
 // ---------------------------------------------------------------- shared handlers
 
@@ -142,14 +150,19 @@ async function preview(c: Context<AppEnv>, memberId: string): Promise<Response> 
   if (!data) throw new Refused(404, "member_not_found");
   // Shown before the member types anything: who must fix what (review of #234, fix 4).
   printableRecipient(data.extra);
-  const ref = parsePeriodRef(
-    c.req.query("kind") ?? "",
-    c.req.query("key") ?? "",
-    data.input.context,
-  );
+  const key = c.req.query("key") ?? "";
+  if (hasBadChars(key)) throw new Refused(400, "invalid_period");
+  const ref = parsePeriodRef(c.req.query("kind") ?? "", key, data.input.context);
   const statement = buildStatement(data.input, ref);
   printablePeriodLabel(statement.periodLabel);
   assertHasEntries(statement);
+  const withNew = [
+    ...data.activeEntries,
+    ...statement.entries.map((e) => ({ amountSek: e.receiptableSek })),
+  ];
+  if (!memberReceiptedWithinCash(data.input.rows, withNew).ok) {
+    throw new Refused(409, "over_cash");
+  }
   const body: ReceiptPreview = {
     ref,
     periodLabel: statement.periodLabel,
@@ -169,7 +182,7 @@ async function preview(c: Context<AppEnv>, memberId: string): Promise<Response> 
  */
 async function existingReply(c: Context<AppEnv>, idempotencyKey: string): Promise<Response | null> {
   const found = await findReceiptForReply(c.var.db, { idempotencyKey });
-  return found ? receiptReply(c, found.row, found.replacement) : null;
+  return found ? receiptReply(c, found.row, found.replacement, true) : null;
 }
 
 /** Replayed answer for a stored receipt: 201 snapshot while active, else 410 status only (⚑4). */
@@ -177,8 +190,10 @@ function receiptReply(
   c: Context<AppEnv>,
   row: ReceiptRow,
   replacement: { id: string; number: string } | undefined,
+  skipStore = false,
 ): Response {
   c.header("Idempotent-Replayed", "true");
+  if (skipStore) c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
   return row.status === "active"
     ? c.json(snapshotOf(row), 201)
     : c.json(notActiveBody(row, replacement), 410);
@@ -196,6 +211,7 @@ async function issue(c: Context<AppEnv>, memberId: string): Promise<Response> {
   // 1. One short read: ledger rows, context, active entries and the recipient block.
   const data = await loadMemberData(c.var.db, memberId, loadRecipient);
   if (!data) throw new Refused(404, "member_not_found");
+  if (data.member.status === "erased") throw new Refused(409, "member_erased");
   const recipient = data.extra;
   printableRecipient(recipient);
   // 2. Entries, lines and hash, recomputed by the server.
@@ -235,7 +251,7 @@ async function issue(c: Context<AppEnv>, memberId: string): Promise<Response> {
   );
   return result.created
     ? c.json(snapshotOf(result.row), 201)
-    : receiptReply(c, result.row, result.replacement);
+    : receiptReply(c, result.row, result.replacement, true);
 }
 
 /**
@@ -250,21 +266,26 @@ async function reissue(c: Context<AppEnv>, ownerId: string | null): Promise<Resp
   if (replay) return replay;
   const now = c.var.clock.now();
   const id = c.req.param("id") ?? "";
-  // One snapshot read: the old receipt, the recipient block, and the member's ledger rows and
-  // active entries for the over-cash guard.
+  // One snapshot read: check ownership and status before loading ledger/recipient rows.
   const found = await snapshotRead(c.var.db, async (tx) => {
     const [row] = await tx.select().from(receipt).where(eq(receipt.id, id));
-    if (!row) return null;
-    const rows = (await ledgerRowsOf(tx, [row.memberId])).get(row.memberId) ?? [];
+    if (!row || (ownerId !== null && row.memberId !== ownerId)) return null;
+    if (row.status !== "active") return { old: row, active: false as const };
+    const rows = (await ledgerSummaryRowsOf(tx, [row.memberId])).get(row.memberId) ?? [];
     const active = await activeEntriesOf(tx, row.memberId);
-    return { old: row, recipient: await loadRecipient(tx), cash: { rows, active } };
+    return {
+      old: row,
+      active: true as const,
+      recipient: await loadRecipient(tx),
+      cash: { rows, active },
+    };
   });
-  if (!found || (ownerId !== null && found.old.memberId !== ownerId)) {
+  if (!found) {
     throw new Refused(404, "receipt_not_found");
   }
-  const { old, recipient, cash } = found;
   const body = parseReissueBody(await jsonBody(c));
-  if (old.status !== "active") throw new Refused(409, "not_active");
+  if (!found.active) throw new Refused(409, "not_active");
+  const { old, recipient, cash } = found;
   printableRecipient(recipient);
   printablePeriodLabel(old.periodLabel, true);
   // Same guard as Keep As Is: an over-stated set of receipts can't be refreshed into a clean
@@ -290,7 +311,7 @@ async function reissue(c: Context<AppEnv>, ownerId: string | null): Promise<Resp
   );
   return result.created
     ? c.json(snapshotOf(result.row), 201)
-    : receiptReply(c, result.row, result.replacement);
+    : receiptReply(c, result.row, result.replacement, true);
 }
 
 /**
@@ -300,7 +321,7 @@ async function reissue(c: Context<AppEnv>, ownerId: string | null): Promise<Resp
  */
 async function listItems(
   c: Context<AppEnv>,
-  load: (tx: Tx) => Promise<{ rows: ReceiptRow[]; reviewRows: ReceiptRow[] }>,
+  load: (tx: Tx) => Promise<{ rows: ReceiptListRow[]; reviewRows: ReceiptListRow[] }>,
 ): Promise<{ items: ReceiptListItem[]; flagged: Set<string> }> {
   const { rows, reviewRows, names, entries, ledger, replacements } = await snapshotRead(
     c.var.db,
@@ -321,7 +342,7 @@ async function listItems(
           tx,
           active.map((r) => r.id),
         ),
-        ledger: await ledgerRowsOf(tx, [...new Set(active.map((r) => r.memberId))]),
+        ledger: await ledgerSummaryRowsOf(tx, [...new Set(active.map((r) => r.memberId))]),
         replacements: await replacementsOf(
           tx,
           loaded.rows.filter((r) => r.status === "replaced").map((r) => r.id),
@@ -405,6 +426,9 @@ receiptsRoutes.get("/admin/receipts", adminGuard, flagGate, async (c) => {
   const q = (c.req.query("q") ?? "").trim();
   const kind = c.req.query("kind");
   const key = c.req.query("key");
+  if (hasBadChars(q) || (key !== undefined && hasBadChars(key))) {
+    return c.json({ error: "invalid_query" }, 400);
+  }
   const where: SQL[] = [];
   if (status === "active" || status === "needs_review") where.push(eq(receipt.status, "active"));
   if (status === "replaced" || status === "voided") where.push(eq(receipt.status, status));
@@ -416,16 +440,20 @@ receiptsRoutes.get("/admin/receipts", adminGuard, flagGate, async (c) => {
     const match = or(ilike(receipt.number, like), ilike(member.displayName, like));
     if (match) where.push(match);
   }
+  const hasFilter = kind !== undefined || (key !== undefined && key !== "") || q !== "";
   const { items, flagged } = await listItems(c, async (tx) => {
     const rows = await tx
-      .select({ receipt })
+      .select(LIST_RECEIPT_COLUMNS)
       .from(receipt)
       .innerJoin(member, eq(member.id, receipt.memberId))
       .where(where.length === 0 ? undefined : and(...where))
       .orderBy(desc(receipt.issuedAt), desc(receipt.number));
     // needsReviewCount is club-wide whatever the filter, so every active receipt is reviewed.
-    const reviewRows = await tx.select().from(receipt).where(eq(receipt.status, "active"));
-    return { rows: rows.map((r) => r.receipt), reviewRows };
+    const reviewRows =
+      !hasFilter && (status === "all" || status === "active" || status === "needs_review")
+        ? rows
+        : await tx.select(LIST_RECEIPT_COLUMNS).from(receipt).where(eq(receipt.status, "active"));
+    return { rows, reviewRows };
   });
   const shown = status === "needs_review" ? items.filter((i) => i.needsReview) : items;
   // Needs review first, then active, then replaced/voided; newest first within (stable sort).
@@ -440,41 +468,34 @@ receiptsRoutes.get("/admin/receipts/:id", adminGuard, flagGate, async (c) => {
   const found = await snapshotRead(c.var.db, async (tx) => {
     const [row] = await tx.select().from(receipt).where(eq(receipt.id, id));
     if (!row) return null;
-    const [owner, issuer] = await Promise.all([
-      findMember(tx, row.memberId),
-      findMember(tx, row.issuedBy),
-    ]);
+    const owner = await findMember(tx, row.memberId);
+    const issuer = await findMember(tx, row.issuedBy);
     const replacement =
       row.status === "replaced" ? (await replacementsOf(tx, [row.id])).get(row.id) : undefined;
-    return { row, owner, issuer, replacement };
+    const reviewData = row.status === "active" ? await loadMemberInputInTx(tx, row.memberId) : null;
+    return { row, owner, issuer, replacement, reviewData };
   });
   if (!found) return c.json({ error: "receipt_not_found" }, 404);
-  const { row, owner, issuer, replacement } = found;
+  const { row, owner, issuer, replacement, reviewData } = found;
   let review: Pick<AdminReceiptView, "needsReview" | "stateHash" | "reviewDetail"> = {
     needsReview: false,
     stateHash: null,
     reviewDetail: [],
   };
-  if (row.status === "active") {
-    // One ledger read for the owner, in its own snapshot.
-    const data = await loadMemberData(c.var.db, row.memberId, (tx) => entriesOf(tx, [row.id]));
-    if (data) {
-      const state = await reviewState({
-        rows: data.input.rows,
-        entries: data.extra.get(row.id) ?? [],
-        reviewAckHash: row.reviewAckHash,
-      });
-      const cash = memberReceiptedWithinCash(data.input.rows, data.activeEntries);
-      const combined = combineReview(state, cash);
-      review = {
-        needsReview: combined.needsReview,
-        stateHash: state.stateHash,
-        reviewDetail: [
-          ...(cash.ok ? [] : [overCashDetail(cash)]),
-          ...(state.changed ? reviewDetailOf(state, data.input) : []),
-        ],
-      };
-    }
+  if (reviewData !== null) {
+    const index = indexMemberLedger(reviewData.input.rows);
+    const entries = reviewData.activeEntries.filter((e) => e.receiptId === row.id);
+    const state = await reviewStateFromIndex(index, entries, row.reviewAckHash);
+    const cash = withinCashFromIndex(index, reviewData.activeEntries);
+    const combined = combineReview(state, cash);
+    review = {
+      needsReview: combined.needsReview,
+      stateHash: state.stateHash,
+      reviewDetail: [
+        ...(cash.ok ? [] : [overCashDetail(cash)]),
+        ...(state.changed ? reviewDetailOf(state, reviewData.input) : []),
+      ],
+    };
   }
   const view: AdminReceiptView = {
     ...snapshotOf(row),
@@ -527,22 +548,11 @@ receiptsRoutes.post("/admin/receipts/:id/void", adminGuard, flagGate, idempotent
 receiptsRoutes.post("/admin/receipts/:id/keep", adminGuard, flagGate, idempotent, (c) =>
   respond(c, async () => {
     const stateHash = parseStateHash(await jsonBody(c));
-    const id = c.req.param("id");
-    const [row] = await c.var.db.select().from(receipt).where(eq(receipt.id, id));
-    if (!row) throw new Refused(404, "receipt_not_found");
-    if (row.status !== "active") throw new Refused(409, "not_active");
-    const data = await loadMemberData(c.var.db, row.memberId, (tx) => entriesOf(tx, [row.id]));
-    if (!data) throw new Refused(404, "receipt_not_found");
-    const state = await reviewState({
-      rows: data.input.rows,
-      entries: data.extra.get(row.id) ?? [],
-      reviewAckHash: row.reviewAckHash,
-    });
-    if (state.stateHash !== stateHash) throw new Refused(409, "review_state_changed");
-    if (!memberReceiptedWithinCash(data.input.rows, data.activeEntries).ok) {
-      throw new Refused(409, "over_cash");
-    }
-    await keepReceipt({ db: c.var.db, clock: c.var.clock, actor: requireActor(c) }, id, stateHash);
+    await keepReceipt(
+      { db: c.var.db, clock: c.var.clock, actor: requireActor(c) },
+      c.req.param("id"),
+      stateHash,
+    );
     return c.json({ needsReview: false }, 200);
   }),
 );

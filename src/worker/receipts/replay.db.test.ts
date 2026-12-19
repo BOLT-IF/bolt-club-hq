@@ -213,8 +213,12 @@ describe("idempotent replays of receipts POSTs", () => {
     const retry = await h.post("/me/receipts", body, m, "K-lost-2");
     expect(retry.status).toBe(201);
     expect(retry.headers.get("Idempotent-Replayed")).toBe("true");
+    expect(retry.headers.get("X-Internal-Idempotency-Skip-Store")).toBeNull();
     expect(await retry.json()).toEqual(snap);
     expect(await h.lastSeq(2027)).toBe(1);
+    expect(
+      await h.t.db.select().from(idempotencyRecord).where(eq(idempotencyRecord.key, "K-lost-2")),
+    ).toEqual([]);
 
     // Same for a reissue whose record was lost.
     const reBody = {

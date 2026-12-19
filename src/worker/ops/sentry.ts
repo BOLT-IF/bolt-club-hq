@@ -34,9 +34,11 @@ export function envelopeUrl(dsn: ParsedDsn): string {
   return `https://${dsn.host}/api/${dsn.projectId}/envelope/`;
 }
 
-/** Removes email-like strings and long digit runs (possible account or card numbers). */
+/** Removes email-like strings and long digit runs (including hyphen/plus personnummer tails). */
 export function scrubMessage(message: string): string {
-  return message.replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "[email]").replace(/\d{6,}/g, "[number]");
+  return message
+    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "[email]")
+    .replace(/\d{6,}(?:[-+]\d{4})?/g, "[number]");
 }
 
 /** Builds a Sentry v7 envelope: a header line, an item header line, then the event. */

@@ -6,7 +6,13 @@
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
-import { ReceiptError, type ReceiptErrorCode } from "../../domain/receipts";
+import {
+  codePointLength,
+  CONTROL,
+  isWellFormed,
+  ReceiptError,
+  type ReceiptErrorCode,
+} from "../../domain/receipts";
 import type { AppEnv } from "../types";
 
 /** A refused request: thrown anywhere (also inside a transaction, which rolls it back). */
@@ -46,10 +52,16 @@ export async function respond(c: Context<AppEnv>, fn: () => Promise<Response>): 
 }
 
 export async function jsonBody(c: Context): Promise<Record<string, unknown>> {
-  const parsed: unknown = await c.req.json().catch(() => null);
-  return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-    ? (parsed as Record<string, unknown>)
-    : {};
+  let parsed: unknown;
+  try {
+    parsed = await c.req.json();
+  } catch {
+    throw invalidBody();
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw invalidBody();
+  }
+  return parsed as Record<string, unknown>;
 }
 
 const invalidBody = () => new Refused(400, "invalid_body");
@@ -121,10 +133,15 @@ export function parseReissueBody(body: Record<string, unknown>): ReissueBody {
 
 export const VOID_REASON_MAX = 500;
 
-/** `{ reason }`: 1–500 characters after trimming. */
+/** `{ reason }`: 1–500 code points after trimming, well-formed, no control characters. */
 export function parseVoidReason(body: Record<string, unknown>): string {
   const reason = typeof body.reason === "string" ? body.reason.trim() : "";
-  if (reason === "" || Array.from(reason).length > VOID_REASON_MAX) {
+  if (
+    reason === "" ||
+    codePointLength(reason) > VOID_REASON_MAX ||
+    !isWellFormed(reason) ||
+    CONTROL.test(reason)
+  ) {
     throw new Refused(400, "invalid_reason");
   }
   return reason;

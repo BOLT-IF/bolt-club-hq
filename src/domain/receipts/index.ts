@@ -35,7 +35,13 @@ export {
   type ClassifiedCharge,
 } from "./charges";
 export { attributeCharge, inPeriod, parsePeriodRef, type ChargeAttribution } from "./period";
-export { periodLabel, periodLabelEnglish, termLabel, termLabelEnglish } from "./labels";
+export {
+  periodLabel,
+  periodLabelEnglish,
+  termLabel,
+  termLabelEnglish,
+  uiPeriodLabel,
+} from "./labels";
 export { applyLineDescriptions, assertLinesTotal, buildLines, type StatementItem } from "./lines";
 export {
   assertHasEntries,
@@ -48,7 +54,11 @@ export {
 export { listPeriodOptions, type PeriodOptionsFilter } from "./options";
 export {
   clampCodePoints,
+  codePointLength,
+  CONTROL,
   formatReceiptNumber,
+  isWellFormed,
+  MAX_RECEIPT_SEQ,
   normalizePersonnummer,
   receiptIssueDate,
   toLineDescription,
@@ -58,8 +68,12 @@ export {
 } from "./validation";
 export { canonicalJson, previewHash, sha256Hex, stateHash, type PreviewHashInput } from "./hash";
 export {
+  indexMemberLedger,
   memberReceiptedWithinCash,
   reviewState,
+  reviewStateFromIndex,
+  withinCashFromIndex,
+  type MemberLedgerIndex,
   type ReceiptedWithinCash,
   type ReviewEntryState,
   type ReviewInput,

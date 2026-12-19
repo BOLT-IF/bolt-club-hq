@@ -230,6 +230,34 @@ describe("validateSettingsInput", () => {
       "clubFeeSpringSek",
     ]);
   });
+
+  it("validates receipt fields for printability, control chars, lone surrogates, code points, and orgNr Luhn", () => {
+    expect(validateSettingsInput({ ...valid, receipt: { orgNr: "802552-8749" } }).ok).toBe(true);
+    const badLuhn = validateSettingsInput({ ...valid, receipt: { orgNr: "802552-8748" } });
+    expect(!badLuhn.ok && badLuhn.errors).toHaveProperty("receipt.orgNr");
+
+    const badChars = validateSettingsInput({
+      ...valid,
+      receipt: {
+        orgName: "BOLT\nIF",
+        addressLine1: "Gatan\u0000 1",
+        addressLine2: "Sollentuna \uD800",
+        email: "a\u0000@b.se",
+        reference: "Ashok 😀",
+      },
+    });
+    expect(!badChars.ok && Object.keys(badChars.errors).sort()).toEqual([
+      "receipt.addressLine1",
+      "receipt.addressLine2",
+      "receipt.email",
+      "receipt.orgName",
+      "receipt.reference",
+    ]);
+
+    expect(validateSettingsInput({ ...valid, receipt: { orgName: "å".repeat(80) } }).ok).toBe(true);
+    const tooLong = validateSettingsInput({ ...valid, receipt: { orgName: "å".repeat(81) } });
+    expect(!tooLong.ok && tooLong.errors).toHaveProperty("receipt.orgName");
+  });
 });
 
 describe("toPublicSettings", () => {

@@ -61,3 +61,23 @@ export function periodLabelEnglish(ref: ReceiptPeriodRef, context: ReceiptContex
       return ref.key;
   }
 }
+
+/**
+ * Translates a frozen Swedish period label (`Vårtermin 2027`, `Verksamhetsår 2026/27`,
+ * `Kalenderår 2027`) into English for UI and inbox notices; custom labels pass through.
+ */
+export function uiPeriodLabel(swedish: string): string {
+  const match = /^(Vårtermin|Hösttermin|Verksamhetsår|Kalenderår) (.+)$/.exec(swedish);
+  if (!match) return swedish;
+  const rest = match[2] ?? "";
+  switch (match[1]) {
+    case "Vårtermin":
+      return `Spring ${rest}`;
+    case "Hösttermin":
+      return `Fall ${rest}`;
+    case "Verksamhetsår":
+      return `Club Year ${rest}`;
+    default:
+      return rest;
+  }
+}

@@ -101,7 +101,7 @@ export function normalizePersonnummer(
 /** A lone (unpaired) UTF-16 surrogate: the string is not well-formed Unicode. */
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 /** Control characters (C0, DEL, C1) and the Unicode line/paragraph separators. */
-const CONTROL = /[\p{Cc}\u2028\u2029]/u;
+export const CONTROL = /[\p{Cc}\u2028\u2029]/u;
 /** As CONTROL, but allows `\n` (address lines). */
 const CONTROL_EXCEPT_NEWLINE = /(?!\n)[\p{Cc}\u2028\u2029]/u;
 

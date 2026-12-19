@@ -42,9 +42,12 @@ export const UNPRINTABLE_MESSAGES = {
   defaultLine: "This line's text can't be printed. Edit it on the issue sheet.",
 } as const;
 
+const isSingleLinePrintable = (text: string): boolean =>
+  !text.includes("\n") && isReceiptPrintable(text);
+
 /** The Swedish period label (from the term name): 409 `unprintable_text`, `periodLabel`. */
 export function printablePeriodLabel(label: string, frozen = false): void {
-  if (!isReceiptPrintable(label)) {
+  if (!isSingleLinePrintable(label)) {
     throw unfixable(
       "periodLabel",
       frozen ? UNPRINTABLE_MESSAGES.frozenPeriodLabel : UNPRINTABLE_MESSAGES.periodLabel,
@@ -55,7 +58,7 @@ export function printablePeriodLabel(label: string, frozen = false): void {
 /** The recipient block from Receipt Details: 409 `unprintable_text`, `recipient.<field>`. */
 export function printableRecipient(recipient: ReceiptRecipient): void {
   for (const key of RECIPIENT_FIELDS) {
-    if (!isReceiptPrintable(recipient[key])) {
+    if (!isSingleLinePrintable(recipient[key])) {
       throw unfixable(`recipient.${key}`, UNPRINTABLE_MESSAGES.recipient);
     }
   }

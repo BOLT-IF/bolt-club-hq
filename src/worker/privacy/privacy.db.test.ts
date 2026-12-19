@@ -378,6 +378,16 @@ describe("privacy: export, erasure, retention (S2.5)", () => {
       layoutVersion: 1,
       idempotencyKey: `receipt_key_${suffix}`,
     });
+    await t.db.insert(auditLog).values({
+      id: `aud_rcp_${suffix}`,
+      actorId: adminId,
+      action: "receipt.issue",
+      entity: "receipt",
+      entityId: `rcp_${suffix}`,
+      before: null,
+      after: JSON.stringify({ number: `R-${suffix}`, payerName: `Payer ${suffix}` }),
+      at: new Date("2027-05-07T10:00:00.000Z"),
+    });
     await t.db.insert(receiptEntry).values({
       receiptId: `rcp_${suffix}`,
       ledgerEntryId: receiptCharge.id,
@@ -636,13 +646,19 @@ describe("privacy: export, erasure, retention (S2.5)", () => {
         .where(eq(notification.id, "ntf_admin_jr"));
       expect(adminNtf?.body).not.toContain("Alice Secret");
 
-      // Audit JSON pseudonymized and member.erase audited without PII.
+      // Audit JSON pseudonymized (including receipt audit payerName) and member.erase audited without PII.
       const audits = await t.db.select().from(auditLog).where(eq(auditLog.entityId, target.id));
       expect(audits.some((a) => a.action === "member.erase")).toBe(true);
       const serializedAudits = JSON.stringify(audits);
       expect(serializedAudits).not.toContain("Alice Secret");
       expect(serializedAudits).not.toContain("Old alice");
       expect(serializedAudits).not.toContain("alice@example.com");
+      const [receiptAudit] = await t.db
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.id, "aud_rcp_alice"));
+      expect(receiptAudit?.after).not.toContain("Payer alice");
+      expect(receiptAudit?.after).toContain(`Former member #${target.id}`);
 
       // Ledger entries and sums completely unchanged.
       const [sumAfterRow] = await t.db

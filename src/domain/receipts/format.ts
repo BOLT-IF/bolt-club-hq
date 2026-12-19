@@ -41,30 +41,21 @@ function monthName(monthIndex: number): string {
 
 /**
  * Format date as Swedish "DD Month YYYY" (e.g. "06 September 2025").
- * Accepts Date, ISO string, "YYYY-MM-DD", or "DD Month YYYY" string (month normalized to
- * capitalized form).
+ * Accepts "YYYY-MM-DD" (calendar day, independent of time zone) or "DD Month YYYY"
+ * (month normalized to capitalized form). Returns the input unchanged if neither matches.
  */
-export function formatDateSwedish(value: Date | string): string {
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    const match = /^(\d{1,2})\s+(\w+)\s+(\d{4})$/.exec(trimmed);
-    if (match) {
-      const [, day = "", month = "", year = ""] = match;
-      const dayPadded = String(parseInt(day, 10)).padStart(2, "0");
-      return `${dayPadded} ${capitalizeWord(month)} ${year}`;
-    }
-    const calendarDay = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
-    if (calendarDay) {
-      const [, year = "", month = "", day = ""] = calendarDay;
-      return `${day} ${monthName(Number(month) - 1)} ${year}`;
-    }
+export function formatDateSwedish(value: string): string {
+  const trimmed = value.trim();
+  const match = /^(\d{1,2})\s+(\w+)\s+(\d{4})$/.exec(trimmed);
+  if (match) {
+    const [, day = "", month = "", year = ""] = match;
+    const dayPadded = String(parseInt(day, 10)).padStart(2, "0");
+    return `${dayPadded} ${capitalizeWord(month)} ${year}`;
   }
-  const d = typeof value === "string" ? new Date(value) : value;
-  if (Number.isNaN(d.getTime())) {
-    return value.toString();
+  const calendarDay = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (calendarDay) {
+    const [, year = "", month = "", day = ""] = calendarDay;
+    return `${day} ${monthName(Number(month) - 1)} ${year}`;
   }
-  const day = String(d.getDate()).padStart(2, "0");
-  const month = monthName(d.getMonth());
-  const year = String(d.getFullYear());
-  return `${day} ${month} ${year}`;
+  return value;
 }

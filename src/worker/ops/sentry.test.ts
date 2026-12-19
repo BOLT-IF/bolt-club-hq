@@ -59,7 +59,11 @@ describe("Sentry helpers", () => {
     expect(JSON.parse(event!)).toMatchObject({ exception: { values: [{ type: "TypeError" }] } });
   });
 
-  it("scrubs emails and long digit runs", () => {
+  it("scrubs emails, long digit runs, and personnummer suffixes", () => {
     expect(scrubMessage("x y@z.io 12345678")).toBe("x [email] [number]");
+    expect(scrubMessage("pnr 19811218-9876 and 811218-9876 and 811218+9876")).toBe(
+      "pnr [number] and [number] and [number]",
+    );
+    expect(scrubMessage("raw 198112189876")).toBe("raw [number]");
   });
 });

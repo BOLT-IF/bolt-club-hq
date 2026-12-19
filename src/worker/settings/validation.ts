@@ -6,6 +6,8 @@ import {
   type DefaultKey,
   type QuietHours,
 } from "./model";
+import { isReceiptPrintable } from "../../app/lib/receipt-pdf/charset";
+import { codePointLength, CONTROL, isWellFormed } from "../../domain/receipts";
 import type { ReceiptRecipient } from "../../domain/receipts/types";
 
 export type FieldErrors = Record<string, string>;
@@ -181,6 +183,14 @@ export function validateSettingsInput(
 const ORG_NR = /^\d{6}-\d{4}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+const isSingleLinePrintable = (v: string): boolean =>
+  isWellFormed(v) && !CONTROL.test(v) && isReceiptPrintable(v);
+
+const receiptTextOk = (v: string, min: number, max: number): boolean => {
+  const len = codePointLength(v);
+  return len >= min && len <= max && isSingleLinePrintable(v);
+};
+
 const RECEIPT_FIELDS: {
   key: keyof ReceiptRecipient;
   check: (v: string) => boolean;
@@ -188,29 +198,33 @@ const RECEIPT_FIELDS: {
 }[] = [
   {
     key: "orgName",
-    check: (v) => v.length >= 1 && v.length <= 80,
-    message: "Enter the organisation name (up to 80 characters)",
+    check: (v) => receiptTextOk(v, 1, 80),
+    message: "Enter the organisation name (up to 80 printable characters)",
   },
-  { key: "orgNr", check: (v) => ORG_NR.test(v), message: "Use the format 123456-7890" },
+  {
+    key: "orgNr",
+    check: (v) => ORG_NR.test(v) && luhn(v.replace("-", "")),
+    message: "Enter a valid organisation number (123456-7890)",
+  },
   {
     key: "addressLine1",
-    check: (v) => v.length >= 1 && v.length <= 80,
-    message: "Enter address line 1 (up to 80 characters)",
+    check: (v) => receiptTextOk(v, 1, 80),
+    message: "Enter address line 1 (up to 80 printable characters)",
   },
   {
     key: "addressLine2",
-    check: (v) => v.length >= 1 && v.length <= 80,
-    message: "Enter address line 2 (up to 80 characters)",
+    check: (v) => receiptTextOk(v, 1, 80),
+    message: "Enter address line 2 (up to 80 printable characters)",
   },
   {
     key: "email",
-    check: (v) => v.length <= 254 && EMAIL.test(v),
-    message: "Enter a valid email address",
+    check: (v) => codePointLength(v) <= 254 && EMAIL.test(v) && isSingleLinePrintable(v),
+    message: "Enter a valid printable email address",
   },
   {
     key: "reference",
-    check: (v) => v.length >= 1 && v.length <= 80,
-    message: "Enter the reference (up to 80 characters)",
+    check: (v) => receiptTextOk(v, 1, 80),
+    message: "Enter the reference (up to 80 printable characters)",
   },
 ];
 

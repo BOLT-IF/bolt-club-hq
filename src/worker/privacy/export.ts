@@ -1,4 +1,4 @@
-import { and, asc, eq, or } from "drizzle-orm";
+import { and, asc, eq, inArray, or } from "drizzle-orm";
 
 import {
   auditLog,
@@ -273,6 +273,13 @@ export async function exportMemberData(db: Db, clock: Clock, memberId: string) {
         or(
           eq(auditLog.actorId, memberId),
           and(eq(auditLog.entity, "member"), eq(auditLog.entityId, memberId)),
+          and(
+            eq(auditLog.entity, "receipt"),
+            inArray(
+              auditLog.entityId,
+              db.select({ id: receipt.id }).from(receipt).where(eq(receipt.memberId, memberId)),
+            ),
+          ),
         ),
       )
       .orderBy(asc(auditLog.at), asc(auditLog.id)),

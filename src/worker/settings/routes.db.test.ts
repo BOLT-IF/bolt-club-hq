@@ -364,6 +364,20 @@ describe("club settings receipt block (S12.2)", () => {
     expect((await put({ ...base, receipt: SEEDED }, member.clerkUserId)).status).toBe(403);
   });
 
+  it("merges concurrent partial receipt updates without overwriting either field", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    await put({ ...base, receipt: SEEDED }, admin.clerkUserId);
+    const [r1, r2] = await Promise.all([
+      put({ ...base, receipt: { email: "new@bolt.se" } }, admin.clerkUserId),
+      put({ ...base, receipt: { reference: "New Ref" } }, admin.clerkUserId),
+    ]);
+    expect([r1.status, r2.status]).toEqual([200, 200]);
+    const saved = await (
+      await get("/admin/settings", admin.clerkUserId)
+    ).json<{ receipt: typeof SEEDED }>();
+    expect(saved.receipt).toEqual({ ...SEEDED, email: "new@bolt.se", reference: "New Ref" });
+  });
+
   it("never exposes the receipt block on /settings/public", async () => {
     const admin = await makeMember(t.db, { role: "admin" });
     const member = await makeMember(t.db, { role: "member" });

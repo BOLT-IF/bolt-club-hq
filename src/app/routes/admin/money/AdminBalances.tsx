@@ -191,12 +191,14 @@ type State =
       readonly rows: readonly BalanceRow[];
       readonly passes: readonly AdminPassRow[];
       readonly pendingClaimsCount: number;
+      readonly needsReviewReceiptsCount: number;
     };
 
 /** Admin balances (PLAN §9): search by name or payment reference, filter, open a member. */
 export function AdminBalances() {
   const flagsLoaded = useFeatureFlagsLoaded();
   const moneyOn = useFeatureFlag("money");
+  const receiptsOn = useFeatureFlag("receipts");
   const toast = useToast();
   const [state, setState] = useState<State>({ kind: "loading" });
   const [query, setQuery] = useState("");
@@ -206,29 +208,47 @@ export function AdminBalances() {
   const [revoking, setRevoking] = useState(false);
   const [assignOpen, setAssignOpen] = useState(false);
 
-  const load = useCallback((isCancelled: () => boolean = () => false) => {
-    Promise.all([
-      apiFetch<{ members: BalanceRow[] }>("/admin/balances"),
-      apiFetch<{ passes?: AdminPassRow[] }>("/admin/passes", {
-        redirectOnUnauthorized: false,
-      }).catch(() => null),
-      apiFetch<{ claims?: unknown[] }>("/admin/payment-claims", {
-        redirectOnUnauthorized: false,
-      }).catch(() => null),
-    ])
-      .then(([balancesData, passesData, claimsData]) => {
-        if (!isCancelled()) {
-          const passes = Array.isArray(passesData?.passes) ? passesData.passes : [];
-          const pendingClaimsCount = Array.isArray(claimsData?.claims)
-            ? claimsData.claims.length
-            : 0;
-          setState({ kind: "ready", rows: balancesData.members, passes, pendingClaimsCount });
-        }
-      })
-      .catch(() => {
-        if (!isCancelled()) setState({ kind: "error" });
-      });
-  }, []);
+  const load = useCallback(
+    (isCancelled: () => boolean = () => false) => {
+      Promise.all([
+        apiFetch<{ members: BalanceRow[] }>("/admin/balances"),
+        apiFetch<{ passes?: AdminPassRow[] }>("/admin/passes", {
+          redirectOnUnauthorized: false,
+        }).catch(() => null),
+        apiFetch<{ claims?: unknown[] }>("/admin/payment-claims", {
+          redirectOnUnauthorized: false,
+        }).catch(() => null),
+        receiptsOn
+          ? apiFetch<{ needsReviewCount?: number }>("/admin/receipts?status=needs_review", {
+              redirectOnUnauthorized: false,
+            }).catch(() => null)
+          : Promise.resolve(null),
+      ])
+        .then(([balancesData, passesData, claimsData, receiptsData]) => {
+          if (!isCancelled()) {
+            const passes = Array.isArray(passesData?.passes) ? passesData.passes : [];
+            const pendingClaimsCount = Array.isArray(claimsData?.claims)
+              ? claimsData.claims.length
+              : 0;
+            const needsReviewReceiptsCount =
+              typeof receiptsData?.needsReviewCount === "number"
+                ? receiptsData.needsReviewCount
+                : 0;
+            setState({
+              kind: "ready",
+              rows: balancesData.members,
+              passes,
+              pendingClaimsCount,
+              needsReviewReceiptsCount,
+            });
+          }
+        })
+        .catch(() => {
+          if (!isCancelled()) setState({ kind: "error" });
+        });
+    },
+    [receiptsOn],
+  );
 
   useEffect(() => {
     if (!moneyOn) return;
@@ -374,6 +394,38 @@ export function AdminBalances() {
             <ChevronRightIcon />
           </span>
         </a>
+        {receiptsOn ? (
+          <a
+            className="bcq-money-action-pill"
+            href="/admin/money/receipts"
+            aria-label={
+              state.needsReviewReceiptsCount > 0
+                ? `Receipts (${String(state.needsReviewReceiptsCount)} needs review)`
+                : "Receipts"
+            }
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+              e.preventDefault();
+              navigate("/admin/money/receipts");
+            }}
+          >
+            <span className="bcq-money-action-pill__icon" aria-hidden="true">
+              <ReceiptIcon />
+            </span>
+            <span>Receipts</span>
+            {state.needsReviewReceiptsCount > 0 ? (
+              <span
+                className="bcq-money-action-pill__badge bcq-money-action-pill__badge--danger"
+                aria-hidden="true"
+              >
+                {state.needsReviewReceiptsCount}
+              </span>
+            ) : null}
+            <span className="bcq-money-action-pill__chevron" aria-hidden="true">
+              <ChevronRightIcon />
+            </span>
+          </a>
+        ) : null}
       </div>
 
       <div className="bcq-card bcq-money-search-card">

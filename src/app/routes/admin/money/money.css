@@ -70,6 +70,10 @@
   font: 700 0.6875rem/1.1 var(--bcq-font);
   font-variant-numeric: tabular-nums;
 }
+.bcq-money-action-pill__badge--danger {
+  background: var(--bcq-danger-bg);
+  color: var(--bcq-danger-ink);
+}
 .bcq-money-action-pill__chevron {
   display: inline-flex;
   align-items: center;
@@ -598,6 +602,9 @@
 .bcq-ledger-action-btn--elevated svg {
   color: #475569;
   flex-shrink: 0;
+}
+.bcq-ledger-action-btn--span {
+  grid-column: 1 / -1;
 }
 .bcq-ledger-subheader {
   margin: 0;

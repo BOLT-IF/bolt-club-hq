@@ -91,7 +91,7 @@ const activeView: AdminReceiptView = {
   number: "20270001",
   issuedOn: "2027-01-15",
   periodLabel: "Vårtermin 2027",
-  payer: { name: "Anna Andersson", address: "Storgatan 1", personnummer: "19900101-1234" },
+  payer: { name: "Anna Andersson", address: "Storgatan 1", personnummer: "19900101-0017" },
   recipient: {
     orgName: "BOLT Badminton",
     orgNr: "802400-0001",
@@ -252,7 +252,10 @@ describe("admin receipts route & helpers", () => {
   it("maps error codes and final refusal classification", () => {
     expect(
       describeAdminReceiptError(
-        new ApiError(409, { error: "unprintable_text", message: "Ask an admin to rename the term." }),
+        new ApiError(409, {
+          error: "unprintable_text",
+          message: "Ask an admin to rename the term.",
+        }),
       ),
     ).toBe("Ask an admin to rename the term.");
     expect(describeAdminReceiptError(new ApiError(409, { error: "over_cash" }))).toMatch(/cash/i);
@@ -270,12 +273,16 @@ describe("AdminReceiptsPage", () => {
         const path = input.replace("/api/v1", "");
         requests.push(path);
         if (path === "/admin/receipts?status=all") {
-          return Promise.resolve(json(200, { receipts: [flaggedItem, activeItem], needsReviewCount: 1 }));
+          return Promise.resolve(
+            json(200, { receipts: [flaggedItem, activeItem], needsReviewCount: 1 }),
+          );
         }
         if (path.includes("q=20270001")) {
           return Promise.resolve(json(200, { receipts: [activeItem], needsReviewCount: 1 }));
         }
-        return Promise.resolve(json(200, { receipts: [flaggedItem, activeItem], needsReviewCount: 1 }));
+        return Promise.resolve(
+          json(200, { receipts: [flaggedItem, activeItem], needsReviewCount: 1 }),
+        );
       }),
     });
 
@@ -296,7 +303,9 @@ describe("AdminReceiptsPage", () => {
   it("defaults to Active when needsReviewCount is 0 and shows + Bulk on desktop", async () => {
     setWideScreen(true);
     configureApiClient({
-      fetch: vi.fn(() => Promise.resolve(json(200, { receipts: [activeItem], needsReviewCount: 0 }))),
+      fetch: vi.fn(() =>
+        Promise.resolve(json(200, { receipts: [activeItem], needsReviewCount: 0 })),
+      ),
     });
 
     renderWith(<AdminReceiptsPage />);
@@ -310,7 +319,9 @@ describe("AdminReceiptsPage", () => {
   it("shows non-navigating Bulk Issue row on mobile", async () => {
     setWideScreen(false);
     configureApiClient({
-      fetch: vi.fn(() => Promise.resolve(json(200, { receipts: [activeItem], needsReviewCount: 0 }))),
+      fetch: vi.fn(() =>
+        Promise.resolve(json(200, { receipts: [activeItem], needsReviewCount: 0 })),
+      ),
     });
 
     renderWith(<AdminReceiptsPage />);
@@ -336,7 +347,8 @@ describe("AdminReceiptSheet", () => {
     );
 
     expect(mockUsePreparedPdf).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("Issued by Admin Clara")).toBeTruthy();
+    expect(screen.getByText("Issued by")).toBeTruthy();
+    expect(screen.getByText("Admin Clara")).toBeTruthy();
     // Primary button is Download PDF (non-touch matchMedia mock)
     const dl = screen.getByRole("button", { name: /download pdf/i });
     fireEvent.click(dl);
@@ -549,7 +561,7 @@ describe("IssueForMemberSheet", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /2027/ }));
     const issueDialog = await screen.findByRole("dialog", { name: "Receipt for 2027" });
-    const addressInput = within(issueDialog).getByLabelText(/address/i) as HTMLTextAreaElement;
+    const addressInput = within(issueDialog).getByLabelText<HTMLTextAreaElement>(/address/i);
     expect(addressInput.value).toBe("");
 
     fireEvent.change(addressInput, { target: { value: "New St 5" } });
@@ -562,7 +574,7 @@ describe("IssueForMemberSheet", () => {
       expect(previewCalls).toBe(2);
     });
     // Typed payer field preserved
-    expect((within(issueDialog).getByLabelText(/address/i) as HTMLTextAreaElement).value).toBe(
+    expect(within(issueDialog).getByLabelText<HTMLTextAreaElement>(/address/i).value).toBe(
       "New St 5",
     );
 

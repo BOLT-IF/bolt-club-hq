@@ -2,6 +2,15 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-19: S12.7 admin receipts UI rulings
+
+Pre-resolved design choices recorded while implementing `S12.7` (`src/app/routes/admin/money/receipts/`):
+
+- **Admin voided receipt banner copy:** `AdminReceiptView` (frozen in S12.0/S12.5) exposes `voidReason` without `voidedByName`/`voidedOn`. Render `Voided: {voidReason}` in the muted read-only banner (matching `ReceiptRow`), avoiding a contract/worker change PR.
+- **Admin member ledger 5th action button layout:** `AdminMemberLedger.tsx` has a 2-column `.bcq-ledger-actions-grid` (currently 4 buttons). When `FLAG_RECEIPTS` is on, add the elevated `Receipt` button spanning both columns (`grid-column: 1 / -1`) so there is no orphan half-width button.
+- **Admin receipt sheet `Fix Details` placement:** Keep `Save PDF`/`Download PDF` as the single primary footer button; place `Fix Details` and (below a divider) `Void Receipt` in the `⋯` overflow `ActionSheet` so `Fix Details` is not duplicated.
+- **Back button target:** Call `useBackTarget({ label: "Money", fallback: "/admin/money" })` from `../../../shell/AppShell` (no edits to `AppShell.tsx`).
+
 ## 2026-12-18: E13 split-total-cost implementation rulings
 
 Implementation rulings resolved while building epic E13 (`S13.0`–`S13.4`, `docs/plans/SPLIT-COST-PLAN-v1.md`):

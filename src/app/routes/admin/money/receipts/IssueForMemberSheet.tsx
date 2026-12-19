@@ -1,0 +1,257 @@
+import { useCallback, useEffect, useState } from "react";
+
+import { newIdempotencyKey } from "../../../../api/client";
+import {
+  ExcludedNote,
+  IssueReceiptSheet,
+  PeriodKindTabs,
+  PeriodList,
+  ReceiptSheet,
+  periodLabelForUi,
+  type IssueReceiptValues,
+} from "../../../../components/receipts";
+import { BottomSheet, ErrorState, Skeleton, useToast } from "../../../../components/ui";
+import { savePdf } from "../../../../lib/receipt-pdf/savePdf";
+import { usePreparedPdf } from "../../../../lib/receipt-pdf/usePreparedPdf";
+import type {
+  ReceiptPeriodKind,
+  ReceiptPeriodOption,
+  ReceiptPreview,
+  ReceiptSnapshot,
+} from "../../../../../domain/receipts/types";
+import {
+  describeAdminReceiptError,
+  fetchMemberReceiptPeriods,
+  fetchMemberReceiptPreview,
+  getReceiptErrorCode,
+  isFinalRefusal,
+  isReceiptNotActiveError,
+  isTouchPrimary,
+  isValidPersonnummer,
+  issueMemberReceipt,
+} from "./receiptsAdminApi";
+
+import "./admin-receipts.css";
+
+export interface IssueForMemberSheetProps {
+  readonly open: boolean;
+  readonly memberId: string;
+  readonly memberName: string;
+  readonly onClose: () => void;
+  readonly onIssued?: (snapshot: ReceiptSnapshot) => void;
+}
+
+type PeriodsState =
+  | { readonly kind: "loading" }
+  | { readonly kind: "error" }
+  | { readonly kind: "ready"; readonly periods: readonly ReceiptPeriodOption[] };
+
+function defaultPeriodKind(periods: readonly ReceiptPeriodOption[]): ReceiptPeriodKind {
+  return periods.some((p) => p.ref.kind === "calendar_year" && p.availableCount > 0)
+    ? "calendar_year"
+    : "term";
+}
+
+function IssuedReceiptSheet({
+  open,
+  snapshot,
+  onClose,
+}: {
+  readonly open: boolean;
+  readonly snapshot: ReceiptSnapshot;
+  readonly onClose: () => void;
+}) {
+  const toast = useToast();
+  const prepared = usePreparedPdf(snapshot);
+
+  return (
+    <ReceiptSheet
+      open={open}
+      receipt={snapshot}
+      touch={isTouchPrimary()}
+      onClose={onClose}
+      pdf={{
+        status: prepared.status,
+        onSave: () => {
+          if (!prepared.bytes) return;
+          void savePdf(prepared.bytes, prepared.filename).then(
+            (outcome) => {
+              if (outcome === "downloaded") toast.show("Saved", "success");
+            },
+            () => {
+              toast.show("Couldn't save the PDF. Try again.", "danger");
+            },
+          );
+        },
+        onRetry: prepared.retry,
+      }}
+    />
+  );
+}
+
+/**
+ * Admin issue-for-member flow (§8.2 E). Picks a period for the member, opens `IssueReceiptSheet`
+ * with `rememberPayer={false}` (never touches this device's localStorage), and swaps to the
+ * drawable `ReceiptSheet` once issued.
+ */
+export function IssueForMemberSheet(props: IssueForMemberSheetProps) {
+  if (!props.open) return null;
+  return <IssueForMemberInner {...props} />;
+}
+
+function IssueForMemberInner({
+  open,
+  memberId,
+  memberName,
+  onClose,
+  onIssued,
+}: IssueForMemberSheetProps) {
+  const toast = useToast();
+  const [periodsState, setPeriodsState] = useState<PeriodsState>({ kind: "loading" });
+  const [kind, setKind] = useState<ReceiptPeriodKind>("term");
+  const [selectedLabel, setSelectedLabel] = useState("");
+  const [preview, setPreview] = useState<ReceiptPreview | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [issueKey, setIssueKey] = useState(newIdempotencyKey);
+  const [issued, setIssued] = useState<ReceiptSnapshot | null>(null);
+
+  const loadPeriods = useCallback(
+    (signal?: AbortSignal) => {
+      fetchMemberReceiptPeriods(memberId, signal)
+        .then(({ periods }) => {
+          if (signal?.aborted) return;
+          setKind(defaultPeriodKind(periods));
+          setPeriodsState({ kind: "ready", periods });
+        })
+        .catch(() => {
+          if (!signal?.aborted) setPeriodsState({ kind: "error" });
+        });
+    },
+    [memberId],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadPeriods(controller.signal);
+    return () => {
+      controller.abort();
+    };
+  }, [loadPeriods]);
+
+  const handleSelectPeriod = (period: ReceiptPeriodOption) => {
+    if (loadingPreview) return;
+    setLoadingPreview(true);
+    setSelectedLabel(period.label);
+    setIssueKey(newIdempotencyKey());
+    fetchMemberReceiptPreview(memberId, period.ref)
+      .then((nextPreview) => {
+        setPreview(nextPreview);
+      })
+      .catch((error: unknown) => {
+        toast.show(describeAdminReceiptError(error), "danger");
+      })
+      .finally(() => {
+        setLoadingPreview(false);
+      });
+  };
+
+  const handleSubmit = async (values: IssueReceiptValues) => {
+    if (!preview) return;
+    try {
+      const snapshot = await issueMemberReceipt(
+        memberId,
+        {
+          kind: preview.ref.kind,
+          key: preview.ref.key,
+          previewHash: preview.previewHash,
+          payer: values.payer,
+          lineDescriptions: values.descriptions,
+        },
+        issueKey,
+      );
+      setIssueKey(newIdempotencyKey());
+      onIssued?.(snapshot);
+      setIssued(snapshot);
+    } catch (error: unknown) {
+      if (isReceiptNotActiveError(error)) {
+        toast.show("This receipt is no longer valid.", "danger");
+        onClose();
+        return;
+      }
+      const code = getReceiptErrorCode(error);
+      if (code === "preview_stale") {
+        toast.show("Your payments changed. We've refreshed the receipt.", "danger");
+        setIssueKey(newIdempotencyKey());
+        try {
+          const refreshed = await fetchMemberReceiptPreview(memberId, preview.ref);
+          setPreview(refreshed);
+        } catch (refreshError: unknown) {
+          toast.show(describeAdminReceiptError(refreshError), "danger");
+        }
+        return;
+      }
+      if (isFinalRefusal(error)) setIssueKey(newIdempotencyKey());
+      throw new Error(describeAdminReceiptError(error), { cause: error });
+    }
+  };
+
+  if (issued) {
+    return <IssuedReceiptSheet open={open} snapshot={issued} onClose={onClose} />;
+  }
+
+  if (preview) {
+    return (
+      <IssueReceiptSheet
+        open={open}
+        mode="issue"
+        periodLabel={selectedLabel || periodLabelForUi(preview.periodLabel)}
+        lines={preview.lines}
+        alreadyOnReceipts={preview.alreadyOnReceipts}
+        initialPayer={{ name: preview.payerDefaults.name }}
+        rememberPayer={false}
+        validatePersonnummer={isValidPersonnummer}
+        onSubmit={handleSubmit}
+        onClose={() => {
+          setPreview(null);
+        }}
+      />
+    );
+  }
+
+  const shownPeriods =
+    periodsState.kind === "ready" ? periodsState.periods.filter((p) => p.ref.kind === kind) : [];
+  const excluded = shownPeriods.reduce(
+    (acc, p) => ({
+      unpaidCount: acc.unpaidCount + p.excluded.unpaidCount,
+      unpaidSek: acc.unpaidSek + p.excluded.unpaidSek,
+      partlyPaidCount: acc.partlyPaidCount + p.excluded.partlyPaidCount,
+    }),
+    { unpaidCount: 0, unpaidSek: 0, partlyPaidCount: 0 },
+  );
+
+  return (
+    <BottomSheet open={open} title={`Receipt for ${memberName}`} onClose={onClose}>
+      <div className="bcq-admin-rcpt-period-sheet">
+        {periodsState.kind === "loading" ? (
+          <Skeleton label="Loading periods" />
+        ) : periodsState.kind === "error" ? (
+          <ErrorState
+            title="Couldn't load periods"
+            onRetry={() => {
+              setPeriodsState({ kind: "loading" });
+              loadPeriods();
+            }}
+          >
+            Check your connection and try again.
+          </ErrorState>
+        ) : (
+          <>
+            <PeriodKindTabs value={kind} onChange={setKind} />
+            <PeriodList periods={shownPeriods} onSelect={handleSelectPeriod} />
+            <ExcludedNote excluded={excluded} moneyHref="/admin/money" />
+          </>
+        )}
+      </div>
+    </BottomSheet>
+  );
+}

@@ -1073,8 +1073,8 @@ describe("receipts entry points (S12.7)", () => {
 
     fireEvent.click(within(periodDialog).getByRole("button", { name: /2027/ }));
     const issueDialog = await screen.findByRole("dialog", { name: "Receipt for 2027" });
-    const address = within(issueDialog).getByLabelText(/address/i) as HTMLTextAreaElement;
-    const pnr = within(issueDialog).getByLabelText(/personnummer/i) as HTMLInputElement;
+    const address = within(issueDialog).getByLabelText<HTMLTextAreaElement>(/address/i);
+    const pnr = within(issueDialog).getByLabelText<HTMLInputElement>(/personnummer/i);
     expect(address.value).toBe("");
     expect(pnr.value).toBe("");
     expect(within(issueDialog).queryByRole("switch", { name: /remember/i })).toBeNull();

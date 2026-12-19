@@ -2,7 +2,7 @@
 
 Period receipts ("Kvitto") for fees a member has fully paid, replacing the separate KvittoMaker app. The full spec is in [`docs/plans/RECEIPTS-PLAN-v6.md`](../plans/RECEIPTS-PLAN-v6.md); section numbers below refer to it. Decisions are in `docs/DECISIONS.md` (2026-12-17). Flag: `receipts` (`FLAG_RECEIPTS`). It is `"off"` in production and preview until the treasurer check (H2) and real-device QA (H4) pass, and receipts also need `FLAG_MONEY`.
 
-**Status:** S12.0 contract, S12.1 domain, S12.2 settings, S12.3 PDF engine and S12.4 UI kit merged; S12.5 worker API built (see "API"). S12.6–S12.9 not built yet. S12.9 completes this doc.
+**Status:** All E12 stories (`S12.0`–`S12.9`) built and merged (`S12.9` adds E2E coverage, H4 checklist, and completes this doc). `FLAG_RECEIPTS` remains `"off"` in `wrangler.jsonc` until human gates **H2** (treasurer review) and **H4** (real-device QA) pass (see [`docs/LAUNCH.md`](../LAUNCH.md#11-receipts-kvitto--h4)).
 
 ## Data (migration `0013_receipts`, `db/schema/receipts.ts`)
 - `receipt`: one issued receipt, frozen at issue. Only `status`, `status_changed_*`, `void_reason` and `review_ack_*` change afterwards. Rows are never deleted. `layout_version` records which PDF layout draws it (§7.5).
@@ -157,3 +157,13 @@ Presentational components only: every action is a callback, nothing fetches, not
 - **Receipt sheet:** `ReceiptSheet` with `pdf={{ status, onSave, onRetry }}` and `touch`. `onSave` runs synchronously in the tap handler (iOS user-gesture rule, plan §7.4). Non-active receipts never show a PDF button. `adminSlot` takes `{ banner, headerAction, summaryExtra, review }`.
 - **Helpers:** `StatusPill`, `periodLabelForUi()` (Swedish label to English), `formatKr()`, `formatIssuedDate()`, and `useRememberedPayer()` / `clearRememberedPayer()` (localStorage `bcq.receipt-payer.v1`, `{ address, personnummer }`). Call `clearRememberedPayer()` on sign-out.
 - **Styling:** `receipts.css` builds on the `ui.css` tokens (`bcq-rcpt-*` classes). Money is `tabular-nums`, receipt numbers are `font-mono`, targets are 44 px, inputs are 16 px.
+
+## Screens (S12.6–S12.8)
+All three routes are lazy-loaded and gated on both `FLAG_MONEY` and `FLAG_RECEIPTS`.
+
+- **Member (`/money/receipts`, S12.6):** `src/app/routes/money/receipts/`. Linked from `/money` with a non-double-counting `{n} ready` badge (sums `calendar_year` `availableCount`, falling back to the largest kind sum). Supports period selection (`Term`, `Club Year`, `Calendar Year`), issue/reissue with `Idempotency-Key` per submit attempt, `usePreparedPdf` download/share, status-only `Past Receipts (N)` rows (⚑4), and clearing `bcq.receipt-payer.v1` on sign-out (`SignOutPage.tsx`).
+- **Admin register (`/admin/money/receipts`, S12.7):** `src/app/routes/admin/money/receipts/`. Linked from `/admin/money` (with `Needs Review` badge) and `/admin/money/members/:id` (elevated `Receipt` button to issue on a member's behalf with `rememberPayer={false}`). Search (200 ms debounced), status filter chips (`Needs Review`, `Active`, `Replaced`, `Voided`, `All`), `Keep As Is` review confirmation, and `Fix Details` / `Void Receipt` inside the `⋯` overflow `ActionSheet`.
+- **Bulk receipts + ZIP (`/admin/money/receipts/bulk`, S12.8):** `src/app/routes/admin/money/receipts/bulk/`. Desktop-only (`>= 768 px`; smaller viewports show `Open on a Computer`). Five-step wizard (`Period` → `Payer Details` CSV → `Review` → `Issue` → `Results`), sequential issuing with deterministic keys `bulk-receipt:{kind}:{key}:{memberId}`, replays labeled `Already Issued` and included in `kvitton-{slug}.zip`, `410` excluded from ZIP and `Retry Failed`, and `Retry Failed` re-previewing only `preview_stale` rows.
+
+## End-to-end tests (S12.9)
+- `tests/e2e/receipts.spec.ts` runs across Desktop Chrome, iPhone/WebKit, and Android/Pixel 7 using `page.route()` with a deterministic in-memory store (`serviceWorkers: "block"`) while loading the real `/receipts/v1/` fonts and logo to verify `%PDF` magic bytes, filename, voiding/freed items, bulk desktop/mobile gate, and axe WCAG 2A/2AA compliance on all 3 routes. Server-side Postgres invariants (issue, replay, concurrency, authz, review, retention) are covered in `src/worker/receipts/*.db.test.ts`.

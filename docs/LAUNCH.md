@@ -25,6 +25,20 @@ Run every row below on real hardware against the deployed production origin befo
 | **OG previews (`/e/:slug`, `/s/:slug`)** | Share event and series links in **WhatsApp** and **Slack**. Verify KV-backed OG card shows title, time, location, and spots with **no** attendee/creator PII and `X-Robots-Tag: noindex, nofollow`. | Preview renders; tap opens Safari; signed-out RSVP saves `bcq.signin-intent` and auto-RSVPs after sign-in. | N/A (external links open in Safari on iOS). | Preview renders; tap opens Chrome/PWA; signed-out RSVP auto-completes after sign-in. | Signed-in pending/non-member sees "Request to join" → `/join/event/:slug`. |
 | **Roster deep link** | On a `closed` event with `roster_app_url` set in `/admin/settings`, tap **Open in roster generator** in Organizer Tools. | Opens `{roster_app_url}/planner#import=<base64url>` in `BOLT-IF/roster-generator` with confirmed players ordered by tier then confirmation time, `short` names, and `guest: true` flags. | Opens external roster app cleanly; "Copy list" fallback copies one player per line. | Opens `{roster_app_url}/planner#import=<base64url>` cleanly. | "Copy list" works; unsetting `roster_app_url` hides deep-link button. |
 
+### 1.1 Receipts (Kvitto) — H4
+
+Run on real hardware before flipping `FLAG_RECEIPTS` to `"on"` in `wrangler.jsonc` (source: `docs/plans/RECEIPTS-PLAN-v6.md` §8.3).
+
+| Check | iPhone Safari | iPhone PWA | Android Chrome | Android PWA |
+|---|---|---|---|---|
+| Issue → `Save PDF` opens the share sheet; Save to Files works; the PDF opens in Files with logo, å ä ö, chevron and correct totals | [ ] Pass | [ ] Pass | [ ] Pass | [ ] Pass |
+| Share to WhatsApp and Mail attaches the PDF | [ ] Pass | [ ] Pass | [ ] Pass | [ ] Pass |
+| A 40-line receipt paginates with `Sida 1 av 2` | [ ] Pass | [ ] Pass | [ ] Pass | [ ] Pass |
+| `Preparing…` → ready in < 2 s on a mid-range phone | [ ] Pass | [ ] Pass | [ ] Pass | [ ] Pass |
+| Back from the share sheet returns to the app (PWA not stranded) | [ ] Pass | [ ] Pass | [ ] Pass | [ ] Pass |
+| Remembered address prefills on a second issue; cleared after sign-out | [ ] Pass | [ ] Pass | [ ] Pass | [ ] Pass |
+| A voided receipt shows as a status row with no Save button; a replaced one opens the new receipt | [ ] Pass | [ ] Pass | [ ] Pass | [ ] Pass |
+
 ---
 
 ## 2. Pre-launch operational checks
@@ -79,7 +93,7 @@ Re-verify vendor limits before launch:
 3. Update `PUSH_BATCH_CAP` (`src/worker/notifications/push-sender.ts`) and `GOOGLE_HIDDEN_IN_INSTALLED_IOS` (`src/app/auth/google.ts`) if S0.6 measurements/tests call for a change.
 
 ### Stage 2: Feature flag verification & Alpha (admins + treasurer)
-All four flags (`FLAG_EVENTS`, `FLAG_MONEY`, `FLAG_INBOX`, `FLAG_POLLS`) are `"on"` in `wrangler.jsonc` for production (and `"off"` for PR preview builds). Verify each area in order during Alpha:
+All four flags (`FLAG_EVENTS`, `FLAG_MONEY`, `FLAG_INBOX`, `FLAG_POLLS`) are `"on"` in `wrangler.jsonc` for production (and `"off"` for PR preview builds). `FLAG_RECEIPTS` remains `"off"` until human gates **H2** (treasurer check) and **H4** (Section 1.1 real-device QA) pass. Verify each area in order during Alpha:
 
 1. **`FLAG_EVENTS`**
    - Configure club settings (`/admin/settings`), including bank details, club fees (Fall 160 kr / Spring 85 kr), and `roster_app_url` (`BOLT-IF/roster-generator`).

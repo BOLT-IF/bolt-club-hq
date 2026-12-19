@@ -3,11 +3,14 @@ import { useClerk } from "@clerk/react";
 
 import { logout } from "../../auth/logout";
 import { useAuthEnabled } from "../../auth/AuthProvider";
+import { clearRememberedPayer } from "../../components/receipts/rememberedPayer";
 import { EmptyState, ErrorState, Skeleton } from "../../components/ui/States";
 import { navigate } from "../../lib/navigate";
 import { clearAppCaches } from "../../../sw/client";
 
 async function clearCachesSafely(): Promise<void> {
+  // Always wipe remembered receipt payer details on sign-out, even without SW/Cache API support.
+  clearRememberedPayer();
   // No service worker support (or none registered yet): nothing to clear.
   if (!("serviceWorker" in navigator) && !("caches" in window)) return;
   await clearAppCaches();

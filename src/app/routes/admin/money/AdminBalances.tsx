@@ -372,7 +372,7 @@ export function AdminBalances() {
           <span className="bcq-money-action-pill__icon" aria-hidden="true">
             <BanknoteIcon />
           </span>
-          <span>Payment Claims</span>
+          <span>Claims</span>
           {state.pendingClaimsCount > 0 ? (
             <span className="bcq-money-action-pill__badge" aria-hidden="true">
               {state.pendingClaimsCount}

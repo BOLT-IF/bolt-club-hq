@@ -2,6 +2,16 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-19: S12.8 bulk receipts + ZIP rulings
+
+Small choices resolved while implementing `S12.8` (`src/app/routes/admin/money/receipts/bulk/`):
+
+- **Period list derivation:** Terms come from `GET /terms` sorted newest first (English UI labels via `termLabelEnglish`, Swedish slug source via `termLabel`). Club years are derived from those terms via `resolveTermMembershipPeriod` plus the current and previous Stockholm club year (`inferClubYearFromDate`). Calendar years are the last 3 Stockholm years from `receiptIssueDate`.
+- **CSV headers & validation:** Strictly `email` (required), `address` (optional), and `personnummer` (optional), matched with `normalizeHeader` from `src/app/routes/admin/bulk/csv.ts`; unknown or duplicate headers and files over 500 rows are rejected before review. Address validation checks both `validateAddress` and `isReceiptPrintable`. `Skip` clears any entered CSV text and proceeds to review with names only.
+- **Replays and 410s in bulk run:** Active 201 responses with `Idempotent-Replayed: true` are labeled `Already Issued` and included in the ZIP; 410 `receipt_not_active` responses are recorded as `Failed` (`"Previously issued receipt is no longer valid."`) and excluded from the ZIP.
+- **Retry Failed:** Re-previews only failed rows (to obtain a fresh `previewHash` after `preview_stale`) and re-issues with the same deterministic `bulk-receipt:{kind}:{key}:{memberId}` key.
+- **ZIP filename slug:** Swedish period labels (`Vårtermin 2027`, `Verksamhetsår 2026/27`) are mapped to lowercase ASCII (`å/ä→a`, `ö→o`, spaces/slashes/underscores→`-`, strip non-`[a-z0-9-]`) as `kvitton-{slug}.zip`, defaulting to `period` if empty.
+
 ## 2026-12-19: S12.7 admin receipts UI rulings
 
 Pre-resolved design choices recorded while implementing `S12.7` (`src/app/routes/admin/money/receipts/`):

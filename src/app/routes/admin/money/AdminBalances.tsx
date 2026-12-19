@@ -34,6 +34,26 @@ const FILTERS: ReadonlyArray<{ value: Filter; label: string }> = [
   { value: "passes", label: "Pass Holders" },
 ];
 
+function BanknoteIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect width="20" height="12" x="2" y="6" rx="2" />
+      <circle cx="12" cy="12" r="2" />
+      <path d="M6 12h.01M18 12h.01" />
+    </svg>
+  );
+}
+
 function ReceiptIcon() {
   return (
     <svg
@@ -350,7 +370,7 @@ export function AdminBalances() {
           }}
         >
           <span className="bcq-money-action-pill__icon" aria-hidden="true">
-            <ReceiptIcon />
+            <BanknoteIcon />
           </span>
           <span>Payment Claims</span>
           {state.pendingClaimsCount > 0 ? (

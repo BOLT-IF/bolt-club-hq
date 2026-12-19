@@ -180,15 +180,23 @@ function IssueForMemberInner({
       }
       const code = getReceiptErrorCode(error);
       if (code === "preview_stale") {
-        toast.show("Your payments changed. We've refreshed the receipt.", "danger");
+        toast.show("This member's payments changed. We've refreshed the receipt.", "neutral");
         setIssueKey(newIdempotencyKey());
+        let refreshed: ReceiptPreview;
         try {
-          const refreshed = await fetchMemberReceiptPreview(memberId, preview.ref);
-          setPreview(refreshed);
+          refreshed = await fetchMemberReceiptPreview(memberId, preview.ref);
         } catch (refreshError: unknown) {
-          toast.show(describeAdminReceiptError(refreshError), "danger");
+          if (getReceiptErrorCode(refreshError) === "nothing_to_receipt") {
+            toast.show(describeAdminReceiptError(refreshError), "neutral");
+            setPreview(null);
+            setPeriodsState({ kind: "loading" });
+            loadPeriods();
+            return;
+          }
+          throw new Error(describeAdminReceiptError(refreshError), { cause: refreshError });
         }
-        return;
+        setPreview(refreshed);
+        throw new Error("Review the updated items, then try again.", { cause: error });
       }
       if (isFinalRefusal(error)) setIssueKey(newIdempotencyKey());
       throw new Error(describeAdminReceiptError(error), { cause: error });

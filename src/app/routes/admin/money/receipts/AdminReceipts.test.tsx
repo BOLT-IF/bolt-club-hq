@@ -332,6 +332,26 @@ describe("AdminReceiptsPage", () => {
     expect(rowTitle.closest("a")).toBeNull();
     expect(rowTitle.closest("button")).toBeNull();
   });
+
+  it("retries initial load error with ?status=all and selects the default filter chip", async () => {
+    let calls = 0;
+    configureApiClient({
+      fetch: vi.fn(() => {
+        calls += 1;
+        if (calls === 1) return Promise.resolve(json(500, { error: "boom" }));
+        return Promise.resolve(
+          json(200, { receipts: [flaggedItem, activeItem], needsReviewCount: 1 }),
+        );
+      }),
+    });
+
+    renderWith(<AdminReceiptsPage />);
+    const retry = await screen.findByRole("button", { name: /try again/i });
+    fireEvent.click(retry);
+    const flaggedChip = await screen.findByRole("radio", { name: "Needs Review (1)" });
+    expect((flaggedChip as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText("20270002")).toBeTruthy();
+  });
 });
 
 describe("AdminReceiptSheet", () => {
@@ -358,7 +378,7 @@ describe("AdminReceiptSheet", () => {
 
     // Open overflow menu
     fireEvent.click(screen.getByRole("button", { name: /receipt actions/i }));
-    const sheet = await screen.findByRole("dialog", { name: /receipt 20270001/i });
+    const sheet = await screen.findByRole("dialog", { name: "Receipt Actions" });
     expect(within(sheet).getByRole("button", { name: "Fix Details" })).toBeTruthy();
     expect(within(sheet).getByRole("button", { name: "Void Receipt" })).toBeTruthy();
   });
@@ -526,9 +546,10 @@ describe("AdminReceiptSheet", () => {
 });
 
 describe("IssueForMemberSheet", () => {
-  it("handles preview_stale without unmounting and swaps to ReceiptSheet on 201", async () => {
+  it("handles preview_stale without unmounting, shows toast and banner, rotates key, and swaps to ReceiptSheet on 201", async () => {
     let previewCalls = 0;
     let postCalls = 0;
+    const postKeys: (string | null)[] = [];
     configureApiClient({
       fetch: vi.fn((input: string, init?: RequestInit) => {
         const path = input.replace("/api/v1", "");
@@ -541,6 +562,7 @@ describe("IssueForMemberSheet", () => {
         }
         if (init?.method === "POST" && path === "/admin/members/m2/receipts") {
           postCalls += 1;
+          postKeys.push(new Headers(init.headers).get("Idempotency-Key"));
           if (postCalls === 1) return Promise.resolve(json(409, { error: "preview_stale" }));
           return Promise.resolve(json(201, snapshotCreated));
         }
@@ -568,7 +590,10 @@ describe("IssueForMemberSheet", () => {
     fireEvent.click(within(issueDialog).getByRole("button", { name: "Issue Receipt" }));
 
     expect(
-      await screen.findByText("Your payments changed. We've refreshed the receipt."),
+      await screen.findByText("This member's payments changed. We've refreshed the receipt."),
+    ).toBeTruthy();
+    expect(
+      await within(issueDialog).findByText("Review the updated items, then try again."),
     ).toBeTruthy();
     await waitFor(() => {
       expect(previewCalls).toBe(2);
@@ -581,6 +606,10 @@ describe("IssueForMemberSheet", () => {
     // Retry issue -> 201 -> swaps to ReceiptSheet with prepared PDF
     fireEvent.click(within(issueDialog).getByRole("button", { name: "Issue Receipt" }));
     const receiptDialog = await screen.findByRole("dialog", { name: "Receipt 20270010" });
+    expect(postKeys).toHaveLength(2);
+    expect(postKeys[0]).toBeTruthy();
+    expect(postKeys[1]).toBeTruthy();
+    expect(postKeys[1]).not.toBe(postKeys[0]);
     expect(mockUsePreparedPdf).toHaveBeenCalledTimes(1);
     fireEvent.click(within(receiptDialog).getByRole("button", { name: /download pdf/i }));
     expect(mockSavePdf).toHaveBeenCalledTimes(1);
@@ -588,6 +617,40 @@ describe("IssueForMemberSheet", () => {
     expect(window.localStorage.getItem("bcq.receipt-payer.v1")).toBe(
       JSON.stringify({ address: "Should Not Use", personnummer: "19900101-1234" }),
     );
+  });
+
+  it("closes preview and reloads periods when re-preview after preview_stale returns nothing_to_receipt", async () => {
+    let periodCalls = 0;
+    let previewCalls = 0;
+    configureApiClient({
+      fetch: vi.fn((input: string, init?: RequestInit) => {
+        const path = input.replace("/api/v1", "");
+        if (path === "/admin/members/m2/receipts/periods") {
+          periodCalls += 1;
+          return Promise.resolve(json(200, { periods: periodOptions }));
+        }
+        if (path.startsWith("/admin/members/m2/receipts/preview")) {
+          previewCalls += 1;
+          if (previewCalls === 1) return Promise.resolve(json(200, previewV1));
+          return Promise.resolve(json(409, { error: "nothing_to_receipt" }));
+        }
+        if (init?.method === "POST" && path === "/admin/members/m2/receipts") {
+          return Promise.resolve(json(409, { error: "preview_stale" }));
+        }
+        return Promise.resolve(json(404, { error: "not_found" }));
+      }),
+    });
+
+    renderWith(<IssueForMemberSheet open memberId="m2" memberName="Bo Berg" onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /2027/ }));
+    const issueDialog = await screen.findByRole("dialog", { name: "Receipt for 2027" });
+    fireEvent.click(within(issueDialog).getByRole("button", { name: "Issue Receipt" }));
+
+    expect(await screen.findByRole("dialog", { name: "Receipt for Bo Berg" })).toBeTruthy();
+    await waitFor(() => {
+      expect(periodCalls).toBe(2);
+    });
+    expect(screen.getByText("There are no paid items left to put on a receipt.")).toBeTruthy();
   });
 
   it("closes sheet and toasts on 410 replay from issue", async () => {

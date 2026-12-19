@@ -126,14 +126,10 @@ export function AdminReceiptsPage() {
     [],
   );
 
-  // Initial load picks default filter based on club-wide needsReviewCount.
-  useEffect(() => {
-    if (!moneyOn || !receiptsOn || initializedRef.current) return;
-    initializedRef.current = true;
-    const controller = new AbortController();
-    fetchAdminReceipts({ status: "all" }, controller.signal)
+  const loadInitial = useCallback((signal?: AbortSignal) => {
+    fetchAdminReceipts({ status: "all" }, signal)
       .then((data) => {
-        if (controller.signal.aborted) return;
+        if (signal?.aborted) return;
         const initialFilter: AdminReceiptFilter =
           data.needsReviewCount > 0 ? "needs_review" : "active";
         setNeedsReviewCount(data.needsReviewCount);
@@ -144,12 +140,20 @@ export function AdminReceiptsPage() {
         });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setListState({ kind: "error" });
+        if (!signal?.aborted) setListState({ kind: "error" });
       });
+  }, []);
+
+  // Initial load picks default filter based on club-wide needsReviewCount.
+  useEffect(() => {
+    if (!moneyOn || !receiptsOn || initializedRef.current) return;
+    initializedRef.current = true;
+    const controller = new AbortController();
+    loadInitial(controller.signal);
     return () => {
       controller.abort();
     };
-  }, [moneyOn, receiptsOn]);
+  }, [moneyOn, receiptsOn, loadInitial]);
 
   // Skip the first time `filter` flips from null -> initialFilter (already loaded above).
   const lastFetchedRef = useRef<{ filter: AdminReceiptFilter | null; query: string }>({
@@ -166,9 +170,20 @@ export function AdminReceiptsPage() {
     if (lastFetchedRef.current.filter === filter && lastFetchedRef.current.query === query) {
       return;
     }
-    lastFetchedRef.current = { filter, query };
+    const queryChanged = lastFetchedRef.current.query !== query;
     const controller = new AbortController();
-    loadList(filter, query, controller.signal);
+    const run = () => {
+      lastFetchedRef.current = { filter, query };
+      loadList(filter, query, controller.signal);
+    };
+    if (queryChanged) {
+      const timer = setTimeout(run, 200);
+      return () => {
+        clearTimeout(timer);
+        controller.abort();
+      };
+    }
+    run();
     return () => {
       controller.abort();
     };
@@ -306,9 +321,12 @@ export function AdminReceiptsPage() {
           <ErrorState
             title="Couldn't load receipts"
             onRetry={() => {
-              const nextFilter = filter ?? "all";
               setListState({ kind: "loading" });
-              loadList(nextFilter, query);
+              if (filter === null) {
+                loadInitial();
+              } else {
+                loadList(filter, query);
+              }
             }}
           >
             Check your connection, or that you are signed in as an admin.
@@ -362,6 +380,7 @@ export function AdminReceiptsPage() {
 
       {openView ? (
         <AdminReceiptSheet
+          key={openView.id}
           open
           view={openView}
           onClose={() => {

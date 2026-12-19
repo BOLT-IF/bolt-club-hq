@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { configureApiClient } from "../../api/client";
 import type { LedgerItem, MyLedger } from "../../api/ledger";
+import type { ReceiptPeriodOption } from "../../../domain/receipts/types";
 import { ToastProvider } from "../../components/ui";
+import { FeatureFlagsProvider } from "../../lib/flags";
 import { registeredFrontendRoutes } from "../registry";
 
 const item = (over: Partial<LedgerItem> & { id: string }): LedgerItem => ({
@@ -88,7 +90,11 @@ function json(body: unknown, status = 200): Response {
 
 function stubApi(
   ledger: MyLedger | number,
-  opts: { settings?: Record<string, unknown> | null; profile?: unknown } = {},
+  opts: {
+    settings?: Record<string, unknown> | null;
+    profile?: unknown;
+    receiptPeriods?: ReceiptPeriodOption[] | number;
+  } = {},
 ): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn((input: string) => {
     if (input === "/api/v1/me/ledger") {
@@ -108,20 +114,27 @@ function stubApi(
     if (input === "/api/v1/me/profile") {
       return Promise.resolve(opts.profile === undefined ? json(profile) : json({}, 403));
     }
+    if (input === "/api/v1/me/receipts/periods") {
+      const periods = opts.receiptPeriods;
+      if (typeof periods === "number") return Promise.resolve(json({ error: "boom" }, periods));
+      return Promise.resolve(json({ periods: periods ?? [] }));
+    }
     return Promise.resolve(json({ error: "unexpected" }, 500));
   });
   configureApiClient({ fetch: fetchMock, onUnauthorized: () => undefined });
   return fetchMock;
 }
 
-function renderMoney() {
+function renderMoney(flags: Readonly<Record<string, boolean>> = { money: true, receipts: false }) {
   const route = registeredFrontendRoutes().find((r) => r.path === "/money");
   expect(route).toBeDefined();
   const Component = route!.component;
   render(
-    <ToastProvider>
-      <Component />
-    </ToastProvider>,
+    <FeatureFlagsProvider flags={flags}>
+      <ToastProvider>
+        <Component />
+      </ToastProvider>
+    </FeatureFlagsProvider>,
   );
 }
 
@@ -171,14 +184,90 @@ describe("member money screen", () => {
     expect(within(rows[2]!).getByText("Paid")).toBeTruthy();
   });
 
-  it("links to payment claims and passes", async () => {
-    stubApi(owing);
-    renderMoney();
+  it("links to payment claims and season passes inside More and hides Receipts when flag is off", async () => {
+    const fetchMock = stubApi(owing);
+    renderMoney({ money: true, receipts: false });
     await screen.findByText("90 kr");
+    expect(screen.getByRole("heading", { name: "More" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Payment Claims" }).getAttribute("href")).toBe(
       "/money/claims",
     );
-    expect(screen.getByRole("link", { name: "Passes" }).getAttribute("href")).toBe("/money/passes");
+    expect(screen.getByRole("link", { name: "Season Passes" }).getAttribute("href")).toBe(
+      "/money/passes",
+    );
+    expect(screen.queryByRole("link", { name: /Receipts/i })).toBeNull();
+    const urls = fetchMock.mock.calls.map(([url]) => url as string);
+    expect(urls).not.toContain("/api/v1/me/receipts/periods");
+  });
+
+  it("shows 3 rows including Receipts with non-double-counted ready badge when receipts flag is on", async () => {
+    const period = (
+      kind: ReceiptPeriodOption["ref"]["kind"],
+      key: string,
+      label: string,
+      availableCount: number,
+    ): ReceiptPeriodOption => ({
+      ref: { kind, key },
+      label,
+      availableCount,
+      availableSek: availableCount * 120,
+      alreadyOnReceipts: [],
+      excluded: { unpaidCount: 0, unpaidSek: 0, partlyPaidCount: 0 },
+    });
+    const fetchMock = stubApi(owing, {
+      receiptPeriods: [
+        period("term", "t1", "Spring 2027", 2),
+        period("term", "t2", "Fall 2026", 1),
+        period("club_year", "2026", "Club Year 2026/27", 3),
+        period("calendar_year", "2027", "2027", 2),
+        period("calendar_year", "2026", "2026", 1),
+      ],
+    });
+    renderMoney({ money: true, receipts: true });
+    await screen.findByText("90 kr");
+    expect(screen.getByRole("heading", { name: "More" })).toBeTruthy();
+    const receiptsLink = await screen.findByRole("link", { name: /Receipts/i });
+    expect(receiptsLink.getAttribute("href")).toBe("/money/receipts");
+    // 2 + 1 = 3 across calendar_year (NOT 9 across all 3 kinds!).
+    expect(await within(receiptsLink).findByText("3 ready")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Payment Claims" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Season Passes" })).toBeTruthy();
+    const urls = fetchMock.mock.calls.map(([url]) => url as string);
+    expect(urls).toContain("/api/v1/me/receipts/periods");
+  });
+
+  it("falls back to max kind sum for Receipts badge when calendar_year is empty", async () => {
+    const period = (
+      kind: ReceiptPeriodOption["ref"]["kind"],
+      key: string,
+      label: string,
+      availableCount: number,
+    ): ReceiptPeriodOption => ({
+      ref: { kind, key },
+      label,
+      availableCount,
+      availableSek: availableCount * 120,
+      alreadyOnReceipts: [],
+      excluded: { unpaidCount: 0, unpaidSek: 0, partlyPaidCount: 0 },
+    });
+    stubApi(owing, {
+      receiptPeriods: [
+        period("term", "t1", "Spring 2027", 2),
+        period("club_year", "2026", "Club Year 2026/27", 2),
+      ],
+    });
+    renderMoney({ money: true, receipts: true });
+    const receiptsLink = await screen.findByRole("link", { name: /Receipts/i });
+    expect(await within(receiptsLink).findByText("2 ready")).toBeTruthy();
+  });
+
+  it("still renders /money normally when /me/receipts/periods fails", async () => {
+    stubApi(owing, { receiptPeriods: 500 });
+    renderMoney({ money: true, receipts: true });
+    expect(await screen.findByText("90 kr")).toBeTruthy();
+    const receiptsLink = await screen.findByRole("link", { name: "Receipts" });
+    expect(receiptsLink.getAttribute("href")).toBe("/money/receipts");
+    expect(screen.queryByText(/ready/i)).toBeNull();
   });
 
   it("displays credit as credit, not as a negative debt", async () => {

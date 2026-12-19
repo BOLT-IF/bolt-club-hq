@@ -2,6 +2,14 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-19: S12.6 member receipts screens rulings
+
+Design rulings resolved while building story `S12.6` (`docs/plans/RECEIPTS-PLAN-v6.md` §8.1 A–D):
+
+- **`/money` Receipts `{n} ready` badge count:** Compute `n` as the sum of `availableCount` across `calendar_year` periods (every paid receiptable charge has a `paidYear` and belongs to one calendar year, avoiding 3× double-counting across `term`/`club_year`/`calendar_year`), with fallback `Math.max(calSum, maxKindSum)` if `calendar_year` is empty while another kind has items. Only fetch `/me/receipts/periods` when `FLAG_RECEIPTS` is on, and swallow errors silently so `/money` never breaks.
+- **Exact route:** `/money/receipts` via `src/app/routes/money/receipts/routes.tsx` exporting a lazy `AppRoute` (`AppShell.tsx` already maps `/money/*` to `< Money`).
+
+
 ## 2026-12-18: E13 split-total-cost implementation rulings
 
 Implementation rulings resolved while building epic E13 (`S13.0`–`S13.4`, `docs/plans/SPLIT-COST-PLAN-v1.md`):

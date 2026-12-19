@@ -1,0 +1,11 @@
+/* Member Receipts screen (/money/receipts). Builds on ui.css & receipts.css tokens. */
+
+.bcq-rcpt-page {
+  display: grid;
+  gap: 1.5rem;
+  padding-bottom: calc(6rem + env(safe-area-inset-bottom, 0px));
+}
+
+.bcq-rcpt-page .bcq-page__title {
+  margin: 0;
+}

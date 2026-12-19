@@ -80,6 +80,10 @@
   border-top: 1px solid var(--bcq-divider);
 }
 
+.bcq-bulk-rcpt-actions--card-footer {
+  padding: 0.875rem 0 1.25rem;
+}
+
 .bcq-bulk-rcpt-actions__group {
   display: flex;
   align-items: center;

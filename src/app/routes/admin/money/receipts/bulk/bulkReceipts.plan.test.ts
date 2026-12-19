@@ -20,6 +20,7 @@ const MEMBERS: BulkMember[] = [
   { id: "m2", displayName: "Bo Berg", email: "bo@example.com", status: "active" },
   { id: "m3", displayName: "Carin Carlsson", email: "carin@example.com", status: "inactive" },
   { id: "m4", displayName: "Deleted User", email: "gone@example.com", status: "erased" },
+  { id: "m5", displayName: "No Email Member", email: null, status: "active" },
 ];
 
 const TERMS: BulkTerm[] = [
@@ -53,7 +54,7 @@ const TERMS: BulkTerm[] = [
 ];
 
 const ISSUED_ON = "2027-02-01";
-const VALID_PNR = "19850709-9805"; // Valid Luhn? Wait: let's use a verified valid Luhn test pnr below: "19811218-9876"
+const VALID_PNR = "19850709-9805";
 
 describe("parsePayerCsv", () => {
   it("treats blank input as no CSV provided", () => {
@@ -117,6 +118,22 @@ describe("parsePayerCsv", () => {
 
     const unknown = parsePayerCsv("email,phone\nanna@example.com,123", MEMBERS, ISSUED_ON);
     expect(unknown.fileErrors.some((e) => /phone/i.test(e))).toBe(true);
+
+    const duplicate = parsePayerCsv(
+      "email, EMAIL\nanna@example.com,anna@example.com",
+      MEMBERS,
+      ISSUED_ON,
+    );
+    expect(duplicate.fileErrors.some((e) => /duplicate/i.test(e))).toBe(true);
+  });
+
+  it("ignores non-erased members with email: null without crashing", () => {
+    const csv = "email,address\nanna@example.com,Storgatan 1\n";
+    const res = parsePayerCsv(csv, MEMBERS, ISSUED_ON);
+    expect(res.fileErrors).toEqual([]);
+    expect(res.rowErrors).toEqual([]);
+    expect(res.payersByMemberId.size).toBe(1);
+    expect(res.payersByMemberId.get("m5")).toBeUndefined();
   });
 
   it("reports unknown emails and erased member emails", () => {
@@ -284,6 +301,14 @@ describe("classifyReviewRow", () => {
     expect(ready.itemsCount).toBe(3);
     expect(ready.totalSek).toBe(1440);
     expect(ready.payerSource).toBe("csv");
+
+    const blankCsv = classifyReviewRow(
+      member,
+      { memberId: "m1", email: "anna@example.com", address: null, personnummer: null, line: 2 },
+      new Set(),
+      { ok: true, preview },
+    );
+    expect(blankCsv.payerSource).toBe("name_only");
 
     const already = classifyReviewRow(member, undefined, new Set(["m1"]), {
       ok: false,

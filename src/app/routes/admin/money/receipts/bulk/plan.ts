@@ -1,5 +1,4 @@
 import {
-  formatClubYear,
   inferClubYearFromDate,
   resolveTermMembershipPeriod,
   type TermSeason,
@@ -42,7 +41,7 @@ export interface BulkTerm {
 export interface BulkMember {
   readonly id: string;
   readonly displayName: string;
-  readonly email: string;
+  readonly email: string | null;
   readonly status: "pending" | "active" | "inactive" | "erased";
 }
 
@@ -79,7 +78,7 @@ export type BulkReviewStatus = "ready" | "nothing_to_receipt" | "already_receipt
 export interface BulkReviewRow {
   readonly memberId: string;
   readonly memberName: string;
-  readonly email: string;
+  readonly email: string | null;
   readonly itemsCount: number;
   readonly totalSek: number;
   readonly payerSource: "csv" | "name_only";
@@ -99,6 +98,7 @@ export interface BulkRunOutcome {
   readonly status: BulkRunStatus;
   readonly snapshot: ReceiptSnapshot | null;
   readonly errorMessage: string | null;
+  readonly errorCode: string | null;
 }
 
 const ALLOWED_HEADERS = new Set(["email", "address", "personnummer"]);
@@ -140,12 +140,11 @@ export function buildBulkPeriodOptions(
     return [...years]
       .sort((a, b) => b - a)
       .map((year) => {
-        const range = formatClubYear(year);
         const shortRange = `${String(year)}/${String((year + 1) % 100).padStart(2, "0")}`;
         return {
           ref: { kind: "club_year", key: String(year) },
           label: `Club Year ${shortRange}`,
-          slugSource: `${RECEIPT_TEXT.clubYear} ${range.slice(0, 5)}${String((year + 1) % 100).padStart(2, "0")}`,
+          slugSource: `${RECEIPT_TEXT.clubYear} ${shortRange}`,
         };
       });
   }
@@ -220,7 +219,6 @@ export function parsePayerCsv(
     );
   }
 
-  const headerToCanonical = new Map<string, string>();
   const canonicalSeen = new Set<string>();
   const headerByCanonical = new Map<string, string>();
   for (const rawHeader of parsed.headers) {
@@ -236,7 +234,6 @@ export function parsePayerCsv(
       continue;
     }
     canonicalSeen.add(norm);
-    headerToCanonical.set(rawHeader, norm);
     headerByCanonical.set(norm, rawHeader);
   }
 
@@ -263,7 +260,7 @@ export function parsePayerCsv(
   const memberByEmail = new Map<string, BulkMember>();
   for (const m of members) {
     if (m.status === "erased") continue;
-    const key = m.email.trim().toLowerCase();
+    const key = m.email?.trim().toLowerCase();
     if (key) memberByEmail.set(key, m);
   }
 
@@ -361,14 +358,16 @@ export async function runWithConcurrency<T, R>(
   items: readonly T[],
   limit: number,
   worker: (item: T, index: number) => Promise<R>,
+  signal?: AbortSignal,
 ): Promise<R[]> {
-  if (items.length === 0) return [];
+  if (items.length === 0 || signal?.aborted) return [];
   const cap = Math.max(1, limit);
   const results = new Array<R>(items.length);
   let nextIndex = 0;
 
   const runner = async () => {
     while (nextIndex < items.length) {
+      if (signal?.aborted) return;
       const current = nextIndex;
       nextIndex += 1;
       const item = items[current];
@@ -392,7 +391,10 @@ export function classifyReviewRow(
   activeMemberIds: ReadonlySet<string>,
   previewResult: PreviewFetchResult,
 ): BulkReviewRow {
-  const payerSource = payer ? "csv" : "name_only";
+  const payerSource =
+    payer !== undefined && (payer.address !== null || payer.personnummer !== null)
+      ? "csv"
+      : "name_only";
   if (previewResult.ok) {
     const { preview } = previewResult;
     if (preview.lines.length === 0) {

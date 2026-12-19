@@ -208,7 +208,9 @@ describe("BulkReceiptsPage", () => {
       screen.getByRole<HTMLButtonElement>("button", { name: "Continue to Review" }).disabled,
     ).toBe(true);
 
-    // Fixing CSV re-enables Continue to Review
+    // Fixing CSV re-enables Continue to Review and Clear button is tonal (not bare text)
+    const clearBtn = screen.getByRole("button", { name: "Clear" });
+    expect(clearBtn.className).toContain("bcq-btn--tonal");
     fireEvent.change(textarea, {
       target: { value: "email,address,personnummer\nanna@example.com,Storgatan 1,19811218-9876" },
     });
@@ -216,6 +218,41 @@ describe("BulkReceiptsPage", () => {
       expect(
         screen.getByRole<HTMLButtonElement>("button", { name: "Continue to Review" }).disabled,
       ).toBe(false);
+    });
+  });
+
+  it("Skip clears invalid CSV text and proceeds to Review with names only", async () => {
+    configureApiClient({
+      fetch: (url) => {
+        if (url.endsWith("/terms")) return Promise.resolve(json(200, { terms: TERMS }));
+        if (url.endsWith("/admin/members")) {
+          return Promise.resolve(json(200, { members: MEMBERS.slice(0, 1) }));
+        }
+        if (url.includes("/admin/receipts?")) {
+          return Promise.resolve(json(200, { receipts: [], needsReviewCount: 0 }));
+        }
+        if (url.includes("/receipts/preview?")) {
+          return Promise.resolve(json(200, makePreview("m1", "Anna Andersson", 1200)));
+        }
+        return Promise.resolve(json(404, { error: "not_found" }));
+      },
+    });
+
+    renderPage();
+    await screen.findByRole("combobox", { name: "Period" });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    const textarea = await screen.findByLabelText(/Paste CSV/i);
+    fireEvent.change(textarea, {
+      target: { value: "email,personnummer\nanna@example.com,bad-pnr" },
+    });
+    expect(await screen.findByRole("alert")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+    const table = await screen.findByRole("table");
+    await waitFor(() => {
+      expect(within(table).getByText("Anna Andersson")).toBeTruthy();
+      expect(within(table).getByText("Name only")).toBeTruthy();
     });
   });
 
@@ -423,19 +460,25 @@ describe("BulkReceiptsPage", () => {
         "bulk-receipt:term:t_spring_27:m4",
       ]);
 
-      // Retry Failed re-previews m2 (getting fresh hash) and retries m2 and m4 with same deterministic keys
+      // Confirm CSV payer details (address + normalized personnummer) were sent for m1
+      expect((issueCalls[0]?.body as { payer: Record<string, unknown> }).payer).toEqual({
+        name: "Anna Andersson",
+        address: "Storgatan 1",
+        personnummer: "19811218-9876",
+      });
+
+      // Retry Failed re-previews m2 (preview_stale → fresh hash) and does NOT retry m4 (410 receipt_not_active)
       issueCalls.length = 0;
       fireEvent.click(screen.getByRole("button", { name: "Retry Failed" }));
       const retryTable = await screen.findByRole("table");
       await waitFor(() => {
         expect(within(retryTable).getByText("20270002")).toBeTruthy();
       });
-      expect(issueCalls.map((c) => c.key)).toEqual([
-        "bulk-receipt:term:t_spring_27:m2",
-        "bulk-receipt:term:t_spring_27:m4",
-      ]);
+      expect(issueCalls.map((c) => c.key)).toEqual(["bulk-receipt:term:t_spring_27:m2"]);
       // Confirm fresh previewHash was used for m2 on retry
       expect((issueCalls[0]?.body as { previewHash: string }).previewHash).toBe("v2-m2");
+      // Only non-retryable 410 remains failed, so Retry Failed is hidden
+      expect(screen.queryByRole("button", { name: "Retry Failed" })).toBeNull();
 
       // Download ZIP contains only the 3 active snapshots (m1, m2, m3) — m4 (410) is excluded!
       fireEvent.click(screen.getByRole("button", { name: "Download ZIP" }));
@@ -457,6 +500,254 @@ describe("BulkReceiptsPage", () => {
       const firstFile = firstName ? unzipped[firstName] : undefined;
       expect(firstFile).toBeDefined();
       expect(new TextDecoder().decode(firstFile)).toContain("%PDF-1.4 20270001");
+    } finally {
+      createUrlSpy.mockRestore();
+      revokeUrlSpy.mockRestore();
+      clickSpy.mockRestore();
+    }
+  });
+
+  it("Retry Failed resends original previewHash without re-previewing after a network drop", async () => {
+    let previewCallsForM1 = 0;
+    let postCallsForM1 = 0;
+    const seenHashes: string[] = [];
+
+    configureApiClient({
+      fetch: (url, init) => {
+        if (url.endsWith("/terms")) return Promise.resolve(json(200, { terms: TERMS }));
+        if (url.endsWith("/admin/members")) {
+          return Promise.resolve(json(200, { members: MEMBERS.slice(0, 1) }));
+        }
+        if (url.includes("/admin/receipts?")) {
+          return Promise.resolve(json(200, { receipts: [], needsReviewCount: 0 }));
+        }
+        if (url.includes("/receipts/preview?")) {
+          previewCallsForM1 += 1;
+          return Promise.resolve(json(200, makePreview("m1", "Anna Andersson", 1200, "orig")));
+        }
+        if (init?.method === "POST" && url.includes("/admin/members/m1/receipts")) {
+          postCallsForM1 += 1;
+          const body =
+            typeof init.body === "string"
+              ? (JSON.parse(init.body) as { previewHash: string })
+              : { previewHash: "" };
+          seenHashes.push(body.previewHash);
+          if (postCallsForM1 === 1) {
+            return Promise.reject(new TypeError("Failed to fetch"));
+          }
+          return Promise.resolve(
+            json(201, makeSnapshot("m1", "Anna Andersson", "20270010", 1200), {
+              "Idempotent-Replayed": "true",
+            }),
+          );
+        }
+        return Promise.resolve(json(404, { error: "not_found" }));
+      },
+    });
+
+    renderPage();
+    await screen.findByRole("combobox", { name: "Period" });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continue to Review" }));
+
+    const issueBtn = await screen.findByRole("button", { name: "Issue 1 Receipt" });
+    // Guard against fast double-click issuing twice
+    fireEvent.click(issueBtn);
+    const dialog = await screen.findByRole("dialog");
+    const confirmBtn = within(dialog).getByRole("button", { name: "Issue Receipt" });
+    fireEvent.click(confirmBtn);
+    fireEvent.click(confirmBtn);
+
+    const resultsTable = await screen.findByRole("table");
+    await waitFor(() => {
+      expect(within(resultsTable).getByText("Failed")).toBeTruthy();
+    });
+    expect(postCallsForM1).toBe(1);
+    expect(previewCallsForM1).toBe(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry Failed" }));
+    const retryTable = await screen.findByRole("table");
+    await waitFor(() => {
+      expect(within(retryTable).getByText("Already Issued")).toBeTruthy();
+      expect(within(retryTable).getByText("20270010")).toBeTruthy();
+    });
+    expect(previewCallsForM1).toBe(1);
+    expect(seenHashes).toEqual(["orig-m1", "orig-m1"]);
+  });
+
+  it("stops remaining POSTs on 401 mid-run and marks remaining rows failed", async () => {
+    const postIds: string[] = [];
+
+    configureApiClient({
+      fetch: (url, init) => {
+        if (url.endsWith("/terms")) return Promise.resolve(json(200, { terms: TERMS }));
+        if (url.endsWith("/admin/members")) {
+          return Promise.resolve(json(200, { members: MEMBERS.slice(0, 3) }));
+        }
+        if (url.includes("/admin/receipts?")) {
+          return Promise.resolve(json(200, { receipts: [], needsReviewCount: 0 }));
+        }
+        if (url.includes("/receipts/preview?")) {
+          if (url.includes("/m1/")) {
+            return Promise.resolve(json(200, makePreview("m1", "Anna Andersson", 1200)));
+          }
+          if (url.includes("/m2/")) {
+            return Promise.resolve(json(200, makePreview("m2", "Bo Berg", 800)));
+          }
+          if (url.includes("/m3/")) {
+            return Promise.resolve(json(200, makePreview("m3", "Carin Carlsson", 600)));
+          }
+        }
+        if (init?.method === "POST" && url.includes("/admin/members/")) {
+          const match = /\/admin\/members\/([^/]+)\/receipts$/.exec(url);
+          const id = match?.[1] ?? "";
+          postIds.push(id);
+          if (id === "m1") {
+            return Promise.resolve(
+              json(201, makeSnapshot("m1", "Anna Andersson", "20270001", 1200)),
+            );
+          }
+          return Promise.resolve(json(401, { error: "unauthorized" }));
+        }
+        return Promise.resolve(json(404, { error: "not_found" }));
+      },
+      onUnauthorized: vi.fn(),
+    });
+
+    renderPage();
+    await screen.findByRole("combobox", { name: "Period" });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continue to Review" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Issue 3 Receipts" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Issue Receipts" }));
+
+    const table = await screen.findByRole("table");
+    await waitFor(() => {
+      expect(within(table).getAllByText(/session expired/i)).toHaveLength(2);
+    });
+    expect(postIds).toEqual(["m1", "m2"]);
+  });
+
+  it("aborts in-flight preview fetches on unmount", async () => {
+    let previewSignal: AbortSignal | undefined;
+
+    configureApiClient({
+      fetch: (url, init) => {
+        if (url.endsWith("/terms")) return Promise.resolve(json(200, { terms: TERMS }));
+        if (url.endsWith("/admin/members")) {
+          return Promise.resolve(json(200, { members: MEMBERS.slice(0, 1) }));
+        }
+        if (url.includes("/admin/receipts?")) {
+          return Promise.resolve(json(200, { receipts: [], needsReviewCount: 0 }));
+        }
+        if (url.includes("/receipts/preview?")) {
+          previewSignal = init?.signal ?? undefined;
+          return new Promise<Response>(() => undefined);
+        }
+        return Promise.resolve(json(404, { error: "not_found" }));
+      },
+    });
+
+    const { unmount } = renderPage();
+    await screen.findByRole("combobox", { name: "Period" });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continue to Review" }));
+
+    await waitFor(() => {
+      expect(previewSignal).toBeDefined();
+    });
+    expect(previewSignal?.aborted).toBe(false);
+    unmount();
+    expect(previewSignal?.aborted).toBe(true);
+  });
+
+  it("preserves selected club_year period when resizing across 768px", async () => {
+    let listeners: Array<() => void> = [];
+    let isWide = true;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        get matches() {
+          return query.includes("min-width: 768px") ? isWide : false;
+        },
+        media: query,
+        addEventListener: vi.fn((_ev: string, cb: () => void) => {
+          if (query.includes("min-width: 768px")) listeners.push(cb);
+        }),
+        removeEventListener: vi.fn((_ev: string, cb: () => void) => {
+          listeners = listeners.filter((fn) => fn !== cb);
+        }),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+        onchange: null,
+      })),
+    });
+
+    configureApiClient({
+      fetch: (url) => {
+        if (url.endsWith("/terms")) return Promise.resolve(json(200, { terms: TERMS }));
+        if (url.endsWith("/admin/members")) {
+          return Promise.resolve(json(200, { members: MEMBERS.slice(0, 1) }));
+        }
+        if (url.includes("/admin/receipts?")) {
+          return Promise.resolve(json(200, { receipts: [], needsReviewCount: 0 }));
+        }
+        if (url.includes("/receipts/preview?")) {
+          return Promise.resolve(json(200, makePreview("m1", "Anna Andersson", 1200)));
+        }
+        if (url.includes("/admin/members/m1/receipts")) {
+          return Promise.resolve(json(201, makeSnapshot("m1", "Anna Andersson", "20270001", 1200)));
+        }
+        return Promise.resolve(json(404, { error: "not_found" }));
+      },
+    });
+
+    let capturedFilename = "";
+    const createUrlSpy = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:mock-zip");
+    const revokeUrlSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      capturedFilename = this.download;
+    });
+
+    try {
+      const { act } = await import("@testing-library/react");
+      renderPage();
+      await screen.findByRole("combobox", { name: "Period" });
+      fireEvent.click(screen.getByRole("radio", { name: "Club Year" }));
+      const select = screen.getByRole<HTMLSelectElement>("combobox", { name: "Period" });
+      expect(select.value).toBe("2026");
+
+      // Shrink below 768px then widen back above 768px
+      act(() => {
+        isWide = false;
+        for (const cb of listeners) cb();
+      });
+      expect(await screen.findByText("Open on a Computer")).toBeTruthy();
+
+      act(() => {
+        isWide = true;
+        for (const cb of listeners) cb();
+      });
+      const restored = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Period" });
+      expect(restored.value).toBe("2026");
+
+      // Proceed to ZIP and verify filename uses the preserved club year
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Continue to Review" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Issue 1 Receipt" }));
+      fireEvent.click(
+        within(await screen.findByRole("dialog")).getByRole("button", { name: "Issue Receipt" }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: "Download ZIP" }));
+      await waitFor(() => {
+        expect(capturedFilename).toBe("kvitton-verksamhetsar-2026-27.zip");
+      });
     } finally {
       createUrlSpy.mockRestore();
       revokeUrlSpy.mockRestore();

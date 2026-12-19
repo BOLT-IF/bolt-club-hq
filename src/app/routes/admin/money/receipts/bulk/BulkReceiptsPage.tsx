@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 
-import { apiFetch } from "../../../../../api/client";
+import { ApiError, apiFetch } from "../../../../../api/client";
 import { PeriodKindTabs } from "../../../../../components/receipts";
 import {
   Button,
@@ -36,6 +36,7 @@ import {
   describeAdminReceiptError,
   fetchAdminReceipts,
   fetchMemberReceiptPreview,
+  getReceiptErrorCode,
   isReceiptNotActiveError,
   issueMemberReceipt,
 } from "../receiptsAdminApi";
@@ -88,6 +89,7 @@ const RUN_PILL: Record<BulkRunStatus, { readonly label: string; readonly tone: S
 };
 
 const REPLAYED_NOT_ACTIVE_MESSAGE = "Previously issued receipt is no longer valid.";
+const SESSION_EXPIRED_MESSAGE = "Your session expired. Sign in and run the same period again.";
 
 function StepIndicator({ step }: { readonly step: Step }) {
   const current = STEP_LABELS.findIndex((s) => s.step === step);
@@ -115,6 +117,14 @@ function StepIndicator({ step }: { readonly step: Step }) {
   );
 }
 
+function isRetryableOutcome(outcome: BulkRunOutcome): boolean {
+  return outcome.status === "failed" && outcome.errorCode !== "receipt_not_active";
+}
+
+function isUnauthorizedError(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 401;
+}
+
 /** Admin bulk receipts & ZIP generator (S12.8, §8.2 G). Desktop only. */
 export function BulkReceiptsPage() {
   useBackTarget({ label: "Receipts", fallback: "/admin/money/receipts" });
@@ -133,6 +143,7 @@ export function BulkReceiptsPage() {
   // Step 1: Period
   const [kind, setKind] = useState<ReceiptPeriodKind>("term");
   const [selectedKey, setSelectedKey] = useState("");
+  const [runPeriod, setRunPeriod] = useState<BulkPeriodOption | null>(null);
 
   // Step 2: Optional payer CSV
   const [csvText, setCsvText] = useState("");
@@ -166,69 +177,86 @@ export function BulkReceiptsPage() {
   const [zipError, setZipError] = useState<string | null>(null);
 
   const generationRef = useRef(0);
+  const csvReadGenRef = useRef(0);
+  const dataLoadedRef = useRef(false);
+  const periodInitializedRef = useRef(false);
+  const issuingRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+
   const now = useMemo(() => new Date(), []);
   const issuedOn = useMemo(() => receiptIssueDate(now).issuedOn, [now]);
 
   const applyInitialData = useCallback(
     (termsRes: { terms: BulkTerm[] }, membersRes: { members: BulkMember[] }) => {
+      dataLoadedRef.current = true;
       setTerms(termsRes.terms);
       setMembers(membersRes.members);
-      const initialTerms = buildBulkPeriodOptions(termsRes.terms, "term", now);
-      const firstTerm = initialTerms[0];
-      if (firstTerm) {
-        setKind("term");
-        setSelectedKey(firstTerm.ref.key);
-      } else {
-        const fallbackYears = buildBulkPeriodOptions([], "calendar_year", now);
-        setKind("calendar_year");
-        setSelectedKey(fallbackYears[0]?.ref.key ?? "");
+      if (!periodInitializedRef.current) {
+        periodInitializedRef.current = true;
+        const initialTerms = buildBulkPeriodOptions(termsRes.terms, "term", now);
+        const firstTerm = initialTerms[0];
+        if (firstTerm) {
+          setKind("term");
+          setSelectedKey(firstTerm.ref.key);
+        } else {
+          const fallbackYears = buildBulkPeriodOptions([], "calendar_year", now);
+          setKind("calendar_year");
+          setSelectedKey(fallbackYears[0]?.ref.key ?? "");
+        }
       }
       setLoadingInit(false);
     },
     [now],
   );
 
-  const loadInitialData = useCallback(() => {
-    const gen = ++generationRef.current;
+  const fetchInitialData = useCallback(
+    (signal?: AbortSignal) => {
+      const gen = ++generationRef.current;
+      const opts = signal ? { signal } : undefined;
+      void Promise.all([
+        apiFetch<{ terms: BulkTerm[] }>("/terms", opts),
+        apiFetch<{ members: BulkMember[] }>("/admin/members", opts),
+      ]).then(
+        ([termsRes, membersRes]) => {
+          if (gen !== generationRef.current || signal?.aborted) return;
+          applyInitialData(termsRes, membersRes);
+        },
+        (error: unknown) => {
+          if (gen !== generationRef.current || signal?.aborted) return;
+          setInitError(describeAdminReceiptError(error));
+          setLoadingInit(false);
+        },
+      );
+    },
+    [applyInitialData],
+  );
+
+  const retryInitialData = useCallback(() => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setLoadingInit(true);
     setInitError(null);
-    void Promise.all([
-      apiFetch<{ terms: BulkTerm[] }>("/terms"),
-      apiFetch<{ members: BulkMember[] }>("/admin/members"),
-    ]).then(
-      ([termsRes, membersRes]) => {
-        if (gen !== generationRef.current) return;
-        applyInitialData(termsRes, membersRes);
-      },
-      (error: unknown) => {
-        if (gen !== generationRef.current) return;
-        setInitError(describeAdminReceiptError(error));
-        setLoadingInit(false);
-      },
-    );
-  }, [applyInitialData]);
+    fetchInitialData(controller.signal);
+  }, [fetchInitialData]);
 
+  // Abort in-flight work only on actual component unmount.
   useEffect(() => {
-    if (!flagsLoaded || !moneyOn || !receiptsOn || !wide) return;
-    const gen = ++generationRef.current;
-    void Promise.all([
-      apiFetch<{ terms: BulkTerm[] }>("/terms"),
-      apiFetch<{ members: BulkMember[] }>("/admin/members"),
-    ]).then(
-      ([termsRes, membersRes]) => {
-        if (gen !== generationRef.current) return;
-        applyInitialData(termsRes, membersRes);
-      },
-      (error: unknown) => {
-        if (gen !== generationRef.current) return;
-        setInitError(describeAdminReceiptError(error));
-        setLoadingInit(false);
-      },
-    );
     return () => {
       generationRef.current += 1;
+      abortRef.current?.abort();
     };
-  }, [flagsLoaded, moneyOn, receiptsOn, wide, applyInitialData]);
+  }, []);
+
+  // Load terms and members once flags are enabled and viewport is wide.
+  // Never overwrites the selected period when resizing across 768 px.
+  useEffect(() => {
+    if (!flagsLoaded || !moneyOn || !receiptsOn || !wide || dataLoadedRef.current) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    fetchInitialData(controller.signal);
+  }, [flagsLoaded, moneyOn, receiptsOn, wide, fetchInitialData]);
 
   // Warn before closing tab while issuing receipts.
   useEffect(() => {
@@ -271,13 +299,16 @@ export function BulkReceiptsPage() {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    const readGen = ++csvReadGenRef.current;
     setCsvReadError(null);
     readCsvFile(file).then(
       (text) => {
+        if (readGen !== csvReadGenRef.current) return;
         setCsvText(text);
         setCsvFileName(file.name);
       },
       (error: unknown) => {
+        if (readGen !== csvReadGenRef.current) return;
         setCsvReadError(error instanceof Error ? error.message : "Couldn't read this file.");
       },
     );
@@ -286,8 +317,14 @@ export function BulkReceiptsPage() {
   const startReview = useCallback(
     async (overridePayers?: ReadonlyMap<string, CsvPayerDetails>) => {
       if (!selectedPeriod) return;
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const isAborted = () => controller.signal.aborted;
       const gen = ++generationRef.current;
       const payers = overridePayers ?? csvValidation.payersByMemberId;
+
+      setRunPeriod(selectedPeriod);
       setStep("review");
       setReviewLoading(true);
       setReviewError(null);
@@ -295,12 +332,15 @@ export function BulkReceiptsPage() {
       setReviewProgress({ done: 0, total: nonErasedMembers.length });
 
       try {
-        const activeRes = await fetchAdminReceipts({
-          kind: selectedPeriod.ref.kind,
-          key: selectedPeriod.ref.key,
-          status: "active",
-        });
-        if (gen !== generationRef.current) return;
+        const activeRes = await fetchAdminReceipts(
+          {
+            kind: selectedPeriod.ref.kind,
+            key: selectedPeriod.ref.key,
+            status: "active",
+          },
+          controller.signal,
+        );
+        if (gen !== generationRef.current || isAborted()) return;
         const activeMemberIds = new Set(activeRes.receipts.map((r) => r.memberId));
 
         let done = 0;
@@ -310,23 +350,28 @@ export function BulkReceiptsPage() {
           async (member): Promise<BulkReviewRow> => {
             let previewResult: PreviewFetchResult;
             try {
-              const preview = await fetchMemberReceiptPreview(member.id, selectedPeriod.ref);
+              const preview = await fetchMemberReceiptPreview(
+                member.id,
+                selectedPeriod.ref,
+                controller.signal,
+              );
               previewResult = { ok: true, preview };
             } catch (error: unknown) {
               previewResult = { ok: false, error };
             }
             done += 1;
-            if (gen === generationRef.current) {
+            if (gen === generationRef.current && !isAborted()) {
               setReviewProgress({ done, total: nonErasedMembers.length });
             }
             return classifyReviewRow(member, payers.get(member.id), activeMemberIds, previewResult);
           },
+          controller.signal,
         );
-        if (gen !== generationRef.current) return;
+        if (gen !== generationRef.current || isAborted()) return;
         setReviewRows(results);
         setReviewLoading(false);
       } catch (error: unknown) {
-        if (gen !== generationRef.current) return;
+        if (gen !== generationRef.current || isAborted()) return;
         setReviewError(describeAdminReceiptError(error));
         setReviewLoading(false);
       }
@@ -355,23 +400,36 @@ export function BulkReceiptsPage() {
   const issueOne = async (
     row: BulkReviewRow,
     period: BulkPeriodOption,
-    freshPreview = false,
-  ): Promise<BulkRunOutcome> => {
+    shouldRefreshPreview: boolean,
+    signal: AbortSignal,
+  ): Promise<{ outcome: BulkRunOutcome; unauthorized: boolean; freshPreview?: BulkReviewRow }> => {
     const key = bulkReceiptIdempotencyKey(period.ref, row.memberId);
     let preview = row.preview;
+    let updatedRow: BulkReviewRow | undefined;
 
-    if (freshPreview || !preview) {
+    if (shouldRefreshPreview || !preview) {
       try {
-        preview = await fetchMemberReceiptPreview(row.memberId, period.ref);
+        preview = await fetchMemberReceiptPreview(row.memberId, period.ref, signal);
+        updatedRow = {
+          ...row,
+          preview,
+          itemsCount: preview.lines.reduce((sum, line) => sum + line.quantity, 0),
+          totalSek: preview.totalSek,
+        };
       } catch (error: unknown) {
+        const unauthorized = isUnauthorizedError(error);
         return {
-          memberId: row.memberId,
-          memberName: row.memberName,
-          idempotencyKey: key,
-          totalSek: row.totalSek,
-          status: "failed",
-          snapshot: null,
-          errorMessage: describeAdminReceiptError(error),
+          unauthorized,
+          outcome: {
+            memberId: row.memberId,
+            memberName: row.memberName,
+            idempotencyKey: key,
+            totalSek: row.totalSek,
+            status: "failed",
+            snapshot: null,
+            errorMessage: unauthorized ? SESSION_EXPIRED_MESSAGE : describeAdminReceiptError(error),
+            errorCode: unauthorized ? "unauthorized" : (getReceiptErrorCode(error) ?? null),
+          },
         };
       }
     }
@@ -385,26 +443,45 @@ export function BulkReceiptsPage() {
         }
       });
       return {
-        memberId: row.memberId,
-        memberName: row.memberName,
-        idempotencyKey: key,
-        totalSek: snapshot.totalSek,
-        status: replayState.replayed ? "replayed" : "issued",
-        snapshot,
-        errorMessage: null,
+        unauthorized: false,
+        ...(updatedRow ? { freshPreview: updatedRow } : {}),
+        outcome: {
+          memberId: row.memberId,
+          memberName: row.memberName,
+          idempotencyKey: key,
+          totalSek: snapshot.totalSek,
+          status: replayState.replayed ? "replayed" : "issued",
+          snapshot,
+          errorMessage: null,
+          errorCode: null,
+        },
       };
     } catch (error: unknown) {
-      const message = isReceiptNotActiveError(error)
-        ? REPLAYED_NOT_ACTIVE_MESSAGE
-        : describeAdminReceiptError(error);
+      const unauthorized = isUnauthorizedError(error);
+      const notActive = isReceiptNotActiveError(error);
+      const errorCode = unauthorized
+        ? "unauthorized"
+        : notActive
+          ? "receipt_not_active"
+          : (getReceiptErrorCode(error) ?? null);
+      const message = unauthorized
+        ? SESSION_EXPIRED_MESSAGE
+        : notActive
+          ? REPLAYED_NOT_ACTIVE_MESSAGE
+          : describeAdminReceiptError(error);
       return {
-        memberId: row.memberId,
-        memberName: row.memberName,
-        idempotencyKey: key,
-        totalSek: preview.totalSek,
-        status: "failed",
-        snapshot: null,
-        errorMessage: message,
+        unauthorized,
+        ...(updatedRow ? { freshPreview: updatedRow } : {}),
+        outcome: {
+          memberId: row.memberId,
+          memberName: row.memberName,
+          idempotencyKey: key,
+          totalSek: preview.totalSek,
+          status: "failed",
+          snapshot: null,
+          errorMessage: message,
+          errorCode,
+        },
       };
     }
   };
@@ -412,48 +489,106 @@ export function BulkReceiptsPage() {
   const runSequentialIssue = async (
     targets: readonly BulkReviewRow[],
     previousOutcomes: readonly BulkRunOutcome[],
-    freshPreview: boolean,
+    refreshPreviewForIds: ReadonlySet<string>,
   ) => {
-    if (!selectedPeriod || targets.length === 0) return;
+    const period = runPeriod ?? selectedPeriod;
+    if (issuingRef.current || !period || targets.length === 0) return;
+
+    issuingRef.current = true;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const isAborted = () => controller.signal.aborted;
+    const gen = ++generationRef.current;
+
+    setRunPeriod(period);
     setConfirmOpen(false);
     setStep("issue");
     setIssuing(true);
     setZipError(null);
     setIssueProgress({ done: 0, total: targets.length });
 
-    const fresh: BulkRunOutcome[] = [];
-    for (let i = 0; i < targets.length; i += 1) {
-      const target = targets[i];
-      if (!target) continue;
-      const outcome = await issueOne(target, selectedPeriod, freshPreview);
-      fresh.push(outcome);
-      setIssueProgress({ done: i + 1, total: targets.length });
+    try {
+      const fresh: BulkRunOutcome[] = [];
+      const updatedRows = new Map<string, BulkReviewRow>();
+
+      for (let i = 0; i < targets.length; i += 1) {
+        if (isAborted() || gen !== generationRef.current) return;
+        const target = targets[i];
+        if (!target) continue;
+
+        const { outcome, unauthorized, freshPreview } = await issueOne(
+          target,
+          period,
+          refreshPreviewForIds.has(target.memberId),
+          controller.signal,
+        );
+        if (isAborted() || gen !== generationRef.current) return;
+
+        if (freshPreview) updatedRows.set(freshPreview.memberId, freshPreview);
+        fresh.push(outcome);
+        setIssueProgress({ done: i + 1, total: targets.length });
+
+        if (unauthorized) {
+          for (let j = i + 1; j < targets.length; j += 1) {
+            const rest = targets[j];
+            if (!rest) continue;
+            fresh.push({
+              memberId: rest.memberId,
+              memberName: rest.memberName,
+              idempotencyKey: bulkReceiptIdempotencyKey(period.ref, rest.memberId),
+              totalSek: rest.totalSek,
+              status: "failed",
+              snapshot: null,
+              errorMessage: SESSION_EXPIRED_MESSAGE,
+              errorCode: "unauthorized",
+            });
+          }
+          setIssueProgress({ done: targets.length, total: targets.length });
+          break;
+        }
+      }
+
+      if (updatedRows.size > 0) {
+        setReviewRows((prev) => prev.map((r) => updatedRows.get(r.memberId) ?? r));
+      }
+
+      const byMember = new Map(fresh.map((o) => [o.memberId, o]));
+      const merged =
+        previousOutcomes.length === 0
+          ? fresh
+          : previousOutcomes.map((o) => byMember.get(o.memberId) ?? o);
+
+      setOutcomes(merged);
+      setStep("results");
+
+      const failed = merged.filter((o) => o.status === "failed").length;
+      const ok = merged.length - failed;
+      toast.show(
+        failed > 0
+          ? `${plural(ok, "receipt", "receipts")} ready, ${String(failed)} failed.`
+          : `${plural(ok, "receipt", "receipts")} ready for download.`,
+        failed > 0 ? "danger" : "success",
+      );
+    } finally {
+      issuingRef.current = false;
+      if (gen === generationRef.current) {
+        setIssuing(false);
+      }
     }
-
-    const byMember = new Map(fresh.map((o) => [o.memberId, o]));
-    const merged =
-      previousOutcomes.length === 0
-        ? fresh
-        : previousOutcomes.map((o) => byMember.get(o.memberId) ?? o);
-
-    setOutcomes(merged);
-    setIssuing(false);
-    setStep("results");
-
-    const failed = merged.filter((o) => o.status === "failed").length;
-    const ok = merged.length - failed;
-    toast.show(
-      failed > 0
-        ? `${plural(ok, "receipt", "receipts")} ready, ${String(failed)} failed.`
-        : `${plural(ok, "receipt", "receipts")} ready for download.`,
-      failed > 0 ? "danger" : "success",
-    );
   };
 
   const retryFailed = () => {
-    const failedIds = new Set(outcomes.filter((o) => o.status === "failed").map((o) => o.memberId));
+    const retryableOutcomes = outcomes.filter(isRetryableOutcome);
+    const failedIds = new Set(retryableOutcomes.map((o) => o.memberId));
+    // Re-preview ONLY rows whose previous failure was preview_stale.
+    // Network drops, 5xx, in-progress, retry, and unknown errors keep the original
+    // previewHash so the POST hits the server's idempotent replay.
+    const refreshIds = new Set(
+      retryableOutcomes.filter((o) => o.errorCode === "preview_stale").map((o) => o.memberId),
+    );
     const targets = readyRows.filter((r) => failedIds.has(r.memberId));
-    void runSequentialIssue(targets, outcomes, true);
+    void runSequentialIssue(targets, outcomes, refreshIds);
   };
 
   const activeSnapshots = useMemo(
@@ -474,9 +609,20 @@ export function BulkReceiptsPage() {
     () => outcomes.filter((o) => o.status === "failed").length,
     [outcomes],
   );
+  const retryableFailedCount = useMemo(
+    () => outcomes.filter(isRetryableOutcome).length,
+    [outcomes],
+  );
 
   const handleDownloadZip = async () => {
-    if (!selectedPeriod || activeSnapshots.length === 0 || zipping) return;
+    const period = runPeriod ?? selectedPeriod;
+    if (!period || activeSnapshots.length === 0 || zipping) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const isAborted = () => controller.signal.aborted;
+    const gen = ++generationRef.current;
+
     setZipping(true);
     setZipError(null);
     setZipProgress({ done: 0, total: activeSnapshots.length });
@@ -484,20 +630,23 @@ export function BulkReceiptsPage() {
     try {
       const files: { name: string; bytes: Uint8Array }[] = [];
       for (let i = 0; i < activeSnapshots.length; i += 1) {
+        if (isAborted() || gen !== generationRef.current) return;
         const snapshot = activeSnapshots[i];
         if (!snapshot) continue;
         const bytes = await drawReceiptPdf(snapshot);
+        if (isAborted() || gen !== generationRef.current) return;
         files.push({ name: receiptFilename(snapshot), bytes });
         setZipProgress({ done: i + 1, total: activeSnapshots.length });
       }
       const zipBytes = await zipPdfs(files);
+      if (isAborted() || gen !== generationRef.current) return;
       const copy = new Uint8Array(zipBytes.byteLength);
       copy.set(zipBytes);
       const blob = new Blob([copy], { type: "application/zip" });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = bulkZipFilename(selectedPeriod.slugSource);
+      link.download = bulkZipFilename(period.slugSource);
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -506,6 +655,7 @@ export function BulkReceiptsPage() {
       }, 30_000);
       toast.show("ZIP downloaded.", "success");
     } catch (error: unknown) {
+      if (isAborted() || gen !== generationRef.current) return;
       const message =
         error instanceof Error && error.message
           ? `Couldn't create the ZIP file: ${error.message}`
@@ -513,17 +663,25 @@ export function BulkReceiptsPage() {
       setZipError(message);
       toast.show("Couldn't create the ZIP file.", "danger");
     } finally {
-      setZipping(false);
+      if (gen === generationRef.current) {
+        setZipping(false);
+      }
     }
   };
 
   const resetAll = () => {
     generationRef.current += 1;
+    csvReadGenRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
     setStep("period");
+    setRunPeriod(null);
     setReviewRows([]);
     setReviewError(null);
     setOutcomes([]);
     setZipError(null);
+    setZipping(false);
+    setIssuing(false);
     setConfirmOpen(false);
   };
 
@@ -587,7 +745,7 @@ export function BulkReceiptsPage() {
               <div className="bcq-bulk-problem__body">
                 <p className="bcq-bulk-problem__title">Couldn&apos;t load periods or members</p>
                 <p className="bcq-bulk-problem__hint">{initError}</p>
-                <Button variant="tonal" onClick={loadInitialData}>
+                <Button variant="tonal" onClick={retryInitialData}>
                   Try Again
                 </Button>
               </div>
@@ -664,8 +822,9 @@ export function BulkReceiptsPage() {
               {csvFileName ? <span className="bcq-bulk-rcpt-hint">{csvFileName}</span> : null}
               {csvText.trim() !== "" ? (
                 <Button
-                  variant="ghost"
+                  variant="tonal"
                   onClick={() => {
+                    csvReadGenRef.current += 1;
                     setCsvText("");
                     setCsvFileName(null);
                     setCsvReadError(null);
@@ -688,6 +847,7 @@ export function BulkReceiptsPage() {
                   'email,address,personnummer\nanna@example.com,"Storgatan 1, Stockholm",19811218-9876'
                 }
                 onChange={(event) => {
+                  csvReadGenRef.current += 1;
                   setCsvText(event.target.value);
                   setCsvFileName(null);
                   setCsvReadError(null);
@@ -739,6 +899,7 @@ export function BulkReceiptsPage() {
                 <Button
                   variant="tonal"
                   onClick={() => {
+                    csvReadGenRef.current += 1;
                     setCsvText("");
                     setCsvFileName(null);
                     setCsvReadError(null);
@@ -807,7 +968,12 @@ export function BulkReceiptsPage() {
                 <div className="bcq-bulk-problem__body">
                   <p className="bcq-bulk-problem__title">Couldn&apos;t load receipt previews</p>
                   <p className="bcq-bulk-problem__hint">{reviewError}</p>
-                  <Button variant="tonal" onClick={() => void startReview()}>
+                  <Button
+                    variant="tonal"
+                    onClick={() => {
+                      void startReview();
+                    }}
+                  >
                     Try Again
                   </Button>
                 </div>
@@ -858,7 +1024,9 @@ export function BulkReceiptsPage() {
                             <tr key={row.memberId}>
                               <td>
                                 <span className="bcq-bulk-table__name">{row.memberName}</span>
-                                <span className="bcq-bulk-table__sub">{row.email}</span>
+                                {row.email ? (
+                                  <span className="bcq-bulk-table__sub">{row.email}</span>
+                                ) : null}
                                 {row.errorMessage ? (
                                   <span className="bcq-bulk-rcpt-err-text">{row.errorMessage}</span>
                                 ) : null}
@@ -879,7 +1047,7 @@ export function BulkReceiptsPage() {
               </>
             )}
 
-            <div className="bcq-bulk-actionbar">
+            <div className="bcq-bulk-rcpt-actions bcq-bulk-rcpt-actions--card-footer">
               <p className="bcq-bulk-actionbar__status bcq-bulk-actionbar__status--muted">
                 {reviewLoading
                   ? "Checking members…"
@@ -1027,7 +1195,7 @@ export function BulkReceiptsPage() {
                 </p>
               ) : null}
 
-              <div className="bcq-bulk-actionbar">
+              <div className="bcq-bulk-rcpt-actions bcq-bulk-rcpt-actions--card-footer">
                 <p className="bcq-bulk-rcpt-zip-status" aria-live="polite">
                   {zipping
                     ? `Preparing PDF ${String(zipProgress.done)} of ${String(zipProgress.total)}…`
@@ -1039,7 +1207,7 @@ export function BulkReceiptsPage() {
                   <Button variant="tonal" disabled={zipping} onClick={resetAll}>
                     Start Over
                   </Button>
-                  {failedCount > 0 ? (
+                  {retryableFailedCount > 0 ? (
                     <Button variant="tonal" disabled={zipping} onClick={retryFailed}>
                       Retry Failed
                     </Button>
@@ -1068,10 +1236,10 @@ export function BulkReceiptsPage() {
             ? "Issue 1 Receipt?"
             : `Issue ${String(readyRows.length)} Receipts?`
         }
-        description={`${formatKr(readyTotalSek)} in total for ${selectedPeriod?.label ?? "this period"}. Running the same period again won't issue duplicates.`}
+        description={`${formatKr(readyTotalSek)} in total for ${(runPeriod ?? selectedPeriod)?.label ?? "this period"}. Running the same period again won't issue duplicates.`}
         confirmLabel={readyRows.length === 1 ? "Issue Receipt" : "Issue Receipts"}
         onConfirm={() => {
-          void runSequentialIssue(readyRows, [], false);
+          void runSequentialIssue(readyRows, [], new Set());
         }}
         onCancel={() => {
           setConfirmOpen(false);

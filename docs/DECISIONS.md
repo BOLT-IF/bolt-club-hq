@@ -2,6 +2,10 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-19: S12.9 receipts E2E test harness ruling
+
+- **Deterministic in-memory `page.route()` mocks in `tests/e2e/receipts.spec.ts`:** CI's `e2e-tests` job runs `playwright.config.ts` → `wrangler dev --local` with `ENV=prod` and `FLAG_RECEIPTS=off` (where `X-Test-Now` and `X-Test-Identity` throw by design, and Postgres is not migrated by that job). Following every other spec in `tests/e2e/` (`s5.2-member-money.spec.ts`, `s5.5-claims.spec.ts`, `club-week.spec.ts`, `split-cost.spec.ts`), `tests/e2e/receipts.spec.ts` uses `serviceWorkers: "block"` and an in-memory state machine (no click-through ledger setup), while still loading the real `/receipts/v1/` fonts and logo to verify `%PDF` generation end-to-end. Real Postgres API/authz/replay/concurrency/retention coverage lives in `src/worker/receipts/*.db.test.ts`.
+
 ## 2026-12-19: S12.8 bulk receipts + ZIP rulings
 
 Small choices resolved while implementing `S12.8` (`src/app/routes/admin/money/receipts/bulk/`):

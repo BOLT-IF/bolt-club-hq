@@ -11,9 +11,11 @@ import {
   StatusChip,
   useToast,
 } from "../../../components/ui";
+import { ReceiptIcon } from "../../../components/receipts/icons";
 import { useFeatureFlag } from "../../../lib/flags";
 import { useRouteParams } from "../../registry";
 import { AssignPassSheet } from "./AssignPassSheet";
+import { IssueForMemberSheet } from "./receipts/IssueForMemberSheet";
 import {
   REASON_LABEL,
   STATUS_LABEL,
@@ -290,11 +292,13 @@ type State =
 /** One member's ledger with FIFO status, plus payment, charge, waiver and reversal actions. */
 export function AdminMemberLedger() {
   const moneyOn = useFeatureFlag("money");
+  const receiptsOn = useFeatureFlag("receipts");
   const memberId = useRouteParams().id ?? "";
   const toast = useToast();
   const [state, setState] = useState<State>({ kind: "loading" });
   const [action, setAction] = useState<Action | null>(null);
   const [assignOpen, setAssignOpen] = useState(false);
+  const [receiptOpen, setReceiptOpen] = useState(false);
   const [pendingRevokePass, setPendingRevokePass] = useState<LedgerItem | null>(null);
   const [revokingPass, setRevokingPass] = useState(false);
   const [revokeKey, setRevokeKey] = useState(newIdempotencyKey);
@@ -513,6 +517,18 @@ export function AdminMemberLedger() {
           <TicketIcon />
           <span>Assign Pass</span>
         </button>
+        {receiptsOn ? (
+          <button
+            type="button"
+            className="bcq-ledger-action-btn bcq-ledger-action-btn--elevated bcq-ledger-action-btn--span"
+            onClick={() => {
+              setReceiptOpen(true);
+            }}
+          >
+            <ReceiptIcon size={16} />
+            <span>Receipt</span>
+          </button>
+        ) : null}
       </div>
 
       {ledger.items.length === 0 ? (
@@ -572,6 +588,17 @@ export function AdminMemberLedger() {
             toast.show(`Assigned pass to ${name}.`, "success");
             setAssignOpen(false);
             await load();
+          }}
+        />
+      ) : null}
+
+      {receiptsOn && receiptOpen ? (
+        <IssueForMemberSheet
+          open
+          memberId={ledger.member.id}
+          memberName={name}
+          onClose={() => {
+            setReceiptOpen(false);
           }}
         />
       ) : null}

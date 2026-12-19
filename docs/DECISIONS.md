@@ -2,13 +2,31 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-19: S12.8 bulk receipts + ZIP rulings
+
+Small choices resolved while implementing `S12.8` (`src/app/routes/admin/money/receipts/bulk/`):
+
+- **Period list derivation:** Terms come from `GET /terms` sorted newest first (English UI labels via `termLabelEnglish`, Swedish slug source via `termLabel`). Club years are derived from those terms via `resolveTermMembershipPeriod` plus the current and previous Stockholm club year (`inferClubYearFromDate`). Calendar years are the last 3 Stockholm years from `receiptIssueDate`.
+- **CSV headers & validation:** Strictly `email` (required), `address` (optional), and `personnummer` (optional), matched with `normalizeHeader` from `src/app/routes/admin/bulk/csv.ts`; unknown or duplicate headers and files over 500 rows are rejected before review. Address validation checks both `validateAddress` and `isReceiptPrintable`. `Skip` clears any entered CSV text and proceeds to review with names only.
+- **Replays and 410s in bulk run:** Active 201 responses with `Idempotent-Replayed: true` are labeled `Already Issued` and included in the ZIP; 410 `receipt_not_active` responses are recorded as `Failed` (`"Previously issued receipt is no longer valid."`) and excluded from the ZIP.
+- **Retry Failed:** Re-previews only failed rows (to obtain a fresh `previewHash` after `preview_stale`) and re-issues with the same deterministic `bulk-receipt:{kind}:{key}:{memberId}` key.
+- **ZIP filename slug:** Swedish period labels (`Vårtermin 2027`, `Verksamhetsår 2026/27`) are mapped to lowercase ASCII (`å/ä→a`, `ö→o`, spaces/slashes/underscores→`-`, strip non-`[a-z0-9-]`) as `kvitton-{slug}.zip`, defaulting to `period` if empty.
+
+## 2026-12-19: S12.7 admin receipts UI rulings
+
+Pre-resolved design choices recorded while implementing `S12.7` (`src/app/routes/admin/money/receipts/`):
+
+- **Admin voided receipt banner copy:** `AdminReceiptView` (frozen in S12.0/S12.5) exposes `voidReason` without `voidedByName`/`voidedOn`. Render `Voided: {voidReason}` in the muted read-only banner (matching `ReceiptRow`), avoiding a contract/worker change PR.
+- **Admin member ledger 5th action button layout:** `AdminMemberLedger.tsx` has a 2-column `.bcq-ledger-actions-grid` (currently 4 buttons). When `FLAG_RECEIPTS` is on, add the elevated `Receipt` button spanning both columns (`grid-column: 1 / -1`) so there is no orphan half-width button.
+- **Admin receipt sheet `Fix Details` placement:** Keep `Save PDF`/`Download PDF` as the single primary footer button; place `Fix Details` and (below a divider) `Void Receipt` in the `⋯` overflow `ActionSheet` so `Fix Details` is not duplicated.
+- **Back button target:** Call `useBackTarget({ label: "Money", fallback: "/admin/money" })` from `../../../shell/AppShell` (no edits to `AppShell.tsx`).
+
 ## 2026-12-19: S12.6 member receipts screens rulings
 
 Design rulings resolved while building story `S12.6` (`docs/plans/RECEIPTS-PLAN-v6.md` §8.1 A–D):
 
 - **`/money` Receipts `{n} ready` badge count:** Compute `n` as the sum of `availableCount` across `calendar_year` periods (every paid receiptable charge has a `paidYear` and belongs to one calendar year, avoiding 3× double-counting across `term`/`club_year`/`calendar_year`), with fallback `Math.max(calSum, maxKindSum)` if `calendar_year` is empty while another kind has items. Only fetch `/me/receipts/periods` when `FLAG_RECEIPTS` is on, and swallow errors silently so `/money` never breaks.
 - **Exact route:** `/money/receipts` via `src/app/routes/money/receipts/routes.tsx` exporting a lazy `AppRoute` (`AppShell.tsx` already maps `/money/*` to `< Money`).
-
 
 ## 2026-12-18: E13 split-total-cost implementation rulings
 

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { configureApiClient } from "../../../api/client";
 import { ToastProvider } from "../../../components/ui/Toast";
+import { installMemoryStorage } from "../../../components/receipts/test-utils";
 import { FeatureFlagsProvider } from "../../../lib/flags";
 import { registeredFrontendRoutes } from "../../registry";
 import { AdminBalances } from "./AdminBalances";
@@ -251,9 +252,9 @@ function stub(
   return calls;
 }
 
-function renderWith(node: React.ReactNode, money = true) {
+function renderWith(node: React.ReactNode, money = true, receipts = false) {
   render(
-    <FeatureFlagsProvider flags={{ money }}>
+    <FeatureFlagsProvider flags={{ money, receipts }}>
       <ToastProvider>{node}</ToastProvider>
     </FeatureFlagsProvider>,
   );
@@ -942,5 +943,140 @@ describe("club fees page", () => {
     await waitFor(() => {
       expect(calls.some((c) => c.method === "POST" && c.path.endsWith("/clear"))).toBe(true);
     });
+  });
+});
+
+describe("receipts entry points (S12.7)", () => {
+  const samplePeriods = {
+    periods: [
+      {
+        ref: { kind: "calendar_year", key: "2027" },
+        label: "2027",
+        availableCount: 1,
+        availableSek: 120,
+        alreadyOnReceipts: [],
+        excluded: { unpaidCount: 0, unpaidSek: 0, partlyPaidCount: 0 },
+      },
+    ],
+  };
+  const samplePreview = {
+    ref: { kind: "calendar_year", key: "2027" },
+    periodLabel: "Kalenderår 2027",
+    lines: [
+      {
+        description: "Terminsavgift för badmintonspel, 2027",
+        unitPriceSek: 120,
+        quantity: 1,
+        sumSek: 120,
+      },
+    ],
+    totalSek: 120,
+    previewHash: "hash_1",
+    alreadyOnReceipts: [],
+    excluded: { unpaidCount: 0, unpaidSek: 0, partlyPaidCount: 0 },
+    payerDefaults: { name: "Bo Berg" },
+  };
+
+  beforeEach(() => {
+    installMemoryStorage();
+  });
+
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("hides the Receipts nav pill on AdminBalances and does not fetch when receipts flag is off", async () => {
+    const calls = stub();
+    renderWith(<AdminBalances />, true, false);
+    await screen.findByRole("list", { name: /balances/i });
+    expect(screen.queryByRole("link", { name: /receipts/i })).toBeNull();
+    expect(calls.some((c) => c.path.startsWith("/admin/receipts"))).toBe(false);
+  });
+
+  it("shows the Receipts nav pill with a soft-red needs-review count badge when flag is on", async () => {
+    const calls: Call[] = [];
+    configureApiClient({
+      fetch: vi.fn((input: string, init?: RequestInit) => {
+        const path = input.replace("/api/v1", "");
+        calls.push({ method: init?.method ?? "GET", path, body: undefined, key: null });
+        if (path === "/admin/balances") return Promise.resolve(json(200, { members: [bo] }));
+        if (path === "/admin/passes") return Promise.resolve(json(200, { passes: [] }));
+        if (path === "/admin/payment-claims") return Promise.resolve(json(200, { claims: [] }));
+        if (path === "/admin/receipts?status=needs_review")
+          return Promise.resolve(json(200, { receipts: [], needsReviewCount: 3 }));
+        return Promise.resolve(json(404, { error: "not_found" }));
+      }),
+    });
+    renderWith(<AdminBalances />, true, true);
+    const link = await screen.findByRole("link", { name: /receipts/i });
+    expect(link.getAttribute("href")).toBe("/admin/money/receipts");
+    expect(link.textContent).toContain("3");
+    const badge = link.querySelector(".bcq-money-action-pill__badge--danger");
+    expect(badge?.textContent).toBe("3");
+    expect(calls.some((c) => c.path === "/admin/receipts?status=needs_review")).toBe(true);
+  });
+
+  it("omits the badge on AdminBalances when needsReviewCount is 0", async () => {
+    configureApiClient({
+      fetch: vi.fn((input: string) => {
+        const path = input.replace("/api/v1", "");
+        if (path === "/admin/balances") return Promise.resolve(json(200, { members: [bo] }));
+        if (path === "/admin/passes") return Promise.resolve(json(200, { passes: [] }));
+        if (path === "/admin/payment-claims") return Promise.resolve(json(200, { claims: [] }));
+        if (path === "/admin/receipts?status=needs_review")
+          return Promise.resolve(json(200, { receipts: [], needsReviewCount: 0 }));
+        return Promise.resolve(json(404, { error: "not_found" }));
+      }),
+    });
+    renderWith(<AdminBalances />, true, true);
+    const link = await screen.findByRole("link", { name: /receipts/i });
+    expect(link.querySelector(".bcq-money-action-pill__badge--danger")).toBeNull();
+  });
+
+  it("hides the Receipt button on AdminMemberLedger when receipts flag is off", async () => {
+    window.history.pushState({}, "", "/admin/money/members/m2");
+    stub();
+    renderWith(<AdminMemberLedger />, true, false);
+    await screen.findByRole("heading", { name: "Bo Berg" });
+    expect(screen.queryByRole("button", { name: "Receipt" })).toBeNull();
+  });
+
+  it("opens IssueForMemberSheet from AdminMemberLedger and ignores remembered payer localStorage", async () => {
+    window.history.pushState({}, "", "/admin/money/members/m2");
+    window.localStorage.setItem(
+      "bcq.receipt-payer.v1",
+      JSON.stringify({ address: "Admin St 1", personnummer: "19900101-1234" }),
+    );
+    const calls: Call[] = [];
+    configureApiClient({
+      fetch: vi.fn((input: string, init?: RequestInit) => {
+        const path = input.replace("/api/v1", "");
+        calls.push({ method: init?.method ?? "GET", path, body: undefined, key: null });
+        if (path === "/admin/balances/m2") return Promise.resolve(json(200, detail));
+        if (path === "/admin/members/m2/receipts/periods")
+          return Promise.resolve(json(200, samplePeriods));
+        if (path === "/admin/members/m2/receipts/preview?kind=calendar_year&key=2027")
+          return Promise.resolve(json(200, samplePreview));
+        return Promise.resolve(json(404, { error: "not_found" }));
+      }),
+    });
+
+    renderWith(<AdminMemberLedger />, true, true);
+    await screen.findByRole("heading", { name: "Bo Berg" });
+    const receiptBtn = screen.getByRole("button", { name: "Receipt" });
+    expect(receiptBtn.className).toContain("bcq-ledger-action-btn--span");
+
+    fireEvent.click(receiptBtn);
+    const periodDialog = await screen.findByRole("dialog", { name: "Receipt for Bo Berg" });
+    await within(periodDialog).findByRole("button", { name: /2027/ });
+    expect(calls.some((c) => c.path === "/admin/members/m2/receipts/periods")).toBe(true);
+
+    fireEvent.click(within(periodDialog).getByRole("button", { name: /2027/ }));
+    const issueDialog = await screen.findByRole("dialog", { name: "Receipt for 2027" });
+    const address = within(issueDialog).getByLabelText<HTMLTextAreaElement>(/address/i);
+    const pnr = within(issueDialog).getByLabelText<HTMLInputElement>(/personnummer/i);
+    expect(address.value).toBe("");
+    expect(pnr.value).toBe("");
+    expect(within(issueDialog).queryByRole("switch", { name: /remember/i })).toBeNull();
   });
 });

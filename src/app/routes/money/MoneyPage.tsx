@@ -110,6 +110,26 @@ function ReceiptIcon({ size = 18 }: { readonly size?: number }) {
   );
 }
 
+function BanknoteIcon() {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect width="20" height="12" x="2" y="6" rx="2" />
+      <circle cx="12" cy="12" r="2" />
+      <path d="M6 12h.01M18 12h.01" />
+    </svg>
+  );
+}
+
 function TicketIcon() {
   return (
     <svg
@@ -525,7 +545,7 @@ export function MoneyPage() {
           <GroupedList.Section title="More">
             <GroupedList.Row
               href="/money/claims"
-              icon={<ReceiptIcon size={18} />}
+              icon={<BanknoteIcon />}
               label="Payment Claims"
               chevron
             />

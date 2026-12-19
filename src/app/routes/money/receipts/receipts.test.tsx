@@ -458,8 +458,11 @@ describe("member receipts screen (/money/receipts)", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Issue Receipt" }));
 
     expect(
-      (await screen.findAllByText("Your payments changed. We've refreshed the receipt.")).length,
-    ).toBeGreaterThanOrEqual(1);
+      await screen.findByText("Your payments changed. We've refreshed the receipt."),
+    ).toBeTruthy();
+    expect(
+      await within(dialog).findByText("Review the updated items, then try again."),
+    ).toBeTruthy();
     await waitFor(() => {
       expect(previewCalls).toBe(2);
     });

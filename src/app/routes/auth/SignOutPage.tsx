@@ -3,7 +3,7 @@ import { useClerk } from "@clerk/react";
 
 import { logout } from "../../auth/logout";
 import { useAuthEnabled } from "../../auth/AuthProvider";
-import { clearRememberedPayer } from "../../components/receipts";
+import { clearRememberedPayer } from "../../components/receipts/rememberedPayer";
 import { EmptyState, ErrorState, Skeleton } from "../../components/ui/States";
 import { navigate } from "../../lib/navigate";
 import { clearAppCaches } from "../../../sw/client";

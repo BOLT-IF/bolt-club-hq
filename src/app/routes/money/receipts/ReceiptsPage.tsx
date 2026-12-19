@@ -202,6 +202,7 @@ export function ReceiptsPage() {
         }
         if (apiErrorCode(error) === "preview_stale") {
           const message = "Your payments changed. We've refreshed the receipt.";
+          const actionMessage = "Review the updated items, then try again.";
           toast.show(message);
           try {
             const refreshed = await fetchMyReceiptPreview(preview.ref);
@@ -213,9 +214,11 @@ export function ReceiptsPage() {
               refreshInBackground();
               throw new Error(describeReceiptError(refreshError), { cause: refreshError });
             }
-            throw new Error(describeReceiptError(refreshError, message), { cause: refreshError });
+            throw new Error(describeReceiptError(refreshError, actionMessage), {
+              cause: refreshError,
+            });
           }
-          throw new Error(message, { cause: error });
+          throw new Error(actionMessage, { cause: error });
         }
         throw new Error(describeReceiptError(error, "Couldn't issue the receipt. Try again."), {
           cause: error,

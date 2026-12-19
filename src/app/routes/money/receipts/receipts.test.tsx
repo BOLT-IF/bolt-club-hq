@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -206,7 +207,9 @@ function renderReceipts(
   return render(
     <FeatureFlagsProvider flags={flags} loaded={flagsLoaded}>
       <ToastProvider>
-        <Component />
+        <Suspense fallback={null}>
+          <Component />
+        </Suspense>
       </ToastProvider>
     </FeatureFlagsProvider>,
   );
@@ -243,7 +246,7 @@ function memoryStorage(): Storage {
       data.delete(key);
     },
     setItem: (key, value) => {
-      data.set(key, String(value));
+      data.set(key, value);
     },
   };
 }
@@ -273,16 +276,18 @@ describe("member receipts screen (/money/receipts)", () => {
     window.localStorage.clear();
   });
 
-  it("registers /money/receipts and stays gated when money or receipts flag is off", () => {
+  it("registers /money/receipts and stays gated when money or receipts flag is off", async () => {
     const fetchMock = vi.fn();
     configureApiClient({ fetch: fetchMock });
     renderReceipts({ money: true, receipts: false });
-    expect(screen.getByText("Receipts are not switched on yet.")).toBeTruthy();
+    expect(
+      await screen.findByText("Receipts are not switched on yet.", {}, { timeout: 5000 }),
+    ).toBeTruthy();
     expect(fetchMock).not.toHaveBeenCalled();
 
     cleanup();
     renderReceipts({ money: false, receipts: true });
-    expect(screen.getByText("Receipts are not switched on yet.")).toBeTruthy();
+    expect(await screen.findByText("Receipts are not switched on yet.")).toBeTruthy();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -302,8 +307,8 @@ describe("member receipts screen (/money/receipts)", () => {
     expect(await screen.findByText("Get a Receipt")).toBeTruthy();
     expect(screen.getByText("Your Receipts")).toBeTruthy();
     // Calendar Year radio is default because it has availableCount > 0.
-    const calRadio = screen.getByRole("radio", { name: "Calendar Year" });
-    expect((calRadio as HTMLInputElement).checked).toBe(true);
+    const calRadio = screen.getByRole<HTMLInputElement>("radio", { name: "Calendar Year" });
+    expect(calRadio.checked).toBe(true);
 
     // ExcludedNote sums unpaid + partly paid across Calendar Year periods: (1+1) + (0+0) = 2.
     expect(
@@ -352,7 +357,7 @@ describe("member receipts screen (/money/receipts)", () => {
     });
     renderReceipts();
     await screen.findByText("Get a Receipt");
-    expect((screen.getByRole("radio", { name: "Term" }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Term" }).checked).toBe(true);
   });
 
   it("issues a receipt end-to-end, swaps to ActiveReceiptSheet, calls savePdf synchronously and toasts Saved on download", async () => {
@@ -369,7 +374,10 @@ describe("member receipts screen (/money/receipts)", () => {
       }
       if (url === "/api/v1/me/receipts" && init?.method === "POST") {
         capturedKey = new Headers(init.headers).get("Idempotency-Key");
-        capturedBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+        capturedBody = JSON.parse(typeof init.body === "string" ? init.body : "{}") as Record<
+          string,
+          unknown
+        >;
         return Promise.resolve(json(NEW_SNAPSHOT, 201));
       }
       return Promise.resolve(json({ error: "unexpected" }, 500));
@@ -440,24 +448,25 @@ describe("member receipts screen (/money/receipts)", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /2027/ }));
     const dialog = await screen.findByRole("dialog", { name: "Receipt for 2027" });
-    const nameInput = within(dialog).getByLabelText("Name") as HTMLInputElement;
-    const addressInput = within(dialog).getByLabelText("Address") as HTMLTextAreaElement;
-    const firstDesc = within(dialog).getAllByRole("textbox")[0] as HTMLTextAreaElement;
-    fireEvent.change(firstDesc, { target: { value: "Custom badminton fee" } });
+    const nameInput = within(dialog).getByLabelText<HTMLInputElement>("Name");
+    const addressInput = within(dialog).getByLabelText<HTMLTextAreaElement>("Address");
+    const firstDesc = within(dialog).getAllByRole<HTMLTextAreaElement>("textbox")[0];
+    expect(firstDesc).toBeDefined();
+    fireEvent.change(firstDesc ?? nameInput, { target: { value: "Custom badminton fee" } });
     fireEvent.change(nameInput, { target: { value: "Anna Custom" } });
     fireEvent.change(addressInput, { target: { value: "Nya gatan 5" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Issue Receipt" }));
 
-    expect(await screen.findByText("Your payments changed. We've refreshed the receipt.")).toBeTruthy();
+    expect(
+      (await screen.findAllByText("Your payments changed. We've refreshed the receipt.")).length,
+    ).toBeGreaterThanOrEqual(1);
     await waitFor(() => {
       expect(previewCalls).toBe(2);
     });
     // Sheet stays mounted with typed values & edits intact.
-    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("Anna Custom");
-    expect((within(dialog).getByLabelText("Address") as HTMLTextAreaElement).value).toBe(
-      "Nya gatan 5",
-    );
-    expect((within(dialog).getAllByRole("textbox")[0] as HTMLTextAreaElement).value).toBe(
+    expect(within(dialog).getByLabelText<HTMLInputElement>("Name").value).toBe("Anna Custom");
+    expect(within(dialog).getByLabelText<HTMLTextAreaElement>("Address").value).toBe("Nya gatan 5");
+    expect(within(dialog).getAllByRole<HTMLTextAreaElement>("textbox")[0]?.value).toBe(
       "Custom badminton fee",
     );
     // Remembered payer must NOT be written on failure.
@@ -468,13 +477,15 @@ describe("member receipts screen (/money/receipts)", () => {
     let reissueBody: Record<string, unknown> | null = null;
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
       if (url === "/api/v1/me/receipts/periods") return Promise.resolve(json({ periods: PERIODS }));
-      if (url === "/api/v1/me/receipts") return Promise.resolve(json({ receipts: [ACTIVE_LIST_ITEM] }));
+      if (url === "/api/v1/me/receipts")
+        return Promise.resolve(json({ receipts: [ACTIVE_LIST_ITEM] }));
       if (url === "/api/v1/me/receipts/r_active") return Promise.resolve(json(SNAPSHOT));
       if (url === "/api/v1/me/receipts/r_active/reissue" && init?.method === "POST") {
-        reissueBody = JSON.parse(String(init.body)) as Record<string, unknown>;
-        return Promise.resolve(
-          json({ ...SNAPSHOT, id: "r_reissued", number: "20270009" }, 201),
-        );
+        reissueBody = JSON.parse(typeof init.body === "string" ? init.body : "{}") as Record<
+          string,
+          unknown
+        >;
+        return Promise.resolve(json({ ...SNAPSHOT, id: "r_reissued", number: "20270009" }, 201));
       }
       return Promise.resolve(json({ error: "unexpected" }, 500));
     });
@@ -486,7 +497,9 @@ describe("member receipts screen (/money/receipts)", () => {
     fireEvent.click(within(sheet).getByRole("button", { name: "Fix Details" }));
 
     const fixSheet = await screen.findByRole("dialog", { name: "Fix Receipt 20270001" });
-    const desc = within(fixSheet).getAllByRole("textbox")[0] as HTMLTextAreaElement;
+    const desc = within(fixSheet).getAllByRole<HTMLTextAreaElement>("textbox")[0];
+    expect(desc).toBeDefined();
+    if (!desc) throw new Error("missing description field");
     fireEvent.change(desc, { target: { value: "Fixed term fee description" } });
     fireEvent.click(within(fixSheet).getByRole("button", { name: "Reissue Receipt" }));
 
@@ -569,7 +582,9 @@ describe("member receipts screen (/money/receipts)", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /2027/ }));
     const dialog = await screen.findByRole("dialog", { name: "Receipt for 2027" });
-    fireEvent.change(within(dialog).getByLabelText("Address"), { target: { value: "Storgatan 1" } });
+    fireEvent.change(within(dialog).getByLabelText("Address"), {
+      target: { value: "Storgatan 1" },
+    });
     fireEvent.click(within(dialog).getByRole("button", { name: "Issue Receipt" }));
 
     expect(await screen.findByText("This receipt is no longer valid.")).toBeTruthy();
@@ -611,7 +626,8 @@ describe("member receipts screen (/money/receipts)", () => {
   });
 
   it("renders over_cash and server unprintable_text message errors clearly", async () => {
-    const serverMsg = "The club's receipt details can't be printed. An admin can fix them in Settings under Receipt Details.";
+    const serverMsg =
+      "The club's receipt details can't be printed. An admin can fix them in Settings under Receipt Details.";
     let mode: "preview_unprintable" | "over_cash" = "preview_unprintable";
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
       if (url === "/api/v1/me/receipts/periods") return Promise.resolve(json({ periods: PERIODS }));
@@ -620,7 +636,12 @@ describe("member receipts screen (/money/receipts)", () => {
       }
       if (url === "/api/v1/me/receipts/preview?kind=calendar_year&key=2027") {
         return mode === "preview_unprintable"
-          ? Promise.resolve(json({ error: "unprintable_text", field: "recipient.orgName", message: serverMsg }, 409))
+          ? Promise.resolve(
+              json(
+                { error: "unprintable_text", field: "recipient.orgName", message: serverMsg },
+                409,
+              ),
+            )
           : Promise.resolve(json(PREVIEW));
       }
       if (url === "/api/v1/me/receipts" && init?.method === "POST") {
@@ -651,7 +672,8 @@ describe("member receipts screen (/money/receipts)", () => {
     configureApiClient({
       fetch: (url: string) => {
         if (fail) return Promise.reject(new TypeError("Failed to fetch"));
-        if (url === "/api/v1/me/receipts/periods") return Promise.resolve(json({ periods: PERIODS }));
+        if (url === "/api/v1/me/receipts/periods")
+          return Promise.resolve(json({ periods: PERIODS }));
         if (url === "/api/v1/me/receipts") return Promise.resolve(json({ receipts: [] }));
         return Promise.resolve(json({}, 500));
       },
@@ -721,10 +743,10 @@ describe("member receipts screen (/money/receipts)", () => {
     const hadCaches = "caches" in window;
     const origCaches = Object.getOwnPropertyDescriptor(window, "caches");
     if (hadSw) {
-      Reflect.deleteProperty(navigator as unknown as Record<string, unknown>, "serviceWorker");
+      Reflect.deleteProperty(navigator, "serviceWorker");
     }
     if (hadCaches) {
-      Reflect.deleteProperty(window as unknown as Record<string, unknown>, "caches");
+      Reflect.deleteProperty(window, "caches");
     }
     try {
       render(

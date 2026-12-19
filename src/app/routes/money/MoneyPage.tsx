@@ -16,11 +16,14 @@ import {
   EmptyState,
   CopyButton,
   ErrorState,
+  GroupedList,
   Skeleton,
   StatusChip,
   type StatusTone,
 } from "../../components/ui";
 import { cx } from "../../lib/cx";
+import { useFeatureFlag } from "../../lib/flags";
+import { fetchMyReceiptPeriods, receiptReadyCount } from "./receipts/receiptsApi";
 
 const TZ = "Europe/Stockholm";
 const eventDay = new Intl.DateTimeFormat("en-GB", {
@@ -441,12 +444,14 @@ function HowToPay({
 
 /** Member Money screen (PLAN §9): balance, quick links, how to pay, and activity ledger. */
 export function MoneyPage() {
+  const receiptsOn = useFeatureFlag("receipts");
   const [state, setState] = useState<
     | { status: "loading" }
     | { status: "error"; forbidden: boolean }
     | { status: "ready"; ledger: MyLedger }
   >({ status: "loading" });
   const [payInfo, setPayInfo] = useState<PayInfo | null>(null);
+  const [receiptReady, setReceiptReady] = useState(0);
 
   const load = useCallback((signal?: AbortSignal) => {
     void Promise.allSettled([
@@ -476,6 +481,21 @@ export function MoneyPage() {
     };
   }, [load]);
 
+  useEffect(() => {
+    if (!receiptsOn) return;
+    const controller = new AbortController();
+    fetchMyReceiptPeriods(controller.signal)
+      .then((periods) => {
+        if (!controller.signal.aborted) setReceiptReady(receiptReadyCount(periods));
+      })
+      .catch(() => {
+        // Swallow silently so /money never breaks if receipt periods fail to load.
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [receiptsOn]);
+
   const owesBalance = state.status === "ready" && state.ledger.owedSek > 0;
 
   return (
@@ -502,30 +522,34 @@ export function MoneyPage() {
 
       {state.status !== "loading" ? (
         <>
-          <nav aria-label="Money actions" className="bcq-money-nav">
-            <AppLink href="/money/claims" className="bcq-money-nav__card">
-              <span className="bcq-money-nav__left">
-                <span className="bcq-money-nav__icon" aria-hidden="true">
-                  <ReceiptIcon size={17} />
-                </span>
-                <span className="bcq-money-nav__label">Payment Claims</span>
-              </span>
-              <span className="bcq-money-nav__chevron" aria-hidden="true">
-                <ChevronRightIcon />
-              </span>
-            </AppLink>
-            <AppLink href="/money/passes" className="bcq-money-nav__card">
-              <span className="bcq-money-nav__left">
-                <span className="bcq-money-nav__icon" aria-hidden="true">
-                  <TicketIcon />
-                </span>
-                <span className="bcq-money-nav__label">Passes</span>
-              </span>
-              <span className="bcq-money-nav__chevron" aria-hidden="true">
-                <ChevronRightIcon />
-              </span>
-            </AppLink>
-          </nav>
+          <GroupedList.Section title="More">
+            <GroupedList.Row
+              href="/money/claims"
+              icon={<ReceiptIcon size={18} />}
+              label="Payment Claims"
+              chevron
+            />
+            <GroupedList.Row
+              href="/money/passes"
+              icon={<TicketIcon />}
+              label="Season Passes"
+              chevron
+            />
+            {receiptsOn ? (
+              <GroupedList.Row
+                href="/money/receipts"
+                icon={<ReceiptIcon size={18} />}
+                iconTone="amber"
+                label="Receipts"
+                chevron
+                trailing={
+                  receiptReady > 0 ? (
+                    <StatusChip tone="warning">{`${String(receiptReady)} ready`}</StatusChip>
+                  ) : undefined
+                }
+              />
+            ) : null}
+          </GroupedList.Section>
 
           <HowToPay info={payInfo} defaultExpanded={owesBalance} />
         </>

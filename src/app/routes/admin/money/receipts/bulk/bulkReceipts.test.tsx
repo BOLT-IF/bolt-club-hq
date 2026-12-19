@@ -1,0 +1,430 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { unzipSync } from "fflate";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type {
+  ReceiptListItem,
+  ReceiptPreview,
+  ReceiptSnapshot,
+} from "../../../../../../domain/receipts/types";
+import { configureApiClient } from "../../../../../api/client";
+import { ToastProvider } from "../../../../../components/ui/Toast";
+import { FeatureFlagsProvider } from "../../../../../lib/flags";
+import { receiptFilename } from "../../../../../lib/receipt-pdf/filename";
+import { registeredFrontendRoutes } from "../../../../registry";
+import { BulkReceiptsPage } from "./BulkReceiptsPage";
+
+const mockDrawReceiptPdf = vi.fn<(snapshot: ReceiptSnapshot) => Promise<Uint8Array>>();
+
+vi.mock("../../../../../lib/receipt-pdf/draw", () => ({
+  drawReceiptPdf: (snapshot: ReceiptSnapshot) => mockDrawReceiptPdf(snapshot),
+}));
+
+function json(status: number, body: unknown, headers?: Record<string, string>) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", ...headers },
+  });
+}
+
+function setWideScreen(wide: boolean) {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: vi.fn((query: string) => ({
+      matches: query.includes("min-width: 768px") ? wide : false,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+      onchange: null,
+    })),
+  });
+}
+
+const TERMS = [
+  {
+    id: "t_spring_27",
+    name: "Spring Term",
+    startsOn: "2027-01-17",
+    endsOn: "2027-05-16",
+    season: "spring",
+    clubYear: 2026,
+    status: "open",
+  },
+  {
+    id: "t_fall_26",
+    name: "Fall Term",
+    startsOn: "2026-08-20",
+    endsOn: "2026-12-15",
+    season: "fall",
+    clubYear: 2026,
+    status: "closed",
+  },
+];
+
+const MEMBERS = [
+  { id: "m1", displayName: "Anna Andersson", email: "anna@example.com", status: "active" },
+  { id: "m2", displayName: "Bo Berg", email: "bo@example.com", status: "active" },
+  { id: "m3", displayName: "Carin Carlsson", email: "carin@example.com", status: "active" },
+  { id: "m4", displayName: "David Dahl", email: "david@example.com", status: "active" },
+  { id: "m5", displayName: "Erased Person", email: "erased@example.com", status: "erased" },
+];
+
+const RECIPIENT = {
+  orgName: "BOLT IF",
+  orgNr: "802500-1234",
+  addressLine1: "Testgatan 1",
+  addressLine2: "111 22 Stockholm",
+  email: "info@bolt.se",
+  reference: "Kassör",
+};
+
+function makePreview(memberId: string, name: string, totalSek: number, hash = "h1"): ReceiptPreview {
+  return {
+    ref: { kind: "term", key: "t_spring_27" },
+    periodLabel: "Vårtermin 2027",
+    lines: [{ description: "Terminsavgift", unitPriceSek: totalSek, quantity: 1, sumSek: totalSek }],
+    totalSek,
+    previewHash: `${hash}-${memberId}`,
+    alreadyOnReceipts: [],
+    excluded: { unpaidCount: 0, unpaidSek: 0, partlyPaidCount: 0 },
+    payerDefaults: { name },
+  };
+}
+
+function makeSnapshot(
+  memberId: string,
+  name: string,
+  number: string,
+  totalSek: number,
+  address: string | null = null,
+  personnummer: string | null = null,
+): ReceiptSnapshot {
+  return {
+    id: `rcp_${memberId}`,
+    number,
+    issuedOn: "2027-02-01",
+    periodLabel: "Vårtermin 2027",
+    payer: { name, address, personnummer },
+    recipient: RECIPIENT,
+    lines: [{ description: "Terminsavgift", unitPriceSek: totalSek, quantity: 1, sumSek: totalSek }],
+    totalSek,
+    layoutVersion: 1,
+    status: "active",
+  };
+}
+
+function renderPage(flags = { money: true, receipts: true }) {
+  return render(
+    <FeatureFlagsProvider value={flags}>
+      <ToastProvider>
+        <BulkReceiptsPage />
+      </ToastProvider>
+    </FeatureFlagsProvider>,
+  );
+}
+
+beforeEach(() => {
+  setWideScreen(true);
+  mockDrawReceiptPdf.mockReset();
+  mockDrawReceiptPdf.mockImplementation((snapshot) =>
+    Promise.resolve(new TextEncoder().encode(`%PDF-1.4 ${snapshot.number} ${snapshot.payer.name}`)),
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  configureApiClient({});
+  vi.restoreAllMocks();
+});
+
+describe("BulkReceiptsPage", () => {
+  it("registers /admin/money/receipts/bulk route", () => {
+    expect(registeredFrontendRoutes().some((r) => r.path === "/admin/money/receipts/bulk")).toBe(
+      true,
+    );
+  });
+
+  it("gates on money and receipts flags", async () => {
+    const fetchMock = vi.fn();
+    configureApiClient({ fetch: fetchMock });
+
+    renderPage({ money: true, receipts: false });
+    expect(await screen.findByText(/not switched on/i)).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    cleanup();
+    renderPage({ money: false, receipts: true });
+    expect(await screen.findByText(/not switched on/i)).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("shows Open on a Computer with Copy Link below 768px", async () => {
+    setWideScreen(false);
+    const fetchMock = vi.fn();
+    configureApiClient({ fetch: fetchMock });
+
+    renderPage();
+    expect(await screen.findByText("Open on a Computer")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Copy Link/i })).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("validates pasted CSV errors and blocks Continue to Review until fixed or skipped", async () => {
+    configureApiClient({
+      fetch: (url) => {
+        if (url.endsWith("/terms")) return Promise.resolve(json(200, { terms: TERMS }));
+        if (url.endsWith("/admin/members")) return Promise.resolve(json(200, { members: MEMBERS }));
+        return Promise.resolve(json(404, { error: "not_found" }));
+      },
+    });
+
+    renderPage();
+    const select = await screen.findByLabelText(/Period/i);
+    expect((select as HTMLSelectElement).value).toBe("t_spring_27");
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    const textarea = await screen.findByLabelText(/Paste CSV/i);
+    fireEvent.change(textarea, {
+      target: { value: "email,personnummer\nunknown@example.com,bad-pnr" },
+    });
+
+    expect(await screen.findByText(/unknown@example\.com/i)).toBeTruthy();
+    expect(screen.getByText(/personnummer/i)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Continue to Review" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Fixing CSV re-enables Continue to Review
+    fireEvent.change(textarea, {
+      target: { value: "email,address,personnummer\nanna@example.com,Storgatan 1,19811218-9876" },
+    });
+    await waitFor(() => {
+      expect(
+        (screen.getByRole("button", { name: "Continue to Review" }) as HTMLButtonElement).disabled,
+      ).toBe(false);
+    });
+  });
+
+  it("shows review statuses and enforces bounded concurrency <= 2 for preview fetches", async () => {
+    let activePreviews = 0;
+    let peakPreviews = 0;
+    const activeReceipts: ReceiptListItem[] = [
+      {
+        id: "r_old",
+        number: "20270001",
+        periodLabel: "Vårtermin 2027",
+        periodKind: "term",
+        issuedOn: "2027-01-20",
+        totalSek: 500,
+        status: "active",
+        needsReview: false,
+        memberId: "m2",
+        memberName: "Bo Berg",
+        replacedById: null,
+        replacedByNumber: null,
+        voidReason: null,
+      },
+    ];
+
+    configureApiClient({
+      fetch: async (url) => {
+        if (url.endsWith("/terms")) return json(200, { terms: TERMS });
+        if (url.endsWith("/admin/members")) return json(200, { members: MEMBERS });
+        if (url.includes("/admin/receipts?")) {
+          return json(200, { receipts: activeReceipts, needsReviewCount: 0 });
+        }
+        if (url.includes("/receipts/preview?")) {
+          activePreviews += 1;
+          peakPreviews = Math.max(peakPreviews, activePreviews);
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          activePreviews -= 1;
+
+          if (url.includes("/m1/")) return json(200, makePreview("m1", "Anna Andersson", 1200));
+          if (url.includes("/m2/")) return json(409, { error: "nothing_to_receipt" });
+          if (url.includes("/m3/")) return json(409, { error: "nothing_to_receipt" });
+          if (url.includes("/m4/")) {
+            return json(409, { error: "over_cash" });
+          }
+        }
+        return json(404, { error: "not_found" });
+      },
+    });
+
+    renderPage();
+    await screen.findByLabelText(/Period/i);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    const textarea = await screen.findByLabelText(/Paste CSV/i);
+    fireEvent.change(textarea, {
+      target: { value: "email,address\nanna@example.com,Storgatan 1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue to Review" }));
+
+    const table = await screen.findByRole("table");
+    await waitFor(() => {
+      expect(within(table).getByText("Anna Andersson")).toBeTruthy();
+      expect(within(table).getByText("Ready")).toBeTruthy();
+      expect(within(table).getByText("Already Receipted")).toBeTruthy();
+      expect(within(table).getByText("Nothing to Receipt")).toBeTruthy();
+      expect(within(table).getByText("Error")).toBeTruthy();
+      expect(within(table).getByText("From CSV")).toBeTruthy();
+    });
+
+    expect(peakPreviews).toBeLessThanOrEqual(2);
+    // Erased member should not even be previewed
+    expect(within(table).queryByText("Erased Person")).toBeNull();
+    expect(screen.getByRole("button", { name: "Issue 1 Receipt" })).toBeTruthy();
+  });
+
+  it("runs sequentially with deterministic idempotency keys, handles replay and 410, retries only failed rows, and builds a valid ZIP", async () => {
+    const issueCalls: Array<{ memberId: string; key: string; body: unknown }> = [];
+    let failM2Once = true;
+    let m2PreviewVersion = 1;
+
+    configureApiClient({
+      fetch: async (url, init) => {
+        if (url.endsWith("/terms")) return json(200, { terms: TERMS });
+        if (url.endsWith("/admin/members")) {
+          return json(200, { members: MEMBERS.slice(0, 4) });
+        }
+        if (url.includes("/admin/receipts?")) {
+          return json(200, { receipts: [], needsReviewCount: 0 });
+        }
+        if (url.includes("/receipts/preview?")) {
+          if (url.includes("/m1/")) return json(200, makePreview("m1", "Anna Andersson", 1200));
+          if (url.includes("/m2/")) {
+            return json(200, makePreview("m2", "Bo Berg", 800, `v${String(m2PreviewVersion)}`));
+          }
+          if (url.includes("/m3/")) return json(200, makePreview("m3", "Carin Carlsson", 600));
+          if (url.includes("/m4/")) return json(200, makePreview("m4", "David Dahl", 400));
+        }
+        if (init?.method === "POST" && url.includes("/admin/members/")) {
+          const match = /\/admin\/members\/([^/]+)\/receipts$/.exec(url);
+          const memberId = match?.[1] ?? "";
+          const headers = new Headers(init.headers);
+          const key = headers.get("Idempotency-Key") ?? "";
+          const body = typeof init.body === "string" ? (JSON.parse(init.body) as unknown) : null;
+          issueCalls.push({ memberId, key, body });
+
+          if (memberId === "m1") {
+            return json(
+              201,
+              makeSnapshot("m1", "Anna Andersson", "20270001", 1200, "Storgatan 1", "19811218-9876"),
+            );
+          }
+          if (memberId === "m2") {
+            if (failM2Once) {
+              failM2Once = false;
+              m2PreviewVersion = 2;
+              return json(409, { error: "preview_stale" });
+            }
+            return json(201, makeSnapshot("m2", "Bo Berg", "20270002", 800));
+          }
+          if (memberId === "m3") {
+            return json(201, makeSnapshot("m3", "Carin Carlsson", "20270003", 600), {
+              "Idempotent-Replayed": "true",
+            });
+          }
+          if (memberId === "m4") {
+            return json(410, {
+              error: "receipt_not_active",
+              status: "voided",
+              voidReason: "Duplicate",
+            });
+          }
+        }
+        return json(404, { error: "not_found" });
+      },
+    });
+
+    // Capture ZIP download blob & filename
+    let capturedBlob: Blob | null = null;
+    let capturedFilename = "";
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+      capturedBlob = blob as Blob;
+      return "blob:mock-zip";
+    });
+    URL.revokeObjectURL = vi.fn();
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        capturedFilename = this.download;
+      });
+
+    try {
+      renderPage();
+      await screen.findByLabelText(/Period/i);
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+      const textarea = await screen.findByLabelText(/Paste CSV/i);
+      fireEvent.change(textarea, {
+        target: {
+          value: "email,address,personnummer\nanna@example.com,Storgatan 1,19811218-9876",
+        },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Continue to Review" }));
+
+      const issueBtn = await screen.findByRole("button", { name: "Issue 4 Receipts" });
+      fireEvent.click(issueBtn);
+
+      // Confirm dialog
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText("Issue 4 Receipts?")).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Issue Receipts" }));
+
+      // Results step
+      const resultsTable = await screen.findByRole("table");
+      await waitFor(() => {
+        expect(within(resultsTable).getByText("20270001")).toBeTruthy();
+        expect(within(resultsTable).getByText("20270003")).toBeTruthy();
+        expect(within(resultsTable).getByText("Already Issued")).toBeTruthy();
+        expect(within(resultsTable).getByText(/no longer valid/i)).toBeTruthy();
+      });
+
+      expect(issueCalls.map((c) => c.key)).toEqual([
+        "bulk-receipt:term:t_spring_27:m1",
+        "bulk-receipt:term:t_spring_27:m2",
+        "bulk-receipt:term:t_spring_27:m3",
+        "bulk-receipt:term:t_spring_27:m4",
+      ]);
+
+      // Retry Failed re-previews m2 (getting fresh hash) and retries m2 and m4 with same deterministic keys
+      issueCalls.length = 0;
+      fireEvent.click(screen.getByRole("button", { name: "Retry Failed" }));
+      await waitFor(() => {
+        expect(within(resultsTable).getByText("20270002")).toBeTruthy();
+      });
+      expect(issueCalls.map((c) => c.key)).toEqual([
+        "bulk-receipt:term:t_spring_27:m2",
+        "bulk-receipt:term:t_spring_27:m4",
+      ]);
+      // Confirm fresh previewHash was used for m2 on retry
+      expect((issueCalls[0]?.body as { previewHash: string }).previewHash).toBe("v2-m2");
+
+      // Download ZIP contains only the 3 active snapshots (m1, m2, m3) — m4 (410) is excluded!
+      fireEvent.click(screen.getByRole("button", { name: "Download ZIP" }));
+      await waitFor(() => {
+        expect(clickSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(capturedFilename).toBe("kvitton-vartermin-2027.zip");
+      expect(capturedBlob).not.toBeNull();
+      const zipBytes = new Uint8Array(await capturedBlob!.arrayBuffer());
+      const unzipped = unzipSync(zipBytes);
+      const expectedNames = [
+        receiptFilename(makeSnapshot("m1", "Anna Andersson", "20270001", 1200)),
+        receiptFilename(makeSnapshot("m2", "Bo Berg", "20270002", 800)),
+        receiptFilename(makeSnapshot("m3", "Carin Carlsson", "20270003", 600)),
+      ].sort();
+      expect(Object.keys(unzipped).sort()).toEqual(expectedNames);
+      expect(new TextDecoder().decode(unzipped[expectedNames[0]!]!)).toContain("%PDF-1.4 20270001");
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      clickSpy.mockRestore();
+    }
+  });
+});

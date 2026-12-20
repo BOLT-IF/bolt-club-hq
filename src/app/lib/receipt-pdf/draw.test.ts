@@ -200,3 +200,104 @@ describe("drawReceiptPdf", () => {
     expect(LAYOUTS[CURRENT_LAYOUT_VERSION]).toBeTypeOf("function");
   });
 });
+
+describe("layout v2", () => {
+  const v2 = (s: Parameters<typeof drawReceiptPdf>[0]) => draw({ ...s, layoutVersion: 2 });
+
+  it("is byte-identical when drawn twice", async () => {
+    const [a, b] = [await v2(SIX_LINES_FIXTURE), await v2(SIX_LINES_FIXTURE)];
+    expect(Buffer.from(a).equals(Buffer.from(b))).toBe(true);
+  });
+
+  it("prints ISO accounting date, single-space Moms 0%, and Swedish capitals", async () => {
+    const [page] = await extractPdfText(await v2(ONE_LINE_FIXTURE));
+    const text = (page ?? []).join("\n");
+    expect(text).toContain("KVITTO");
+    expect(text).toContain("N°: 20270001");
+    expect(text).toContain("Datum: 2027-03-04");
+    expect(text).toContain("Avser: Vårtermin 2027");
+    expect(text).toContain("Moms 0%");
+    expect(text).not.toContain("Moms    0%");
+    expect(text).toContain("Betald");
+    expect(text).toContain("1 330 kr");
+    expect(text).toContain("Ö");
+    expect(text).not.toContain("Sida");
+  });
+
+  it("paginates a 40-line receipt cleanly across 2 pages (`Sida 1 av 2` / `Sida 2 av 2`)", async () => {
+    const bytes = await v2(FORTY_LINES_FIXTURE);
+    const pages = await extractPdfText(bytes);
+    const count = (await PDFDocument.load(bytes)).getPageCount();
+    expect(count).toBe(2);
+    expect(pages).toHaveLength(2);
+    pages.forEach((strings, i) => {
+      const last = i === count - 1;
+      expect(strings, `page ${String(i + 1)} footer`).toContain(
+        `Sida ${String(i + 1)} av ${String(count)}`,
+      );
+      expect(strings, `page ${String(i + 1)} header`).toContain("Beskrivning");
+      expect(strings.filter((t) => t.startsWith("Drop-in")).length).toBeGreaterThan(0);
+      expect(strings.includes("Betald")).toBe(last);
+      expect(strings.includes("Totalt exkl moms")).toBe(last);
+    });
+    expect(pages.flat().filter((t) => t.startsWith("Drop-in"))).toEqual(
+      FORTY_LINES_FIXTURE.lines.map((l) => l.description),
+    );
+  });
+
+  it("keeps U+00A0 non-breaking spaces glued together when wrapping", async () => {
+    const desc = `Medlemsavgift och träning ${"x".repeat(32)} 5\u00a0000\u00a0kr`;
+    const [page] = await extractPdfText(
+      await v2({
+        ...ONE_LINE_FIXTURE,
+        lines: [{ description: desc, unitPriceSek: 5000, quantity: 1, sumSek: 5000 }],
+        totalSek: 5000,
+      }),
+    );
+    expect((page ?? []).some((t) => t.includes("5\u00a0000\u00a0kr"))).toBe(true);
+  });
+
+  it("omits whitespace-only optional payer and recipient fields", async () => {
+    const [page] = await extractPdfText(
+      await v2({
+        ...ONE_LINE_FIXTURE,
+        payer: { name: "Åsa Öberg", address: "   ", personnummer: "   " },
+        recipient: { ...ONE_LINE_FIXTURE.recipient, email: "   ", reference: "   " },
+      }),
+    );
+    const text = (page ?? []).join("\n");
+    expect(text).not.toContain("Personnummer");
+    expect(text).not.toContain("E-post:");
+    expect(text).not.toContain("Vår referens:");
+  });
+
+  it("renders totals cleanly when lines is empty", async () => {
+    const [page] = await extractPdfText(
+      await v2({
+        ...ONE_LINE_FIXTURE,
+        lines: [],
+        totalSek: 0,
+      }),
+    );
+    expect(page).toContain("Betald");
+    expect(page).toContain("Totalt exkl moms");
+  });
+
+  it("scales extreme numeric cells instead of overflowing columns", async () => {
+    const [page] = await extractPdfText(
+      await v2({
+        ...ONE_LINE_FIXTURE,
+        lines: [
+          {
+            description: "Stor avgift",
+            unitPriceSek: 1_000_000_000,
+            quantity: 1,
+            sumSek: 1_000_000_000,
+          },
+        ],
+        totalSek: 1_000_000_000,
+      }),
+    );
+    expect(page).toContain("1 000 000 000 kr");
+  });
+});

@@ -1,9 +1,11 @@
 /**
- * The characters a receipt PDF can print (layout v1 contract, plan §7.1).
+ * The characters a receipt PDF can print (layout v2 contract, plan §7.1).
  *
- * Source Sans 3 covers all of it. Anything outside would be drawn as a blank box on a legal
- * document, so `drawReceiptPdf` refuses it (`unprintable_text`) and the receipts API (S12.5)
- * uses `isReceiptPrintable` to give the user an inline error first.
+ * Both Source Sans 3 (v1) and Plus Jakarta Sans (v2) cover all of it. Soft hyphen (`U+00AD`) and
+ * the two obsolete glyphs absent from Plus Jakarta Sans (`U+0149` ŉ, `U+017F` ſ) are excluded.
+ * Anything outside would be drawn as a blank box on a legal document, so `drawReceiptPdf` refuses
+ * it (`unprintable_text`) and the receipts API (S12.5) uses `isReceiptPrintable` to give the user
+ * an inline error first.
  *
  * No browser or pdf-lib imports here: the Worker imports this file too. Changing the set is a
  * new layout version, because an older receipt must keep redrawing identically.
@@ -12,7 +14,9 @@
 /** Inclusive `[from, to]` code-point ranges. */
 export const RECEIPT_CHARSET_RANGES: readonly (readonly [number, number])[] = [
   [0x20, 0x7e], // Basic Latin (printable ASCII)
-  [0xa0, 0x17f], // Latin-1 Supplement + Latin Extended-A (Nordic, German, French, Polish, Czech, ...)
+  [0xa0, 0xac], // Latin-1 Supplement up to ¬ (excludes U+00AD soft hyphen)
+  [0xae, 0x148], // Latin-1 Supplement + Latin Extended-A through ň (excludes U+0149 ŉ)
+  [0x14a, 0x17e], // Latin Extended-A Ŋ–ž (excludes U+017F ſ)
   [0x2013, 0x2014], // – —
   [0x2018, 0x2019], // ‘ ’
   [0x201c, 0x201d], // “ ”

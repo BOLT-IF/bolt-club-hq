@@ -21,3 +21,14 @@ describe.each(Object.keys(GOLDEN_FIXTURES) as GoldenName[])("golden v1: %s", (na
     expect(Buffer.from(bytes).equals(golden)).toBe(true);
   });
 });
+
+describe.each(Object.keys(GOLDEN_FIXTURES) as GoldenName[])("golden v2: %s", (name) => {
+  it("redraws byte-equal to golden/v2", async () => {
+    const golden = readFileSync(new URL(`./golden/v2/${name}.pdf`, import.meta.url));
+    const bytes = await drawReceiptPdf(
+      { ...GOLDEN_FIXTURES[name], layoutVersion: 2 },
+      { loadAssets: loadAssetsFromDisk },
+    );
+    expect(Buffer.from(bytes).equals(golden)).toBe(true);
+  });
+});

@@ -16,7 +16,7 @@ import { drawReceiptPdf } from "./draw";
 import { GOLDEN_FIXTURES, type GoldenName } from "./golden/fixtures";
 import { loadAssetsFromDisk } from "./test-support";
 
-const VERSION = 1;
+const VERSION = 2;
 
 describe.runIf(process.env.GENERATE_GOLDEN === "1")("generate golden PDFs", () => {
   it.each(Object.keys(GOLDEN_FIXTURES) as GoldenName[])("v%s", async (name) => {
@@ -24,7 +24,7 @@ describe.runIf(process.env.GENERATE_GOLDEN === "1")("generate golden PDFs", () =
     const file = new URL(`${name}.pdf`, dir);
     expect(existsSync(file), `${name}.pdf exists: golden files are frozen`).toBe(false);
     mkdirSync(dir, { recursive: true });
-    const fixture = GOLDEN_FIXTURES[name];
+    const fixture = { ...GOLDEN_FIXTURES[name], layoutVersion: VERSION };
     writeFileSync(file, await drawReceiptPdf(fixture, { loadAssets: loadAssetsFromDisk }));
   });
 });

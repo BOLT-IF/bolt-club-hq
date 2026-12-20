@@ -5,4 +5,4 @@
  * frozen. Any visual change ships as a new layout version (new `layouts/vN.ts`, new
  * `public/receipts/vN/` assets, new golden PDFs) and then bumps this number. Never lower it.
  */
-export const CURRENT_LAYOUT_VERSION = 1;
+export const CURRENT_LAYOUT_VERSION = 2;

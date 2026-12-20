@@ -21,18 +21,20 @@ A receipt is kept for seven years and **redrawn from its snapshot on every downl
 | Path | Purpose |
 |---|---|
 | `draw.ts` | `drawReceiptPdf(snapshot, { loadAssets? })`: checks `status` and `layoutVersion`, dispatches to a layout |
-| `layouts/index.ts`, `layouts/v1.ts` | version → drawing function; the frozen v1 drawing code |
+| `layouts/index.ts`, `layouts/v1.ts`, `layouts/v2.ts` | version → drawing function; frozen v1 and current v2 drawing code |
 | `engine.ts` | loads pdf-lib and fontkit once, together, on first use (memoised) |
 | `charset.ts` | the printable-character contract (`RECEIPT_CHARSET_RANGES`, `isReceiptPrintable`); no browser imports, the Worker uses it too |
 | `assets.ts` | `AssetLoader` seam: the browser fetches `/receipts/<path>` (cached in memory); Node tests read `public/receipts/` from disk |
 | `filename.ts`, `savePdf.ts`, `zip.ts` | `receiptFilename`, `savePdf` (share sheet or download, §7.4), `zipPdfs` (fflate, level 0) |
 | `usePreparedPdf.ts` | hook that pre-draws the PDF so the Save button can call `savePdf` synchronously inside the tap |
-| `golden/fixtures.ts`, `golden/v1/` | fixed snapshots and the PDFs drawn from them (also the H3 visual sign-off samples) |
+| `golden/fixtures.ts`, `golden/v1/`, `golden/v2/` | fixed snapshots and the PDFs drawn from them (v1 frozen, v2 current) |
 | `test-support.ts` | test-only: disk asset loader and a PDF text extractor |
 
 `pdf-lib`, `@pdf-lib/fontkit` and `fflate` are loaded with dynamic `import()` so they stay out of the first-load bundle.
 
 ## Fonts (SIL OFL 1.1)
+
+`public/receipts/v2/fonts/` holds **Plus Jakarta Sans** Regular and Bold (static TTF, Google Fonts v12) from <https://github.com/tokotype/PlusJakartaSans>, copyright 2020 The Plus Jakarta Sans Project Authors, licensed under the SIL Open Font License 1.1 (`OFL.txt` alongside). v2 is the current layout (`CURRENT_LAYOUT_VERSION = 2`): ~126 KB raw fonts (~85% smaller than v1), ISO 8601 dates (`YYYY-MM-DD`), right-aligned Totals with compact `Betald` chevron, and balanced 2-page pagination for 40-line receipts (`Sida 1 av 2` / `Sida 2 av 2`).
 
 `public/receipts/v1/fonts/` holds **Source Sans 3** Regular and Bold (release `3.052R`, TTF) from <https://github.com/adobe-fonts/source-sans>, copyright 2010-2024 Adobe, licensed under the SIL Open Font License 1.1. The licence is in `OFL.txt` next to them and must ship with the fonts. They replace KvittoMaker's Penumbra Sans and Matteo, which are **never** committed (this repo is public).
 

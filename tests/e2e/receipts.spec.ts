@@ -133,7 +133,7 @@ class FakeReceiptsStore {
       recipient: RECIPIENT,
       lines,
       totalSek: SEED_TOTAL,
-      layoutVersion: 1,
+      layoutVersion: 2,
       status: "active",
       memberId: MEMBER_ID,
       memberName: MEMBER_NAME,

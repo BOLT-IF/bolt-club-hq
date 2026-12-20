@@ -2,6 +2,14 @@
 
 Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives the decision, the reason, and what it changes.
 
+## 2026-12-20: Receipt PDF layout v2 (H3 visual sign-off)
+
+- **Decision:** Keep `layouts/v1.ts`, `public/receipts/v1/`, and `golden/v1/` frozen (D22 / §7.5), add `layouts/v2.ts` + `public/receipts/v2/` + `golden/v2/`, and bump `CURRENT_LAYOUT_VERSION` to `2` before turning `FLAG_RECEIPTS` on.
+- **Font:** **Plus Jakarta Sans** Regular + Bold (static TTF, SIL OFL 1.1, `OFL.txt` alongside) — chosen by Ashok from 4 rendered previews (`receipt-v2-font-options.md`). Matches KvittoMaker's Matteo geometric warmth while shrinking raw font assets from ~859 KB (`Source Sans 3`) to **~126 KB (−85%)**.
+- **Date & totals:** ISO 8601 accounting date (`Datum: YYYY-MM-DD`), keeping `Avser:` period line; right-aligned Totals labels & VAT note with compact `Betald` green chevron tucked beside `Summa` (matching KvittoMaker originals); single space in `Moms 0%`.
+- **Pagination & edge cases:** Tuned geometry (`MARGIN_X = 68`, `MARGIN_TOP = 64`, `MARGIN_BOTTOM = 58`, `BODY = 9.5`, `ROW_PAD = 5.5`) fits 40-line receipts cleanly on **2 balanced pages** (`19 + 21` rows, `Sida 1 av 2` / `Sida 2 av 2`); `wrap()` splits on `/[ \t]+/` so `U+00A0` stays glued; optional fields trimmed before prefixing; empty-lines totals page-break check; numeric column auto-fit (floor 7 pt).
+- **Charset contract:** Excludes soft hyphen `U+00AD` (which printed visible `-`) and the two obsolete code points absent from Plus Jakarta Sans (`U+0149` `ŉ`, `U+017F` `ſ`). Both `v1` and `v2` fonts pass full coverage tests.
+
 ## 2026-12-19: S12.9 receipts E2E test harness ruling
 
 - **Deterministic in-memory `page.route()` mocks in `tests/e2e/receipts.spec.ts`:** CI's `e2e-tests` job runs `playwright.config.ts` → `wrangler dev --local` with `ENV=prod` and `FLAG_RECEIPTS=off` (where `X-Test-Now` and `X-Test-Identity` throw by design, and Postgres is not migrated by that job). Following every other spec in `tests/e2e/` (`s5.2-member-money.spec.ts`, `s5.5-claims.spec.ts`, `club-week.spec.ts`, `split-cost.spec.ts`), `tests/e2e/receipts.spec.ts` uses `serviceWorkers: "block"` and an in-memory state machine (no click-through ledger setup), while still loading the real `/receipts/v1/` fonts and logo to verify `%PDF` generation end-to-end. Real Postgres API/authz/replay/concurrency/retention coverage lives in `src/worker/receipts/*.db.test.ts`.

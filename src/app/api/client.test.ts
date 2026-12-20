@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CLIENT_VERSION, apiFetch, configureApiClient, newIdempotencyKey } from "./client";
+import {
+  ApiError,
+  CLIENT_VERSION,
+  apiFetch,
+  configureApiClient,
+  isFinalRefusal,
+  newIdempotencyKey,
+} from "./client";
 import { isClientOutdated, resetClientOutdatedForTests } from "../lib/clientVersion";
 
 function jsonResponse(status: number, body: unknown = null): Response {
@@ -104,5 +111,21 @@ describe("apiFetch", () => {
     const b = newIdempotencyKey();
     expect(a).not.toBe(b);
     expect(a.length).toBeGreaterThanOrEqual(16);
+  });
+});
+
+describe("isFinalRefusal", () => {
+  it("returns true for final 4xx ApiErrors", () => {
+    expect(isFinalRefusal(new ApiError(400, { error: "invalid_payer" }))).toBe(true);
+    expect(isFinalRefusal(new ApiError(409, { error: "over_cash" }))).toBe(true);
+    expect(isFinalRefusal(new ApiError(410, { error: "receipt_not_active" }))).toBe(true);
+    expect(isFinalRefusal(new ApiError(422, null))).toBe(true);
+  });
+
+  it("returns false for 409 idempotency_key_in_progress, 5xx, and non-ApiError failures", () => {
+    expect(isFinalRefusal(new ApiError(409, { error: "idempotency_key_in_progress" }))).toBe(false);
+    expect(isFinalRefusal(new ApiError(500, { error: "internal" }))).toBe(false);
+    expect(isFinalRefusal(new ApiError(503, "unavailable"))).toBe(false);
+    expect(isFinalRefusal(new TypeError("network failed"))).toBe(false);
   });
 });

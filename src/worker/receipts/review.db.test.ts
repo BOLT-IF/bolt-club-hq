@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type {
   AdminReceiptView,
   ReceiptListItem,
+  ReceiptPeriodOption,
   ReceiptSnapshot,
 } from "../../domain/receipts/types";
 import { receiptEntry } from "../../../db/schema";
@@ -420,5 +421,36 @@ describe("over-cash guard (integrator rule + review of #234, fix 1)", () => {
         .sort(),
     ).toEqual([r1.id, r2.id].sort());
     expect(reg.receipts.find((r) => r.id === rOther.id)?.needsReview).toBe(false);
+  });
+
+  it("periods() zeroes availableCount/availableSek when issuing a period would exceed cash paid", async () => {
+    const m = await h.member();
+    const [a] = await h.paid(m, [100, 100]);
+    const ab = await h.issueOk(m);
+    await h.reverse(a ?? "");
+    await h.charge(m, 100); // C, paid by the freed 100 kr credit; cash=200, receipted=200
+    h.clock.advance(60_000);
+
+    const own = await (
+      await h.get("/me/receipts/periods", m)
+    ).json<{ periods: ReceiptPeriodOption[] }>();
+    const admin = await (
+      await h.get(`/admin/members/${m.id}/receipts/periods`, h.admin)
+    ).json<{ periods: ReceiptPeriodOption[] }>();
+    for (const list of [own.periods, admin.periods]) {
+      const yr = list.find((p) => p.ref.kind === "calendar_year" && p.ref.key === "2027");
+      expect(yr).toMatchObject({ availableCount: 0, availableSek: 0 });
+    }
+
+    // Once the over-stated receipt is voided, B and C are back within cash and advertised as ready.
+    expect(
+      (await h.post(`/admin/receipts/${ab.id}/void`, { reason: "A återbetald" }, h.admin)).status,
+    ).toBe(200);
+    const afterVoid = await (
+      await h.get("/me/receipts/periods", m)
+    ).json<{ periods: ReceiptPeriodOption[] }>();
+    expect(
+      afterVoid.periods.find((p) => p.ref.kind === "calendar_year" && p.ref.key === "2027"),
+    ).toMatchObject({ availableCount: 2, availableSek: 200 });
   });
 });

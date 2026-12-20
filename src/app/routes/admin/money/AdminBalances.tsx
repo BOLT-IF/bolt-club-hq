@@ -4,9 +4,12 @@ import { ApiError, apiFetch, newIdempotencyKey } from "../../../api/client";
 import {
   Button,
   ChevronRightIcon,
+  ClearIcon,
   ConfirmDialog,
   EmptyState,
   ErrorState,
+  ReceiptIcon,
+  SearchIcon,
   Skeleton,
   StatusChip,
   useToast,
@@ -54,26 +57,6 @@ function BanknoteIcon() {
   );
 }
 
-function ReceiptIcon() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z" />
-      <path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8" />
-      <path d="M12 17.5v-11" />
-    </svg>
-  );
-}
-
 function TicketIcon() {
   return (
     <svg
@@ -112,44 +95,6 @@ function CoinsIcon() {
       <path d="M18.09 10.37A6 6 0 1 1 10.34 18" />
       <path d="M7 6h1v4" />
       <path d="m16.71 13.88.7.71-2.82 2.82" />
-    </svg>
-  );
-}
-
-function SearchIcon() {
-  return (
-    <svg
-      width="18"
-      height="18"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <circle cx="11" cy="11" r="8" />
-      <path d="m21 21-4.3-4.3" />
-    </svg>
-  );
-}
-
-function ClearIcon() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <line x1="18" y1="6" x2="6" y2="18" />
-      <line x1="6" y1="6" x2="18" y2="18" />
     </svg>
   );
 }
@@ -430,7 +375,7 @@ export function AdminBalances() {
             }}
           >
             <span className="bcq-money-action-pill__icon" aria-hidden="true">
-              <ReceiptIcon />
+              <ReceiptIcon size={16} />
             </span>
             <span>Receipts</span>
             {state.needsReviewReceiptsCount > 0 ? (

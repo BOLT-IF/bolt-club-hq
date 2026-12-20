@@ -11,12 +11,20 @@ import "./receipts.css";
 
 export interface ReceiptPdfState {
   readonly status: "preparing" | "ready" | "error";
+  /** Machine code from `usePreparedPdf`. Permanent codes hide the futile Try Again button. */
+  readonly errorCode?: string | null;
   /** Called synchronously from the tap handler (iOS user-gesture rule, plan §7.4). */
   readonly onSave: () => void;
   readonly onRetry: () => void;
   /** Inline feedback shown inside the sheet footer so toasts never stack over the footer. */
   readonly notice?: { readonly text: string; readonly tone: "success" | "danger" } | null;
 }
+
+const PERMANENT_PDF_ERRORS: Readonly<Record<string, string>> = {
+  unprintable_text: "This receipt has text the PDF can't print.",
+  unknown_layout_version: "This receipt needs a newer version of the app. Reload to update.",
+  receipt_not_active: "This receipt is no longer active.",
+};
 
 /** Extras the admin register (§8.2 F) slots into the same sheet. */
 export interface ReceiptSheetAdminSlot {
@@ -65,14 +73,17 @@ export function ReceiptSheet({
     const preparing = pdf?.status === "preparing";
     const saveLabel = preparing ? "Preparing…" : touch ? "Save PDF" : "Download PDF";
     const notice = pdf?.notice ?? null;
+    const permanentError = pdf?.errorCode ? PERMANENT_PDF_ERRORS[pdf.errorCode] : undefined;
     footer = (
       <div className="bcq-rcpt-footer">
         {pdf?.status === "error" ? (
           <div className="bcq-rcpt-banner bcq-rcpt-banner--error" role="alert">
-            <p className="bcq-rcpt-banner__text">Couldn't prepare the PDF</p>
-            <Button variant="tonal" onClick={pdf.onRetry}>
-              Try Again
-            </Button>
+            <p className="bcq-rcpt-banner__text">{permanentError ?? "Couldn't prepare the PDF"}</p>
+            {permanentError === undefined ? (
+              <Button variant="tonal" onClick={pdf.onRetry}>
+                Try Again
+              </Button>
+            ) : null}
           </div>
         ) : notice !== null ? (
           <div

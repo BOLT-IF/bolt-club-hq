@@ -30,21 +30,7 @@ export function pluralItems(count: number): string {
  * Receipt period labels are Swedish (they are frozen onto the PDF); the app is English.
  * Unknown labels, such as a term with a custom name, pass through unchanged.
  */
-export function periodLabelForUi(swedishLabel: string): string {
-  const match = /^(Vårtermin|Hösttermin|Verksamhetsår|Kalenderår) (.+)$/.exec(swedishLabel);
-  if (!match) return swedishLabel;
-  const rest = match[2] ?? "";
-  switch (match[1]) {
-    case "Vårtermin":
-      return `Spring ${rest}`;
-    case "Hösttermin":
-      return `Fall ${rest}`;
-    case "Verksamhetsår":
-      return `Club Year ${rest}`;
-    default:
-      return rest;
-  }
-}
+export { uiPeriodLabel as periodLabelForUi } from "../../../domain/receipts/labels";
 
 /** `3 items are already on receipt 20270004 and aren't included.`; null when there are none. */
 export function alreadyOnReceiptsText(

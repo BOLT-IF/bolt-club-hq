@@ -18,9 +18,9 @@ test.use({ serviceWorkers: "block" });
 /**
  * S12.9: End-to-end Playwright suite for Receipts (Kvitto) across Desktop, iPhone/WebKit, and
  * Android. Follows the repo's tests/e2e/ convention (CI's e2e-tests job runs wrangler dev with
- * ENV=prod and FLAG_RECEIPTS=off, so X-Test-Now/X-Test-Identity are disabled): the API is backed
- * by a deterministic in-memory state machine (no click-through ledger setup), while the browser
- * loads the real /receipts/v1/ fonts & logo and draws real PDF bytes with pdf-lib + fontkit.
+ * ENV=prod, so X-Test-Now/X-Test-Identity are disabled): the API is backed by a deterministic
+ * in-memory state machine (no click-through ledger setup), while the browser loads the real
+ * /receipts/v2/ fonts & logo and draws real PDF bytes with pdf-lib + fontkit.
  */
 
 const RECIPIENT: ReceiptRecipient = {

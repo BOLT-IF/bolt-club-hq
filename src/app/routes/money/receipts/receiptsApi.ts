@@ -119,11 +119,7 @@ export function isReceiptNotActiveError(error: unknown): boolean {
   return error instanceof ApiError && error.status === 410;
 }
 
-/** Rotate `Idempotency-Key` after final 4xx refusals, but keep it on 409 in-progress and 5xx/network retries. */
-export function isFinalRefusal(error: unknown): boolean {
-  if (!(error instanceof ApiError) || error.status < 400 || error.status >= 500) return false;
-  return apiErrorCode(error) !== "idempotency_key_in_progress";
-}
+export { isFinalRefusal } from "../../../api/client";
 
 export const RECEIPT_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   preview_stale: "Your payments changed. We've refreshed the receipt.",

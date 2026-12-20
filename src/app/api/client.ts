@@ -52,6 +52,15 @@ export function newIdempotencyKey(): string {
   return crypto.randomUUID();
 }
 
+/**
+ * True for final 4xx refusals that should rotate the Idempotency-Key before retrying;
+ * false for 409 `idempotency_key_in_progress`, 5xx, and network errors (keep the key).
+ */
+export function isFinalRefusal(error: unknown): boolean {
+  if (!(error instanceof ApiError) || error.status < 400 || error.status >= 500) return false;
+  return (error.body as { error?: unknown } | null)?.error !== "idempotency_key_in_progress";
+}
+
 function currentLocation(): string {
   const { pathname, search, hash } = window.location;
   return `${pathname}${search}${hash}`;

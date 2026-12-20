@@ -26,9 +26,13 @@ vi.mock("../../../../lib/receipt-pdf/usePreparedPdf", () => ({
   usePreparedPdf: (...args: unknown[]) => mockUsePreparedPdf(...args) as unknown,
 }));
 
-vi.mock("../../../../lib/receipt-pdf/savePdf", () => ({
-  savePdf: (...args: unknown[]) => mockSavePdf(...args) as unknown,
-}));
+vi.mock("../../../../lib/receipt-pdf/savePdf", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../../lib/receipt-pdf/savePdf")>();
+  return {
+    ...actual,
+    savePdf: (...args: unknown[]) => mockSavePdf(...args) as unknown,
+  };
+});
 
 function json(status: number, body: unknown, headers?: Record<string, string>) {
   return new Response(JSON.stringify(body), {

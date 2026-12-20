@@ -93,7 +93,7 @@ Re-verify vendor limits before launch:
 3. Update `PUSH_BATCH_CAP` (`src/worker/notifications/push-sender.ts`) and `GOOGLE_HIDDEN_IN_INSTALLED_IOS` (`src/app/auth/google.ts`) if S0.6 measurements/tests call for a change.
 
 ### Stage 2: Feature flag verification & Alpha (admins + treasurer)
-All four flags (`FLAG_EVENTS`, `FLAG_MONEY`, `FLAG_INBOX`, `FLAG_POLLS`) are `"on"` in `wrangler.jsonc` for production (and `"off"` for PR preview builds). `FLAG_RECEIPTS` remains `"off"` until human gates **H2** (treasurer check) and **H4** (Section 1.1 real-device QA) pass. Verify each area in order during Alpha:
+All five production flags (`FLAG_EVENTS`, `FLAG_MONEY`, `FLAG_INBOX`, `FLAG_POLLS`, `FLAG_RECEIPTS`) are `"on"` in `wrangler.jsonc` for production (and `"off"` for PR preview builds). Verify each area in order during Alpha:
 
 1. **`FLAG_EVENTS`**
    - Configure club settings (`/admin/settings`), including bank details, club fees (Fall 160 kr / Spring 85 kr), and `roster_app_url` (`BOLT-IF/roster-generator`).

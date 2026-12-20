@@ -11,7 +11,7 @@ import {
   type IssueReceiptValues,
 } from "../../../../components/receipts";
 import { BottomSheet, ErrorState, Skeleton, useToast } from "../../../../components/ui";
-import { savePdf } from "../../../../lib/receipt-pdf/savePdf";
+import { isTouchPrimary, savePdf } from "../../../../lib/receipt-pdf/savePdf";
 import { usePreparedPdf } from "../../../../lib/receipt-pdf/usePreparedPdf";
 import type {
   ReceiptPeriodKind,
@@ -26,7 +26,6 @@ import {
   getReceiptErrorCode,
   isFinalRefusal,
   isReceiptNotActiveError,
-  isTouchPrimary,
   isValidPersonnummer,
   issueMemberReceipt,
 } from "./receiptsAdminApi";
@@ -91,6 +90,7 @@ function IssuedReceiptSheet({
       onClose={onClose}
       pdf={{
         status: prepared.status,
+        errorCode: prepared.errorCode,
         notice,
         onSave: () => {
           if (!prepared.bytes) return;

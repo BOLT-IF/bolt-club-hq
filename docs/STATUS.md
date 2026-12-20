@@ -33,7 +33,7 @@ A five-iteration whitebox deep-dive ([`docs/qa/WHITEBOX-PLAN-v2.md`](./qa/WHITEB
 | Brand and deploy | BOLT HQ theme, logo icons, KV/Hyperdrive/R2 config (#53), deploy.yml migrate-and-smoke (#72) | merged |
 | Integration & QA | Chore follow-up wiring (#55, #75), S11.2 member import (#58), S11.1 club-week scenarios (#74), S11.3 launch checklist (#73) | merged |
 | Split-total-cost one-offs | E13 (`S13.0`–`S13.4`): `adhoc_fee_mode` (`per_person` \| `total`), `settled_share_sek`, close/refill/post-close billing, UI + E2E (`0014_event_fee_mode.sql`) | implemented |
-| Receipts (Kvitto) | E12 (`S12.0`–`S12.9`): contract (`0013_receipts.sql`), pure domain, club settings, client-side PDF engine (`v1` frozen), UI kit, worker API, member/admin/bulk+ZIP screens, E2E + docs | built (`FLAG_RECEIPTS` `"off"` pending H2/H4) |
+| Receipts (Kvitto) | E12 (`S12.0`–`S12.9` + hardening + PDF layout `v2`): contract (`0013_receipts.sql`, `0015_receipts_hardening.sql`), pure domain, club settings, client-side PDF engine (`v1` & `v2`), UI kit, worker API, member/admin/bulk+ZIP screens, E2E + docs | merged (`FLAG_RECEIPTS` `"on"` in prod) |
 
 ### Post-story enhancements & polish (`#76`–`#93`, all on `main`)
 
@@ -50,7 +50,7 @@ A five-iteration whitebox deep-dive ([`docs/qa/WHITEBOX-PLAN-v2.md`](./qa/WHITEB
 | `#87`, `#88` | "Not going" (`declined`) RSVP option (`0005_rsvp_declined.sql`, suppresses un-RSVPed reminders) + RSVP quick actions (`RSVP` / `Not going`) in Web Push, Home, and Inbox |
 | `#90`–`#93` | Full mobile PWA UI/UX redesign & audit across all 35 routes (`docs/PWA_UI_Rules.md`): 4-tier Apple HIG button hierarchy, `GroupedList`, `ActionSheet`, `CopyButton`, `DisclosureSection`, compact `EmptyState`, 44px touch targets, 16px inputs, WCAG AA contrast (`--bcq-muted: #526075`) |
 
-15 migrations exist in a single linear chain: `0000_initial` through `0014_event_fee_mode` (latest: `0014_event_fee_mode.sql` for E13 split-total-cost one-offs).
+16 migrations exist in a single linear chain: `0000_initial` through `0015_receipts_hardening` (latest: `0015_receipts_hardening.sql` for E12 receipt indexes, constraints, and immutability triggers).
 
 ## Remaining planned stories (2 human-blocked)
 
@@ -64,7 +64,7 @@ A five-iteration whitebox deep-dive ([`docs/qa/WHITEBOX-PLAN-v2.md`](./qa/WHITEB
 - **Site:** `https://bolt-club-hq.bashok001.workers.dev` (Cloudflare Worker `bolt-club-hq`, account `440a16d9fbe436e7133d5985ebd2a492`). Cloudflare `Workers Builds` deploys automatically on every push to `main`.
 - **Deploy workflow (`.github/workflows/deploy.yml`):** Runs `npx drizzle-kit migrate` against `DATABASE_URL` and `scripts/ci/smoke.sh` against `PUBLIC_BASE_URL` on pushes to `main`.
 - **Cloudflare resources (real IDs in `wrangler.jsonc`):** KV namespace `KV` (`68031a5b401347098df663b521a10ddf`, preview `5ee394e1f7344bb2a60af20b848ba2a8`), Hyperdrive `bolt-club-hq` (`24dd32c71522408ab20f3b51c6e65417`), R2 bucket `bolt-club-hq-media`.
-- **Feature flags (`wrangler.jsonc`):** `FLAG_EVENTS`, `FLAG_MONEY`, `FLAG_INBOX`, `FLAG_POLLS` are all `"on"` for production and `"off"` for preview deployments. `FLAG_PRIVACY` and `FLAG_RECEIPTS` are `"off"` (`FLAG_RECEIPTS` waits on human gates H2 treasurer review and H4 real-device QA in `docs/LAUNCH.md` §1.1).
+- **Feature flags (`wrangler.jsonc`):** `FLAG_EVENTS`, `FLAG_MONEY`, `FLAG_INBOX`, `FLAG_POLLS`, and `FLAG_RECEIPTS` are `"on"` for production and `"off"` for preview deployments. `FLAG_PRIVACY` stays `"off"` (privacy requests handled manually).
 - **Neon:** PostgreSQL 18.7 (`autumn-term-77415320`, branch `production`, database `neondb`). Local `.env.local` is gitignored and never committed.
 - **Brand & UI system:** App name **BOLT HQ**, club name **BOLT IF**. Source of truth is `docs/PWA_UI_Rules.md` and `src/app/components/ui/ui.css`: `#1e293b` navy header, `#faf8f5` warm canvas, `#ffffff` cards (`16px` radius), `#f97316` primary CTA with `#0f172a` ink, `#b45309` deep amber links, `#526075` WCAG AA muted ink.
 - **CI & repo:** Public repository on GitHub (`BOLT-IF/bolt-club-hq`), squash merge only, auto-delete branches on merge. GitHub Actions runs `ci` (typecheck, lint, full Vitest suite with Postgres 18) + `e2e-tests` (4-shard Playwright matrix across Desktop, iPhone/WebKit, Android/Chromium) on every PR.

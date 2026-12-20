@@ -91,9 +91,11 @@ describe("ReceiptSheet — PDF button (§7.4)", () => {
     expect(onSave).toHaveBeenCalledTimes(1);
   });
 
-  it("on error shows 'Couldn't prepare the PDF' with Try Again; Save stays disabled", () => {
+  it("on transient error shows 'Couldn't prepare the PDF' with Try Again; Save stays disabled", () => {
     const onRetry = vi.fn();
-    setup({ pdf: { status: "error", onSave: vi.fn(), onRetry } });
+    setup({
+      pdf: { status: "error", errorCode: "receipt_asset_unavailable", onSave: vi.fn(), onRetry },
+    });
     const alert = screen.getByRole("alert");
     expect(within(alert).getByText("Couldn't prepare the PDF")).toBeTruthy();
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Download PDF" }).disabled).toBe(
@@ -101,6 +103,26 @@ describe("ReceiptSheet — PDF button (§7.4)", () => {
     );
     fireEvent.click(within(alert).getByRole("button", { name: "Try Again" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("on permanent error shows a specific message without Try Again; Save stays disabled", () => {
+    const cases: readonly [string, RegExp][] = [
+      ["unprintable_text", /can't print/i],
+      ["unknown_layout_version", /newer version/i],
+      ["receipt_not_active", /no longer active/i],
+    ];
+    for (const [errorCode, expected] of cases) {
+      const { unmount } = setup({
+        pdf: { status: "error", errorCode, onSave: vi.fn(), onRetry: vi.fn() },
+      });
+      const alert = screen.getByRole("alert");
+      expect(within(alert).getByText(expected)).toBeTruthy();
+      expect(within(alert).queryByRole("button", { name: "Try Again" })).toBeNull();
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "Download PDF" }).disabled).toBe(
+        true,
+      );
+      unmount();
+    }
   });
 
   it("has exactly one primary button", () => {

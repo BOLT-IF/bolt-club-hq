@@ -45,13 +45,17 @@ export interface ReissueReceiptRequestBody {
   readonly lineDescriptions: readonly string[];
 }
 
-function signalOpt(signal?: AbortSignal) {
-  return signal === undefined ? {} : { signal };
+function signalOpt(signal?: AbortSignal, redirectOnUnauthorized?: boolean) {
+  return {
+    ...(signal === undefined ? {} : { signal }),
+    ...(redirectOnUnauthorized === undefined ? {} : { redirectOnUnauthorized }),
+  };
 }
 
 export function fetchAdminReceipts(
   params?: AdminReceiptsQuery,
   signal?: AbortSignal,
+  options?: { readonly redirectOnUnauthorized?: boolean },
 ): Promise<AdminReceiptsResponse> {
   const search = new URLSearchParams();
   if (params?.status) search.set("status", params.status);
@@ -60,7 +64,10 @@ export function fetchAdminReceipts(
   if (params?.kind) search.set("kind", params.kind);
   if (params?.key) search.set("key", params.key);
   const qs = search.toString();
-  return apiFetch<AdminReceiptsResponse>(`/admin/receipts${qs ? `?${qs}` : ""}`, signalOpt(signal));
+  return apiFetch<AdminReceiptsResponse>(
+    `/admin/receipts${qs ? `?${qs}` : ""}`,
+    signalOpt(signal, options?.redirectOnUnauthorized),
+  );
 }
 
 export function fetchAdminReceipt(id: string, signal?: AbortSignal): Promise<AdminReceiptView> {
@@ -81,11 +88,12 @@ export function fetchMemberReceiptPreview(
   memberId: string,
   ref: ReceiptPeriodRef,
   signal?: AbortSignal,
+  options?: { readonly redirectOnUnauthorized?: boolean },
 ): Promise<ReceiptPreview> {
   const search = new URLSearchParams({ kind: ref.kind, key: ref.key });
   return apiFetch<ReceiptPreview>(
     `/admin/members/${encodeURIComponent(memberId)}/receipts/preview?${search.toString()}`,
-    signalOpt(signal),
+    signalOpt(signal, options?.redirectOnUnauthorized),
   );
 }
 
@@ -94,12 +102,16 @@ export function issueMemberReceipt(
   body: IssueReceiptRequestBody,
   idempotencyKey: string,
   onResponse?: (res: Response) => void,
+  options?: { readonly redirectOnUnauthorized?: boolean },
 ): Promise<ReceiptSnapshot> {
   return apiFetch<ReceiptSnapshot>(`/admin/members/${encodeURIComponent(memberId)}/receipts`, {
     method: "POST",
     body,
     idempotencyKey,
     ...(onResponse === undefined ? {} : { onResponse }),
+    ...(options?.redirectOnUnauthorized === undefined
+      ? {}
+      : { redirectOnUnauthorized: options.redirectOnUnauthorized }),
   });
 }
 
@@ -153,6 +165,14 @@ export function isReceiptNotActiveError(error: unknown): boolean {
   );
 }
 
+/** True for 410 receipt_not_active and 409 not_active responses. */
+export function isNotActiveStatus(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.status === 410 || getReceiptErrorCode(error) === "not_active")
+  );
+}
+
 /** True for 4xx refusals that should rotate the Idempotency-Key before retrying. */
 export function isFinalRefusal(error: unknown): boolean {
   if (!(error instanceof ApiError) || error.status < 400 || error.status >= 500) return false;
@@ -160,7 +180,7 @@ export function isFinalRefusal(error: unknown): boolean {
 }
 
 const ERROR_MESSAGES: Record<string, string> = {
-  preview_stale: "Your payments changed. We've refreshed the receipt.",
+  preview_stale: "This member's payments changed. We've refreshed the receipt.",
   over_cash: "Receipts can't exceed the cash paid for this member. Void a receipt first.",
   review_state_changed: "This receipt's payments changed again. Review it before keeping.",
   nothing_to_receipt: "There are no paid items left to put on a receipt.",
@@ -177,6 +197,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   member_not_found: "That member could not be found.",
   receipt_not_found: "That receipt could not be found.",
   idempotency_key_in_progress: "Still saving the first attempt. Try again in a moment.",
+  idempotency_key_payload_mismatch:
+    "This request was already used with different details. Refresh and try again.",
 };
 
 export function describeAdminReceiptError(error: unknown): string {

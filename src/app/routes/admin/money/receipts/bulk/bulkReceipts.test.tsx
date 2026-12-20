@@ -221,7 +221,7 @@ describe("BulkReceiptsPage", () => {
     });
   });
 
-  it("Skip clears invalid CSV text and proceeds to Review with names only", async () => {
+  it("Skip preserves CSV draft and proceeds to Review with names only", async () => {
     configureApiClient({
       fetch: (url) => {
         if (url.endsWith("/terms")) return Promise.resolve(json(200, { terms: TERMS }));
@@ -254,6 +254,10 @@ describe("BulkReceiptsPage", () => {
       expect(within(table).getByText("Anna Andersson")).toBeTruthy();
       expect(within(table).getByText("Name only")).toBeTruthy();
     });
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect((await screen.findByLabelText<HTMLTextAreaElement>(/Paste CSV/i)).value).toBe(
+      "email,personnummer\nanna@example.com,bad-pnr",
+    );
   });
 
   it("shows review statuses and enforces bounded concurrency <= 2 for preview fetches", async () => {
@@ -578,6 +582,7 @@ describe("BulkReceiptsPage", () => {
   it("stops remaining POSTs on 401 mid-run and marks remaining rows failed", async () => {
     const postIds: string[] = [];
 
+    const onUnauthorized = vi.fn();
     configureApiClient({
       fetch: (url, init) => {
         if (url.endsWith("/terms")) return Promise.resolve(json(200, { terms: TERMS }));
@@ -611,7 +616,7 @@ describe("BulkReceiptsPage", () => {
         }
         return Promise.resolve(json(404, { error: "not_found" }));
       },
-      onUnauthorized: vi.fn(),
+      onUnauthorized,
     });
 
     renderPage();
@@ -627,7 +632,86 @@ describe("BulkReceiptsPage", () => {
     await waitFor(() => {
       expect(within(table).getAllByText(/session expired/i)).toHaveLength(2);
     });
+    expect(screen.getByRole("button", { name: "Sign In" }).className).toContain("bcq-btn--primary");
+    expect(screen.getByRole("button", { name: "Download ZIP" }).className).toContain(
+      "bcq-btn--tonal",
+    );
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { name: "Finished with Some Issues" })).toBeTruthy();
     expect(postIds).toEqual(["m1", "m2"]);
+  });
+
+  it("hides Retry Failed for permanent 4xx errors and shows Nothing Issued headline when none succeeded", async () => {
+    configureApiClient({
+      fetch: (url, init) => {
+        if (url.endsWith("/terms")) return Promise.resolve(json(200, { terms: TERMS }));
+        if (url.endsWith("/admin/members")) {
+          return Promise.resolve(json(200, { members: MEMBERS.slice(0, 2) }));
+        }
+        if (url.includes("/admin/receipts?")) {
+          return Promise.resolve(json(200, { receipts: [], needsReviewCount: 0 }));
+        }
+        if (url.includes("/receipts/preview?")) {
+          if (url.includes("/m1/")) {
+            return Promise.resolve(json(200, makePreview("m1", "Anna Andersson", 1200)));
+          }
+          return Promise.resolve(json(200, makePreview("m2", "Bo Berg", 800)));
+        }
+        if (init?.method === "POST" && url.includes("/admin/members/m1/receipts")) {
+          return Promise.resolve(json(409, { error: "receipt_details_missing" }));
+        }
+        if (init?.method === "POST" && url.includes("/admin/members/m2/receipts")) {
+          return Promise.resolve(json(409, { error: "unprintable_text" }));
+        }
+        return Promise.resolve(json(404, { error: "not_found" }));
+      },
+    });
+
+    renderPage();
+    await screen.findByRole("combobox", { name: "Period" });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continue to Review" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Issue 2 Receipts" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", { name: "Issue Receipts" }),
+    );
+
+    expect(await screen.findByRole("heading", { name: "Nothing Issued" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry Failed" })).toBeNull();
+  });
+
+  it("supports stopping an in-flight preview scan cleanly", async () => {
+    let previewSignal: AbortSignal | undefined;
+    configureApiClient({
+      fetch: (url, init) => {
+        if (url.endsWith("/terms")) return Promise.resolve(json(200, { terms: TERMS }));
+        if (url.endsWith("/admin/members")) {
+          return Promise.resolve(json(200, { members: MEMBERS.slice(0, 1) }));
+        }
+        if (url.includes("/admin/receipts?")) {
+          return Promise.resolve(json(200, { receipts: [], needsReviewCount: 0 }));
+        }
+        if (url.includes("/receipts/preview?")) {
+          previewSignal = init?.signal ?? undefined;
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          });
+        }
+        return Promise.resolve(json(404, { error: "not_found" }));
+      },
+    });
+
+    renderPage();
+    await screen.findByRole("combobox", { name: "Period" });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continue to Review" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+
+    expect(previewSignal?.aborted).toBe(true);
+    expect(await screen.findByText(/stopped before finishing/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try Again" })).toBeTruthy();
   });
 
   it("aborts in-flight preview fetches on unmount", async () => {

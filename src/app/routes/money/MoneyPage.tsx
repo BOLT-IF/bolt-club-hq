@@ -564,7 +564,7 @@ export function MoneyPage() {
                 chevron
                 trailing={
                   receiptReady > 0 ? (
-                    <StatusChip tone="warning">{`${String(receiptReady)} ready`}</StatusChip>
+                    <StatusChip tone="warning">{`${String(receiptReady)} Ready`}</StatusChip>
                   ) : undefined
                 }
               />

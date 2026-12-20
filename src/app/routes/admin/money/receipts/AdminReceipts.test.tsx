@@ -259,6 +259,12 @@ describe("admin receipts route & helpers", () => {
       ),
     ).toBe("Ask an admin to rename the term.");
     expect(describeAdminReceiptError(new ApiError(409, { error: "over_cash" }))).toMatch(/cash/i);
+    expect(describeAdminReceiptError(new ApiError(409, { error: "preview_stale" }))).toBe(
+      "This member's payments changed. We've refreshed the receipt.",
+    );
+    expect(
+      describeAdminReceiptError(new ApiError(409, { error: "idempotency_key_payload_mismatch" })),
+    ).toMatch(/different details/i);
     expect(isFinalRefusal(new ApiError(409, { error: "preview_stale" }))).toBe(true);
     expect(isFinalRefusal(new ApiError(409, { error: "idempotency_key_in_progress" }))).toBe(false);
     expect(isFinalRefusal(new ApiError(500, { error: "boom" }))).toBe(false);
@@ -300,7 +306,7 @@ describe("AdminReceiptsPage", () => {
     expect(await screen.findByText("20270001")).toBeTruthy();
   });
 
-  it("defaults to Active when needsReviewCount is 0 and shows + Bulk on desktop", async () => {
+  it("defaults to Active when needsReviewCount is 0 and shows Bulk Issue primary button on desktop", async () => {
     setWideScreen(true);
     configureApiClient({
       fetch: vi.fn(() =>
@@ -311,12 +317,13 @@ describe("AdminReceiptsPage", () => {
     renderWith(<AdminReceiptsPage />);
     const activeChip = await screen.findByRole("radio", { name: "Active" });
     expect((activeChip as HTMLInputElement).checked).toBe(true);
-    const bulkBtn = screen.getByRole("button", { name: "+ Bulk" });
+    const bulkBtn = screen.getByRole("button", { name: "Bulk Issue" });
+    expect(bulkBtn.className).toContain("bcq-btn--primary");
     fireEvent.click(bulkBtn);
     expect(window.location.pathname).toBe("/admin/money/receipts/bulk");
   });
 
-  it("shows non-navigating Bulk Issue row on mobile", async () => {
+  it("shows non-navigating Bulk Issue row with Copy Link on mobile", async () => {
     setWideScreen(false);
     configureApiClient({
       fetch: vi.fn(() =>
@@ -326,11 +333,34 @@ describe("AdminReceiptsPage", () => {
 
     renderWith(<AdminReceiptsPage />);
     await screen.findByText("20270001");
-    expect(screen.queryByRole("button", { name: "+ Bulk" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Bulk Issue" })).toBeNull();
     const rowTitle = screen.getByText("Bulk Issue");
     expect(screen.getByText("Open on a computer")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Copy Link/i })).toBeTruthy();
     expect(rowTitle.closest("a")).toBeNull();
     expect(rowTitle.closest("button")).toBeNull();
+  });
+
+  it("keeps filter chips interactive after initial load failure", async () => {
+    const requests: string[] = [];
+    let calls = 0;
+    configureApiClient({
+      fetch: vi.fn((input: string) => {
+        const path = input.replace("/api/v1", "");
+        requests.push(path);
+        calls += 1;
+        if (calls === 1) return Promise.resolve(json(500, { error: "boom" }));
+        return Promise.resolve(json(200, { receipts: [activeItem], needsReviewCount: 0 }));
+      }),
+    });
+
+    renderWith(<AdminReceiptsPage />);
+    await screen.findByRole("button", { name: /try again/i });
+    fireEvent.click(screen.getByRole("radio", { name: "Active" }));
+    await waitFor(() => {
+      expect(requests.some((r) => r.includes("status=active"))).toBe(true);
+    });
+    expect(await screen.findByText("20270001")).toBeTruthy();
   });
 
   it("retries initial load error with ?status=all and selects the default filter chip", async () => {
@@ -367,7 +397,7 @@ describe("AdminReceiptSheet", () => {
     );
 
     expect(mockUsePreparedPdf).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("Issued by")).toBeTruthy();
+    expect(screen.getByText("Issued By")).toBeTruthy();
     expect(screen.getByText("Admin Clara")).toBeTruthy();
     // Primary button is Download PDF (non-touch matchMedia mock)
     const dl = screen.getByRole("button", { name: /download pdf/i });
@@ -424,10 +454,57 @@ describe("AdminReceiptSheet", () => {
     expect(screen.queryByRole("button", { name: /receipt actions/i })).toBeNull();
   });
 
-  it("renders over_cash pseudo-entry in flagged review card and sends stateHash on Keep As Is", async () => {
+  it("omits trailing colon when voidReason is blank", () => {
+    renderWith(
+      <AdminReceiptSheet
+        open
+        view={{ ...voidedView, voidReason: "   " }}
+        onClose={vi.fn()}
+        onRefresh={vi.fn()}
+        onOpenReceipt={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Voided", { selector: ".bcq-admin-rcpt-banner" })).toBeTruthy();
+  });
+
+  it("disables Keep As Is when over_cash is present and shows explanation", () => {
+    renderWith(
+      <AdminReceiptSheet
+        open
+        view={flaggedView}
+        onClose={vi.fn()}
+        onRefresh={vi.fn()}
+        onOpenReceipt={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Payments Changed Since Issue")).toBeTruthy();
+    expect(
+      screen.getByText("Receipts exceed cash paid: was 300 kr receipted, now 200 kr paid"),
+    ).toBeTruthy();
+    expect(screen.getByText("Pass Spring 2027: was 1 200 kr paid, now reversed")).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Keep As Is" }).disabled).toBe(
+      true,
+    );
+    expect(screen.getByText(/can't be kept as is/i)).toBeTruthy();
+  });
+
+  it("sends stateHash on Keep As Is for non-over_cash review items and handles 409 not_active", async () => {
     const calls: { path: string; body: unknown; key: string | null }[] = [];
     let attempt = 0;
+    const onClose = vi.fn();
     const onRefresh = vi.fn();
+    const nonOverCashView: AdminReceiptView = {
+      ...flaggedView,
+      reviewDetail: [
+        {
+          entryId: "led_1",
+          label: "Pass Spring 2027",
+          was: "1 200 kr paid",
+          now: "reversed",
+        },
+      ],
+    };
     configureApiClient({
       fetch: vi.fn((input: string, init?: RequestInit) => {
         const path = input.replace("/api/v1", "");
@@ -436,25 +513,19 @@ describe("AdminReceiptSheet", () => {
         attempt += 1;
         if (attempt === 1) return Promise.resolve(json(409, { error: "over_cash" }));
         if (attempt === 2) return Promise.resolve(json(409, { error: "review_state_changed" }));
-        return Promise.resolve(json(200, { needsReview: false }));
+        return Promise.resolve(json(409, { error: "not_active" }));
       }),
     });
 
     renderWith(
       <AdminReceiptSheet
         open
-        view={flaggedView}
-        onClose={vi.fn()}
+        view={nonOverCashView}
+        onClose={onClose}
         onRefresh={onRefresh}
         onOpenReceipt={vi.fn()}
       />,
     );
-
-    expect(screen.getByText("Payments changed since issue")).toBeTruthy();
-    expect(
-      screen.getByText("Receipts exceed cash paid: was 300 kr receipted, now 200 kr paid"),
-    ).toBeTruthy();
-    expect(screen.getByText("Pass Spring 2027: was 1 200 kr paid, now reversed")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Keep As Is" }));
     await waitFor(() => {
@@ -471,6 +542,12 @@ describe("AdminReceiptSheet", () => {
     });
     expect(await screen.findByText(/changed again/i)).toBeTruthy();
     expect(onRefresh).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep As Is" }));
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+    expect(onRefresh).toHaveBeenCalledTimes(3);
   });
 
   it("requires non-blank reason in void confirm dialog and calls void API", async () => {
@@ -497,8 +574,9 @@ describe("AdminReceiptSheet", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /receipt actions/i }));
     fireEvent.click(await screen.findByRole("button", { name: "Void Receipt" }));
-    const confirmDialog = await screen.findByRole("dialog", { name: "Void receipt 20270001?" });
+    const confirmDialog = await screen.findByRole("dialog", { name: "Void Receipt 20270001?" });
     const voidBtn = within(confirmDialog).getByRole("button", { name: "Void Receipt" });
+    expect(voidBtn.closest(".bcq-sheet__footer")).not.toBeNull();
     expect((voidBtn as HTMLButtonElement).disabled).toBe(true);
 
     const reasonInput = within(confirmDialog).getByLabelText(/reason/i);
@@ -677,5 +755,25 @@ describe("IssueForMemberSheet", () => {
     fireEvent.click(within(issueDialog).getByRole("button", { name: "Issue Receipt" }));
     expect(await screen.findByText("This receipt is no longer valid.")).toBeTruthy();
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("hides Open Money link inside ExcludedNote when issuing from a member's ledger", async () => {
+    configureApiClient({
+      fetch: vi.fn((input: string) => {
+        const path = input.replace("/api/v1", "");
+        if (path === "/admin/members/m2/receipts/periods") {
+          return Promise.resolve(json(200, { periods: periodOptions }));
+        }
+        return Promise.resolve(json(404, { error: "not_found" }));
+      }),
+    });
+
+    renderWith(<IssueForMemberSheet open memberId="m2" memberName="Bo Berg" onClose={vi.fn()} />);
+    await screen.findByRole("dialog", { name: "Receipt for Bo Berg" });
+    fireEvent.click(screen.getByRole("radio", { name: "Term" }));
+    expect(
+      await screen.findByText("1 item isn't fully paid yet, so it can't go on a receipt."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Open Money" })).toBeNull();
   });
 });

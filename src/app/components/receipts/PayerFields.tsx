@@ -1,10 +1,14 @@
 import { useId, useState, type Ref } from "react";
 
+import {
+  MAX_ADDRESS,
+  MAX_ADDRESS_LINES,
+  MAX_PAYER_NAME as MAX_NAME,
+} from "../../../domain/receipts/validation";
+
 import "./receipts.css";
 
-export const MAX_NAME = 80;
-export const MAX_ADDRESS = 160;
-export const MAX_ADDRESS_LINES = 3;
+export { MAX_ADDRESS, MAX_ADDRESS_LINES, MAX_NAME };
 
 export interface PayerValues {
   readonly name: string;
@@ -27,7 +31,7 @@ export interface PayerFieldsProps {
   readonly onChange: (next: PayerValues) => void;
   /** S12.1's validator is injected by the screen; the kit never imports the domain validator. */
   readonly validatePersonnummer: (raw: string) => boolean;
-  /** Show the personnummer error even if the field was not blurred (after a failed submit). */
+  /** Show errors even if the field was not blurred (after a failed submit). */
   readonly showErrors?: boolean;
   readonly personnummerRef?: Ref<HTMLInputElement>;
   /** Omit to hide the "Remember on This Device" toggle. */
@@ -44,9 +48,14 @@ export function PayerFields({
   remember,
 }: PayerFieldsProps) {
   const uid = useId();
+  const [nameDirty, setNameDirty] = useState(false);
+  const [addressTruncated, setAddressTruncated] = useState(false);
   const [pnrTouched, setPnrTouched] = useState(false);
+  const nameError = (nameDirty || showErrors) && !isValidName(values.name);
   const pnrError =
     (pnrTouched || showErrors) && !isPersonnummerOk(values.personnummer, validatePersonnummer);
+  const nameErrorId = `${uid}-name-error`;
+  const addressWarnId = `${uid}-addr-warn`;
   const errorId = `${uid}-pnr-error`;
   const rememberLabelId = `${uid}-remember-label`;
   const rememberSubId = `${uid}-remember-sub`;
@@ -66,10 +75,18 @@ export function PayerFields({
           autoComplete="name"
           required
           aria-required="true"
+          aria-invalid={nameError ? "true" : undefined}
+          aria-describedby={nameError ? nameErrorId : undefined}
           onChange={(event) => {
+            setNameDirty(true);
             onChange({ ...values, name: event.target.value });
           }}
         />
+        {nameError ? (
+          <p id={nameErrorId} className="bcq-rcpt-error" role="alert">
+            Enter a name (1–80 characters).
+          </p>
+        ) : null}
       </div>
 
       <div className="bcq-rcpt-field">
@@ -84,11 +101,18 @@ export function PayerFields({
           maxLength={MAX_ADDRESS}
           placeholder="Street, postcode and town"
           autoComplete="street-address"
+          aria-describedby={addressTruncated ? addressWarnId : undefined}
           onChange={(event) => {
-            const lines = event.target.value.split("\n").slice(0, MAX_ADDRESS_LINES);
-            onChange({ ...values, address: lines.join("\n") });
+            const rawLines = event.target.value.replace(/\r\n?/g, "\n").split("\n");
+            setAddressTruncated(rawLines.length > MAX_ADDRESS_LINES);
+            onChange({ ...values, address: rawLines.slice(0, MAX_ADDRESS_LINES).join("\n") });
           }}
         />
+        {addressTruncated ? (
+          <p id={addressWarnId} className="bcq-rcpt-helper" role="status">
+            {`Address can have up to ${String(MAX_ADDRESS_LINES)} lines. Extra lines were removed.`}
+          </p>
+        ) : null}
       </div>
 
       <div className="bcq-rcpt-field">
@@ -99,7 +123,7 @@ export function PayerFields({
           id={`${uid}-pnr`}
           ref={personnummerRef}
           type="text"
-          inputMode="numeric"
+          inputMode="text"
           className="bcq-rcpt-input bcq-rcpt-money"
           value={values.personnummer}
           placeholder="YYYYMMDD-XXXX"
@@ -114,8 +138,8 @@ export function PayerFields({
           }}
         />
         {pnrError ? (
-          <p id={errorId} className="bcq-rcpt-error">
-            Check the personnummer
+          <p id={errorId} className="bcq-rcpt-error" role="alert">
+            Invalid personnummer. Use YYYYMMDD-XXXX or YYMMDD-XXXX.
           </p>
         ) : null}
       </div>

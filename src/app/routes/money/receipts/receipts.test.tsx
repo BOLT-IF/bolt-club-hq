@@ -365,6 +365,7 @@ describe("member receipts screen (/money/receipts)", () => {
     let capturedBody: Record<string, unknown> | null = null;
     let capturedKey: string | null = null;
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/v1/me") return Promise.resolve(json({ id: "m1" }));
       if (url === "/api/v1/me/receipts/periods") return Promise.resolve(json({ periods: PERIODS }));
       if (url === "/api/v1/me/receipts" && (!init?.method || init.method === "GET")) {
         return Promise.resolve(json({ receipts: [] }));
@@ -424,6 +425,7 @@ describe("member receipts screen (/money/receipts)", () => {
   it("handles preview_stale by refreshing preview, keeping typed payer fields & edits, and not writing remembered payer", async () => {
     let previewCalls = 0;
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/v1/me") return Promise.resolve(json({ id: "m1" }));
       if (url === "/api/v1/me/receipts/periods") return Promise.resolve(json({ periods: PERIODS }));
       if (url === "/api/v1/me/receipts" && (!init?.method || init.method === "GET")) {
         return Promise.resolve(json({ receipts: [] }));
@@ -479,6 +481,7 @@ describe("member receipts screen (/money/receipts)", () => {
   it("reissues an active receipt with edited descriptions and swaps to the new snapshot", async () => {
     let reissueBody: Record<string, unknown> | null = null;
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/v1/me") return Promise.resolve(json({ id: "m1" }));
       if (url === "/api/v1/me/receipts/periods") return Promise.resolve(json({ periods: PERIODS }));
       if (url === "/api/v1/me/receipts")
         return Promise.resolve(json({ receipts: [ACTIVE_LIST_ITEM] }));
@@ -567,6 +570,7 @@ describe("member receipts screen (/money/receipts)", () => {
   it("handles 410 on POST /me/receipts replay by closing sheet, showing toast, refreshing lists, and not writing remembered payer", async () => {
     let listCalls = 0;
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/v1/me") return Promise.resolve(json({ id: "m1" }));
       if (url === "/api/v1/me/receipts/periods") return Promise.resolve(json({ periods: PERIODS }));
       if (url === "/api/v1/me/receipts" && (!init?.method || init.method === "GET")) {
         listCalls += 1;
@@ -598,9 +602,112 @@ describe("member receipts screen (/money/receipts)", () => {
     expect(window.localStorage.getItem(REMEMBERED_PAYER_KEY)).toBeNull();
   });
 
+  it("shows toast and closes sheet when re-preview after preview_stale returns nothing_to_receipt", async () => {
+    let previewCalls = 0;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/v1/me") return Promise.resolve(json({ id: "m1" }));
+      if (url === "/api/v1/me/receipts/periods") return Promise.resolve(json({ periods: PERIODS }));
+      if (url === "/api/v1/me/receipts" && (!init?.method || init.method === "GET")) {
+        return Promise.resolve(json({ receipts: [] }));
+      }
+      if (url === "/api/v1/me/receipts/preview?kind=calendar_year&key=2027") {
+        previewCalls += 1;
+        return previewCalls === 1
+          ? Promise.resolve(json(PREVIEW))
+          : Promise.resolve(json({ error: "nothing_to_receipt" }, 409));
+      }
+      if (url === "/api/v1/me/receipts" && init?.method === "POST") {
+        return Promise.resolve(json({ error: "preview_stale" }, 409));
+      }
+      return Promise.resolve(json({ error: "unexpected" }, 500));
+    });
+    configureApiClient({ fetch: fetchMock });
+    renderReceipts();
+
+    fireEvent.click(await screen.findByRole("button", { name: /2027/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Receipt for 2027" });
+    fireEvent.change(within(dialog).getByLabelText("Address"), {
+      target: { value: "Storgatan 1" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Issue Receipt" }));
+
+    expect(
+      await screen.findByText("Nothing is ready to receipt for this period right now."),
+    ).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(window.localStorage.getItem(REMEMBERED_PAYER_KEY)).toBeNull();
+  });
+
+  it("handles 409 not_active on reissue by closing sheets, showing toast, and refreshing lists", async () => {
+    let listCalls = 0;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/v1/me") return Promise.resolve(json({ id: "m1" }));
+      if (url === "/api/v1/me/receipts/periods") return Promise.resolve(json({ periods: PERIODS }));
+      if (url === "/api/v1/me/receipts") {
+        listCalls += 1;
+        return Promise.resolve(json({ receipts: [ACTIVE_LIST_ITEM] }));
+      }
+      if (url === "/api/v1/me/receipts/r_active") return Promise.resolve(json(SNAPSHOT));
+      if (url === "/api/v1/me/receipts/r_active/reissue" && init?.method === "POST") {
+        return Promise.resolve(json({ error: "not_active" }, 409));
+      }
+      return Promise.resolve(json({ error: "unexpected" }, 500));
+    });
+    configureApiClient({ fetch: fetchMock });
+    renderReceipts();
+
+    fireEvent.click(await screen.findByRole("button", { name: /20270001/ }));
+    const sheet = await screen.findByRole("dialog", { name: "Receipt 20270001" });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Fix Details" }));
+    const fixSheet = await screen.findByRole("dialog", { name: "Fix Receipt 20270001" });
+    fireEvent.click(within(fixSheet).getByRole("button", { name: "Reissue Receipt" }));
+
+    expect(await screen.findByText("This receipt is no longer valid.")).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(listCalls).toBe(2);
+    });
+  });
+
+  it("reissues with rememberPayer={false} so stored defaults are never overwritten", async () => {
+    window.localStorage.setItem(
+      REMEMBERED_PAYER_KEY,
+      JSON.stringify({ memberId: "m1", address: "Keep Me", personnummer: "19900101-1239" }),
+    );
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/v1/me") return Promise.resolve(json({ id: "m1" }));
+      if (url === "/api/v1/me/receipts/periods") return Promise.resolve(json({ periods: PERIODS }));
+      if (url === "/api/v1/me/receipts")
+        return Promise.resolve(json({ receipts: [ACTIVE_LIST_ITEM] }));
+      if (url === "/api/v1/me/receipts/r_active") return Promise.resolve(json(SNAPSHOT));
+      if (url === "/api/v1/me/receipts/r_active/reissue" && init?.method === "POST") {
+        return Promise.resolve(json({ ...SNAPSHOT, id: "r_reissued", number: "20270009" }, 201));
+      }
+      return Promise.resolve(json({ error: "unexpected" }, 500));
+    });
+    configureApiClient({ fetch: fetchMock });
+    renderReceipts();
+
+    fireEvent.click(await screen.findByRole("button", { name: /20270001/ }));
+    const sheet = await screen.findByRole("dialog", { name: "Receipt 20270001" });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Fix Details" }));
+    const fixSheet = await screen.findByRole("dialog", { name: "Fix Receipt 20270001" });
+    expect(within(fixSheet).queryByRole("switch", { name: /Remember/i })).toBeNull();
+    fireEvent.click(within(fixSheet).getByRole("button", { name: "Reissue Receipt" }));
+    await screen.findByRole("dialog", { name: "Receipt 20270009" });
+    expect(JSON.parse(window.localStorage.getItem(REMEMBERED_PAYER_KEY) ?? "null")).toEqual({
+      memberId: "m1",
+      address: "Keep Me",
+      personnummer: "19900101-1239",
+    });
+  });
+
   it("handles 410 on POST /me/receipts/:id/reissue replay by closing sheets, showing toast, and refreshing lists", async () => {
     let listCalls = 0;
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/v1/me") return Promise.resolve(json({ id: "m1" }));
       if (url === "/api/v1/me/receipts/periods") return Promise.resolve(json({ periods: PERIODS }));
       if (url === "/api/v1/me/receipts") {
         listCalls += 1;
@@ -633,6 +740,7 @@ describe("member receipts screen (/money/receipts)", () => {
       "The club's receipt details can't be printed. An admin can fix them in Settings under Receipt Details.";
     let mode: "preview_unprintable" | "over_cash" = "preview_unprintable";
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/v1/me") return Promise.resolve(json({ id: "m1" }));
       if (url === "/api/v1/me/receipts/periods") return Promise.resolve(json({ periods: PERIODS }));
       if (url === "/api/v1/me/receipts" && (!init?.method || init.method === "GET")) {
         return Promise.resolve(json({ receipts: [] }));
@@ -697,6 +805,7 @@ describe("member receipts screen (/money/receipts)", () => {
     const keys: string[] = [];
     let attempt = 0;
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/v1/me") return Promise.resolve(json({ id: "m1" }));
       if (url === "/api/v1/me/receipts/periods") return Promise.resolve(json({ periods: PERIODS }));
       if (url === "/api/v1/me/receipts" && (!init?.method || init.method === "GET")) {
         return Promise.resolve(json({ receipts: [] }));

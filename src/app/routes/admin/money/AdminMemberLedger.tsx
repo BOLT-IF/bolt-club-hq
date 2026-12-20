@@ -11,7 +11,7 @@ import {
   StatusChip,
   useToast,
 } from "../../../components/ui";
-import { ReceiptIcon } from "../../../components/receipts/icons";
+import { ReceiptIcon } from "../../../components/receipts";
 import { useFeatureFlag } from "../../../lib/flags";
 import { useRouteParams } from "../../registry";
 import { AssignPassSheet } from "./AssignPassSheet";
@@ -526,7 +526,7 @@ export function AdminMemberLedger() {
             }}
           >
             <ReceiptIcon size={16} />
-            <span>Receipt</span>
+            <span>Issue Receipt</span>
           </button>
         ) : null}
       </div>

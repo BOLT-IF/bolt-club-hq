@@ -1,10 +1,11 @@
 export { ExcludedNote, type ExcludedNoteProps } from "./ExcludedNote";
+export { ReceiptIcon } from "./icons";
 export {
   IssueReceiptSheet,
   type IssueReceiptSheetProps,
   type IssueReceiptValues,
 } from "./IssueReceiptSheet";
-export { LineEditor, type LineEditorProps } from "./LineEditor";
+export { LineEditor, lineKeys, type LineEditorProps } from "./LineEditor";
 export { PayerFields, type PayerFieldsProps, type PayerValues } from "./PayerFields";
 export { PeriodKindTabs, type PeriodKindTabsProps } from "./PeriodKindTabs";
 export { PeriodList, type PeriodListProps } from "./PeriodList";

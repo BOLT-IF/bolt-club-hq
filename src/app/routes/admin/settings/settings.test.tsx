@@ -183,13 +183,13 @@ describe("admin settings page", () => {
     fireEvent.change(await screen.findByLabelText("Our Reference"), {
       target: { value: "  Kim Ek " },
     });
-    fireEvent.change(screen.getByLabelText("Org. Number"), { target: { value: "802000-1234" } });
+    fireEvent.change(screen.getByLabelText("Org. Number"), { target: { value: "802000-1239" } });
     fireEvent.click(screen.getByRole("button", { name: "Save Settings" }));
     expect(await screen.findByText("Settings saved")).toBeTruthy();
     const put = calls.find((c) => c.method === "PUT")!;
     expect((put.body as { receipt: unknown }).receipt).toEqual({
       ...loaded.receipt,
-      orgNr: "802000-1234",
+      orgNr: "802000-1239",
       reference: "Kim Ek",
     });
   });
@@ -206,6 +206,26 @@ describe("admin settings page", () => {
       expect(screen.getByLabelText("Organisation Name").getAttribute("aria-invalid")).toBe("true");
     });
     expect(screen.getByText("Use the format 123456-7890")).toBeTruthy();
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+  });
+
+  it("rejects invalid Luhn org.nr and unprintable receipt text before saving", async () => {
+    renderPage();
+    fireEvent.change(await screen.findByLabelText("Org. Number"), {
+      target: { value: "802000-1234" },
+    });
+    fireEvent.change(screen.getByLabelText("Organisation Name"), {
+      target: { value: "BOLT 🚀" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Settings" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("Org. Number").getAttribute("aria-invalid")).toBe("true");
+      expect(screen.getByLabelText("Organisation Name").getAttribute("aria-invalid")).toBe("true");
+    });
+    expect(screen.getByText("Check the organisation number")).toBeTruthy();
+    expect(
+      screen.getByText("Remove line breaks or characters that can't print on a receipt"),
+    ).toBeTruthy();
     expect(calls.some((c) => c.method === "PUT")).toBe(false);
   });
 

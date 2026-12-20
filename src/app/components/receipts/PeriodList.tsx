@@ -8,6 +8,8 @@ import "./receipts.css";
 export interface PeriodListProps {
   readonly periods: readonly ReceiptPeriodOption[];
   readonly onSelect: (period: ReceiptPeriodOption) => void;
+  /** Key (`${kind}:${key}`) of the period currently opening a preview. */
+  readonly busyKey?: string | null;
 }
 
 function subtitleFor(period: ReceiptPeriodOption): string {
@@ -23,23 +25,25 @@ function subtitleFor(period: ReceiptPeriodOption): string {
 }
 
 /** Periods the member can receipt. Only rows with something available are tappable (§8.1 B.1). */
-export function PeriodList({ periods, onSelect }: PeriodListProps) {
+export function PeriodList({ periods, onSelect, busyKey = null }: PeriodListProps) {
   if (periods.length === 0) {
-    return <EmptyState title="No paid items yet" icon={<ReceiptIcon />} />;
+    return <EmptyState title="No Paid Items Yet" icon={<ReceiptIcon />} />;
   }
   return (
     <ul className="bcq-grouped-card">
       {periods.map((period) => {
         const tappable = period.availableCount > 0;
         const key = `${period.ref.kind}:${period.ref.key}`;
+        const busy = busyKey === key;
         return tappable ? (
           <GroupedList.Row
             key={key}
             label={period.label}
-            subtitle={subtitleFor(period)}
-            chevron
+            subtitle={busy ? "Loading preview…" : subtitleFor(period)}
+            chevron={!busy}
+            {...(busy ? { className: "bcq-rcpt-row--busy" } : {})}
             onClick={() => {
-              onSelect(period);
+              if (!busyKey) onSelect(period);
             }}
           />
         ) : (

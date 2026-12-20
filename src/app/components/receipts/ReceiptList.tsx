@@ -12,6 +12,8 @@ export interface ReceiptListProps {
   readonly onOpenReplacement: (id: string) => void;
   /** Section heading. Defaults to "Your Receipts". */
   readonly heading?: string;
+  /** Receipt id currently being fetched (disables row and sets aria-busy). */
+  readonly busyId?: string | null;
 }
 
 /** Active receipts first, then a closed "Past Receipts (N)" disclosure of status-only rows (§8.1 B.2). */
@@ -20,19 +22,21 @@ export function ReceiptList({
   onOpen,
   onOpenReplacement,
   heading = "Your Receipts",
+  busyId = null,
 }: ReceiptListProps) {
   const active = items.filter((item) => item.status === "active");
   const past = items.filter((item) => item.status !== "active");
   return (
     <ReceiptSection title={heading}>
       {active.length === 0 ? (
-        <EmptyState title="No receipts yet" icon={<ReceiptIcon />} />
+        <EmptyState title="No Receipts Yet" icon={<ReceiptIcon />} />
       ) : (
         <ul className="bcq-grouped-card">
           {active.map((item) => (
             <ReceiptRow
               key={item.id}
               item={item}
+              busy={busyId === item.id}
               onOpen={onOpen}
               onOpenReplacement={onOpenReplacement}
             />
@@ -46,6 +50,7 @@ export function ReceiptList({
               <ReceiptRow
                 key={item.id}
                 item={item}
+                busy={item.status === "replaced" && busyId === item.replacedById}
                 onOpen={onOpen}
                 onOpenReplacement={onOpenReplacement}
               />

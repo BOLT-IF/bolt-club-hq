@@ -1033,12 +1033,12 @@ describe("receipts entry points (S12.7)", () => {
     expect(link.querySelector(".bcq-money-action-pill__badge--danger")).toBeNull();
   });
 
-  it("hides the Receipt button on AdminMemberLedger when receipts flag is off", async () => {
+  it("hides the Issue Receipt button on AdminMemberLedger when receipts flag is off", async () => {
     window.history.pushState({}, "", "/admin/money/members/m2");
     stub();
     renderWith(<AdminMemberLedger />, true, false);
     await screen.findByRole("heading", { name: "Bo Berg" });
-    expect(screen.queryByRole("button", { name: "Receipt" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Issue Receipt" })).toBeNull();
   });
 
   it("opens IssueForMemberSheet from AdminMemberLedger and ignores remembered payer localStorage", async () => {
@@ -1063,7 +1063,7 @@ describe("receipts entry points (S12.7)", () => {
 
     renderWith(<AdminMemberLedger />, true, true);
     await screen.findByRole("heading", { name: "Bo Berg" });
-    const receiptBtn = screen.getByRole("button", { name: "Receipt" });
+    const receiptBtn = screen.getByRole("button", { name: "Issue Receipt" });
     expect(receiptBtn.className).toContain("bcq-ledger-action-btn--span");
 
     fireEvent.click(receiptBtn);

@@ -1,6 +1,7 @@
+import { useEffect, useRef, useState } from "react";
+
 import type { ReceiptSnapshot } from "../../../../domain/receipts/types";
 import { ReceiptSheet } from "../../../components/receipts";
-import { useToast } from "../../../components/ui";
 import { savePdf } from "../../../lib/receipt-pdf/savePdf";
 import { usePreparedPdf } from "../../../lib/receipt-pdf/usePreparedPdf";
 
@@ -16,7 +17,27 @@ export interface ActiveReceiptSheetProps {
  */
 export function ActiveReceiptSheet({ receipt, onFixDetails, onClose }: ActiveReceiptSheetProps) {
   const prepared = usePreparedPdf(receipt);
-  const toast = useToast();
+  const [notice, setNotice] = useState<{
+    readonly text: string;
+    readonly tone: "success" | "danger";
+  } | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
+    },
+    [],
+  );
+
+  const showNotice = (text: string, tone: "success" | "danger") => {
+    if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
+    setNotice({ text, tone });
+    noticeTimerRef.current = setTimeout(() => {
+      setNotice(null);
+    }, 4000);
+  };
+
   const touch =
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function" &&
@@ -27,10 +48,10 @@ export function ActiveReceiptSheet({ receipt, onFixDetails, onClose }: ActiveRec
     // Called synchronously inside the tap handler (iOS user-gesture rule, plan §7.4).
     void savePdf(prepared.bytes, prepared.filename).then(
       (outcome) => {
-        if (outcome === "downloaded") toast.show("Saved", "success");
+        if (outcome === "downloaded") showNotice("Saved", "success");
       },
       () => {
-        toast.show("Couldn't save the PDF. Try again.", "danger");
+        showNotice("Couldn't save the PDF. Try again.", "danger");
       },
     );
   };
@@ -40,7 +61,7 @@ export function ActiveReceiptSheet({ receipt, onFixDetails, onClose }: ActiveRec
       open
       receipt={receipt}
       touch={touch}
-      pdf={{ status: prepared.status, onSave, onRetry: prepared.retry }}
+      pdf={{ status: prepared.status, onSave, onRetry: prepared.retry, notice }}
       onFixDetails={onFixDetails}
       onClose={onClose}
     />

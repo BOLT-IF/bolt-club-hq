@@ -68,7 +68,7 @@ describe("PeriodList", () => {
 
   it("shows the compact empty state when there are no periods", () => {
     render(<PeriodList periods={[]} onSelect={vi.fn()} />);
-    expect(screen.getByText("No paid items yet")).toBeTruthy();
+    expect(screen.getByText("No Paid Items Yet")).toBeTruthy();
   });
 
   it("is axe-clean", async () => {

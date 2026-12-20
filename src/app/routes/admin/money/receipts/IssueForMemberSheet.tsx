@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { newIdempotencyKey } from "../../../../api/client";
 import {
@@ -61,8 +61,27 @@ function IssuedReceiptSheet({
   readonly snapshot: ReceiptSnapshot;
   readonly onClose: () => void;
 }) {
-  const toast = useToast();
   const prepared = usePreparedPdf(snapshot);
+  const [notice, setNotice] = useState<{
+    readonly text: string;
+    readonly tone: "success" | "danger";
+  } | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
+    },
+    [],
+  );
+
+  const showNotice = (text: string, tone: "success" | "danger") => {
+    if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
+    setNotice({ text, tone });
+    noticeTimerRef.current = setTimeout(() => {
+      setNotice(null);
+    }, 4000);
+  };
 
   return (
     <ReceiptSheet
@@ -72,14 +91,15 @@ function IssuedReceiptSheet({
       onClose={onClose}
       pdf={{
         status: prepared.status,
+        notice,
         onSave: () => {
           if (!prepared.bytes) return;
           void savePdf(prepared.bytes, prepared.filename).then(
             (outcome) => {
-              if (outcome === "downloaded") toast.show("Saved", "success");
+              if (outcome === "downloaded") showNotice("Saved", "success");
             },
             () => {
-              toast.show("Couldn't save the PDF. Try again.", "danger");
+              showNotice("Couldn't save the PDF. Try again.", "danger");
             },
           );
         },
@@ -111,20 +131,32 @@ function IssueForMemberInner({
   const [kind, setKind] = useState<ReceiptPeriodKind>("term");
   const [selectedLabel, setSelectedLabel] = useState("");
   const [preview, setPreview] = useState<ReceiptPreview | null>(null);
-  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [loadingPeriodKey, setLoadingPeriodKey] = useState<string | null>(null);
   const [issueKey, setIssueKey] = useState(newIdempotencyKey);
   const [issued, setIssued] = useState<ReceiptSnapshot | null>(null);
+
+  const loadingPreviewRef = useRef(false);
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      previewAbortRef.current?.abort();
+    };
+  }, []);
 
   const loadPeriods = useCallback(
     (signal?: AbortSignal) => {
       fetchMemberReceiptPeriods(memberId, signal)
         .then(({ periods }) => {
-          if (signal?.aborted) return;
+          if (signal?.aborted || !mountedRef.current) return;
           setKind(defaultPeriodKind(periods));
           setPeriodsState({ kind: "ready", periods });
         })
         .catch(() => {
-          if (!signal?.aborted) setPeriodsState({ kind: "error" });
+          if (!signal?.aborted && mountedRef.current) setPeriodsState({ kind: "error" });
         });
     },
     [memberId],
@@ -139,19 +171,26 @@ function IssueForMemberInner({
   }, [loadPeriods]);
 
   const handleSelectPeriod = (period: ReceiptPeriodOption) => {
-    if (loadingPreview) return;
-    setLoadingPreview(true);
+    if (loadingPreviewRef.current) return;
+    loadingPreviewRef.current = true;
+    previewAbortRef.current?.abort();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    setLoadingPeriodKey(`${period.ref.kind}:${period.ref.key}`);
     setSelectedLabel(period.label);
     setIssueKey(newIdempotencyKey());
-    fetchMemberReceiptPreview(memberId, period.ref)
+    fetchMemberReceiptPreview(memberId, period.ref, controller.signal)
       .then((nextPreview) => {
+        if (controller.signal.aborted || !mountedRef.current) return;
         setPreview(nextPreview);
       })
       .catch((error: unknown) => {
+        if (controller.signal.aborted || !mountedRef.current) return;
         toast.show(describeAdminReceiptError(error), "danger");
       })
       .finally(() => {
-        setLoadingPreview(false);
+        loadingPreviewRef.current = false;
+        if (mountedRef.current) setLoadingPeriodKey(null);
       });
   };
 
@@ -180,7 +219,6 @@ function IssueForMemberInner({
       }
       const code = getReceiptErrorCode(error);
       if (code === "preview_stale") {
-        toast.show("This member's payments changed. We've refreshed the receipt.", "neutral");
         setIssueKey(newIdempotencyKey());
         let refreshed: ReceiptPreview;
         try {
@@ -196,7 +234,11 @@ function IssueForMemberInner({
           throw new Error(describeAdminReceiptError(refreshError), { cause: refreshError });
         }
         setPreview(refreshed);
-        throw new Error("Review the updated items, then try again.", { cause: error });
+        // Show both lines inside the sheet banner so no toast stacks over the sticky footer.
+        throw new Error(
+          "This member's payments changed. We've refreshed the receipt.\nReview the updated items, then try again.",
+          { cause: error },
+        );
       }
       if (isFinalRefusal(error)) setIssueKey(newIdempotencyKey());
       throw new Error(describeAdminReceiptError(error), { cause: error });
@@ -255,8 +297,12 @@ function IssueForMemberInner({
         ) : (
           <>
             <PeriodKindTabs value={kind} onChange={setKind} />
-            <PeriodList periods={shownPeriods} onSelect={handleSelectPeriod} />
-            <ExcludedNote excluded={excluded} moneyHref="/admin/money" />
+            <PeriodList
+              periods={shownPeriods}
+              busyKey={loadingPeriodKey}
+              onSelect={handleSelectPeriod}
+            />
+            <ExcludedNote excluded={excluded} hideMoneyLink />
           </>
         )}
       </div>

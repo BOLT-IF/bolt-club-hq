@@ -16,7 +16,9 @@ describe("ReceiptList", () => {
     const first = screen.getByRole("button", { name: /20270004/ });
     expect(within(first).getByText("20270004").className).toContain("bcq-rcpt-num");
     expect(within(first).getByText("Spring 2027")).toBeTruthy();
-    expect(within(first).getByText("Issued Dec 17, 2026")).toBeTruthy();
+    const timeEl = within(first).getByText("Dec 17, 2026");
+    expect(timeEl.tagName).toBe("TIME");
+    expect(timeEl.getAttribute("datetime")).toBe("2026-12-17");
     expect(within(first).getByText("1 230 kr")).toBeTruthy();
     const flagged = screen.getByRole("button", { name: /20260012/ });
     expect(within(flagged).getByText("Needs Review")).toBeTruthy();
@@ -27,7 +29,7 @@ describe("ReceiptList", () => {
 
   it("shows the empty state when there are no active receipts", () => {
     render(<ReceiptList items={[]} onOpen={vi.fn()} onOpenReplacement={vi.fn()} />);
-    expect(screen.getByText("No receipts yet")).toBeTruthy();
+    expect(screen.getByText("No Receipts Yet")).toBeTruthy();
     expect(screen.queryByText(/Past Receipts/)).toBeNull();
   });
 
@@ -35,9 +37,9 @@ describe("ReceiptList", () => {
     render(<ReceiptList items={RECEIPT_ITEMS} onOpen={vi.fn()} onOpenReplacement={vi.fn()} />);
     const trigger = screen.getByRole("button", { name: "Past Receipts (2)" });
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText("Replaced by 20270009")).toBeNull();
+    expect(screen.queryByText(/Replaced by/)).toBeNull();
     fireEvent.click(trigger);
-    expect(screen.getByText("Replaced by 20270009")).toBeTruthy();
+    expect(screen.getByText("20270009").className).toContain("bcq-rcpt-num");
   });
 
   it("replaced row is tappable and opens the replacement; voided row is inert with no chevron", () => {

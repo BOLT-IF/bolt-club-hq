@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 
-import { ApiError, apiFetch } from "../../../../../api/client";
+import { ApiError, SIGN_IN_PATH, apiFetch } from "../../../../../api/client";
 import { PeriodKindTabs } from "../../../../../components/receipts";
 import {
   Button,
@@ -26,7 +26,10 @@ import {
   AlertIcon,
   CheckIcon,
   DownloadIcon,
+  FilterPills,
+  LockIcon,
   MonitorIcon,
+  StopIcon,
   SummaryTiles,
   UploadIcon,
   formatKr,
@@ -117,12 +120,38 @@ function StepIndicator({ step }: { readonly step: Step }) {
   );
 }
 
+type ReviewFilter = "all" | BulkReviewStatus;
+type ResultFilter = "all" | BulkRunStatus;
+
+const NON_RETRYABLE_CODES = new Set([
+  "receipt_not_active",
+  "nothing_to_receipt",
+  "receipt_details_missing",
+  "unprintable_text",
+  "invalid_payer",
+  "personnummer_invalid",
+  "receipt_sequence_exhausted",
+  "member_erased",
+]);
+
 function isRetryableOutcome(outcome: BulkRunOutcome): boolean {
-  return outcome.status === "failed" && outcome.errorCode !== "receipt_not_active";
+  return (
+    outcome.status === "failed" &&
+    (outcome.errorCode === null || !NON_RETRYABLE_CODES.has(outcome.errorCode))
+  );
 }
 
 function isUnauthorizedError(error: unknown): boolean {
   return error instanceof ApiError && error.status === 401;
+}
+
+function bulkResultHeadline(issuedCount: number, replayedCount: number, failedCount: number) {
+  if (failedCount > 0) {
+    return issuedCount === 0 && replayedCount === 0
+      ? "Nothing Issued"
+      : "Finished with Some Issues";
+  }
+  return issuedCount === 0 ? "No New Receipts" : "Receipts Issued";
 }
 
 /** Admin bulk receipts & ZIP generator (S12.8, §8.2 G). Desktop only. */
@@ -158,6 +187,7 @@ export function BulkReceiptsPage() {
   });
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [reviewRows, setReviewRows] = useState<BulkReviewRow[]>([]);
+  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
 
   // Step 4: Issue
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -166,9 +196,11 @@ export function BulkReceiptsPage() {
     total: 0,
   });
   const [issuing, setIssuing] = useState(false);
+  const [stopping, setStopping] = useState(false);
 
   // Step 5: Results & ZIP
   const [outcomes, setOutcomes] = useState<BulkRunOutcome[]>([]);
+  const [resultFilter, setResultFilter] = useState<ResultFilter>("all");
   const [zipping, setZipping] = useState(false);
   const [zipProgress, setZipProgress] = useState<{ done: number; total: number }>({
     done: 0,
@@ -181,6 +213,9 @@ export function BulkReceiptsPage() {
   const dataLoadedRef = useRef(false);
   const periodInitializedRef = useRef(false);
   const issuingRef = useRef(false);
+  const zippingRef = useRef(false);
+  const stoppedRef = useRef(false);
+  const unmountedRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
 
   const now = useMemo(() => new Date(), []);
@@ -242,7 +277,9 @@ export function BulkReceiptsPage() {
 
   // Abort in-flight work only on actual component unmount.
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
       generationRef.current += 1;
       abortRef.current?.abort();
     };
@@ -321,14 +358,19 @@ export function BulkReceiptsPage() {
       const controller = new AbortController();
       abortRef.current = controller;
       const isAborted = () => controller.signal.aborted;
+      const isStopped = () => stoppedRef.current;
+      const isUnmounted = () => unmountedRef.current;
       const gen = ++generationRef.current;
       const payers = overridePayers ?? csvValidation.payersByMemberId;
+      stoppedRef.current = false;
 
       setRunPeriod(selectedPeriod);
       setStep("review");
       setReviewLoading(true);
+      setStopping(false);
       setReviewError(null);
       setReviewRows([]);
+      setReviewFilter("all");
       setReviewProgress({ done: 0, total: nonErasedMembers.length });
 
       try {
@@ -339,8 +381,19 @@ export function BulkReceiptsPage() {
             status: "active",
           },
           controller.signal,
+          { redirectOnUnauthorized: false },
         );
-        if (gen !== generationRef.current || isAborted()) return;
+        if (gen !== generationRef.current || isUnmounted()) return;
+        if (isAborted()) {
+          if (isStopped()) {
+            setReviewError(
+              "Preview check stopped before finishing. Try again to check all members.",
+            );
+            setReviewLoading(false);
+            setStopping(false);
+          }
+          return;
+        }
         const activeMemberIds = new Set(activeRes.receipts.map((r) => r.memberId));
 
         let done = 0;
@@ -354,6 +407,7 @@ export function BulkReceiptsPage() {
                 member.id,
                 selectedPeriod.ref,
                 controller.signal,
+                { redirectOnUnauthorized: false },
               );
               previewResult = { ok: true, preview };
             } catch (error: unknown) {
@@ -367,11 +421,31 @@ export function BulkReceiptsPage() {
           },
           controller.signal,
         );
-        if (gen !== generationRef.current || isAborted()) return;
+        if (gen !== generationRef.current || isUnmounted()) return;
+        if (isAborted()) {
+          if (isStopped()) {
+            setReviewError(
+              "Preview check stopped before finishing. Try again to check all members.",
+            );
+            setReviewLoading(false);
+            setStopping(false);
+          }
+          return;
+        }
         setReviewRows(results);
         setReviewLoading(false);
       } catch (error: unknown) {
-        if (gen !== generationRef.current || isAborted()) return;
+        if (gen !== generationRef.current || isUnmounted()) return;
+        if (isAborted()) {
+          if (isStopped()) {
+            setReviewError(
+              "Preview check stopped before finishing. Try again to check all members.",
+            );
+            setReviewLoading(false);
+            setStopping(false);
+          }
+          return;
+        }
         setReviewError(describeAdminReceiptError(error));
         setReviewLoading(false);
       }
@@ -409,7 +483,9 @@ export function BulkReceiptsPage() {
 
     if (shouldRefreshPreview || !preview) {
       try {
-        preview = await fetchMemberReceiptPreview(row.memberId, period.ref, signal);
+        preview = await fetchMemberReceiptPreview(row.memberId, period.ref, signal, {
+          redirectOnUnauthorized: false,
+        });
         updatedRow = {
           ...row,
           preview,
@@ -437,11 +513,17 @@ export function BulkReceiptsPage() {
     const replayState = { replayed: false };
     try {
       const body = buildIssueRequestBody(preview, row.payer);
-      const snapshot = await issueMemberReceipt(row.memberId, body, key, (res) => {
-        if (res.headers.get("Idempotent-Replayed") === "true") {
-          replayState.replayed = true;
-        }
-      });
+      const snapshot = await issueMemberReceipt(
+        row.memberId,
+        body,
+        key,
+        (res) => {
+          if (res.headers.get("Idempotent-Replayed") === "true") {
+            replayState.replayed = true;
+          }
+        },
+        { redirectOnUnauthorized: false },
+      );
       return {
         unauthorized: false,
         ...(updatedRow ? { freshPreview: updatedRow } : {}),
@@ -495,16 +577,20 @@ export function BulkReceiptsPage() {
     if (issuingRef.current || !period || targets.length === 0) return;
 
     issuingRef.current = true;
+    stoppedRef.current = false;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     const isAborted = () => controller.signal.aborted;
+    const isStopped = () => stoppedRef.current;
+    const isUnmounted = () => unmountedRef.current;
     const gen = ++generationRef.current;
 
     setRunPeriod(period);
     setConfirmOpen(false);
     setStep("issue");
     setIssuing(true);
+    setStopping(false);
     setZipError(null);
     setIssueProgress({ done: 0, total: targets.length });
 
@@ -512,8 +598,32 @@ export function BulkReceiptsPage() {
       const fresh: BulkRunOutcome[] = [];
       const updatedRows = new Map<string, BulkReviewRow>();
 
+      const pushRemaining = (startIdx: number, message: string, code: string) => {
+        for (let j = startIdx; j < targets.length; j += 1) {
+          const rest = targets[j];
+          if (!rest) continue;
+          fresh.push({
+            memberId: rest.memberId,
+            memberName: rest.memberName,
+            idempotencyKey: bulkReceiptIdempotencyKey(period.ref, rest.memberId),
+            totalSek: rest.totalSek,
+            status: "failed",
+            snapshot: null,
+            errorMessage: message,
+            errorCode: code,
+          });
+        }
+      };
+
       for (let i = 0; i < targets.length; i += 1) {
-        if (isAborted() || gen !== generationRef.current) return;
+        if (isUnmounted() || gen !== generationRef.current) return;
+        if (isAborted()) {
+          if (isStopped()) {
+            pushRemaining(i, "Stopped before issuing.", "stopped");
+            break;
+          }
+          return;
+        }
         const target = targets[i];
         if (!target) continue;
 
@@ -523,28 +633,20 @@ export function BulkReceiptsPage() {
           refreshPreviewForIds.has(target.memberId),
           controller.signal,
         );
-        if (isAborted() || gen !== generationRef.current) return;
+        if (isUnmounted() || gen !== generationRef.current) return;
+        if (isAborted() && !isStopped()) return;
 
         if (freshPreview) updatedRows.set(freshPreview.memberId, freshPreview);
         fresh.push(outcome);
         setIssueProgress({ done: i + 1, total: targets.length });
 
         if (unauthorized) {
-          for (let j = i + 1; j < targets.length; j += 1) {
-            const rest = targets[j];
-            if (!rest) continue;
-            fresh.push({
-              memberId: rest.memberId,
-              memberName: rest.memberName,
-              idempotencyKey: bulkReceiptIdempotencyKey(period.ref, rest.memberId),
-              totalSek: rest.totalSek,
-              status: "failed",
-              snapshot: null,
-              errorMessage: SESSION_EXPIRED_MESSAGE,
-              errorCode: "unauthorized",
-            });
-          }
+          pushRemaining(i + 1, SESSION_EXPIRED_MESSAGE, "unauthorized");
           setIssueProgress({ done: targets.length, total: targets.length });
+          break;
+        }
+        if (isStopped()) {
+          pushRemaining(i + 1, "Stopped before issuing.", "stopped");
           break;
         }
       }
@@ -559,21 +661,26 @@ export function BulkReceiptsPage() {
           ? fresh
           : previousOutcomes.map((o) => byMember.get(o.memberId) ?? o);
 
-      setOutcomes(merged);
-      setStep("results");
-
       const failed = merged.filter((o) => o.status === "failed").length;
       const ok = merged.length - failed;
+      setOutcomes(merged);
+      setResultFilter("all");
+      setStep("results");
+
       toast.show(
-        failed > 0
-          ? `${plural(ok, "receipt", "receipts")} ready, ${String(failed)} failed.`
-          : `${plural(ok, "receipt", "receipts")} ready for download.`,
+        isStopped()
+          ? `Stopped. ${plural(ok, "receipt", "receipts")} ready, ${String(failed)} remaining.`
+          : failed > 0
+            ? `${plural(ok, "receipt", "receipts")} ready, ${String(failed)} failed.`
+            : `${plural(ok, "receipt", "receipts")} ready for download.`,
         failed > 0 ? "danger" : "success",
       );
     } finally {
       issuingRef.current = false;
-      if (gen === generationRef.current) {
+      stoppedRef.current = false;
+      if (gen === generationRef.current && !isUnmounted()) {
         setIssuing(false);
+        setStopping(false);
       }
     }
   };
@@ -613,10 +720,30 @@ export function BulkReceiptsPage() {
     () => outcomes.filter(isRetryableOutcome).length,
     [outcomes],
   );
+  const sessionExpired = useMemo(
+    () => outcomes.some((o) => o.status === "failed" && o.errorCode === "unauthorized"),
+    [outcomes],
+  );
+  const visibleReviewRows = useMemo(
+    () =>
+      reviewFilter === "all" ? reviewRows : reviewRows.filter((r) => r.status === reviewFilter),
+    [reviewRows, reviewFilter],
+  );
+  const visibleOutcomes = useMemo(
+    () => (resultFilter === "all" ? outcomes : outcomes.filter((o) => o.status === resultFilter)),
+    [outcomes, resultFilter],
+  );
+
+  const handleStop = () => {
+    stoppedRef.current = true;
+    setStopping(true);
+    abortRef.current?.abort();
+  };
 
   const handleDownloadZip = async () => {
     const period = runPeriod ?? selectedPeriod;
-    if (!period || activeSnapshots.length === 0 || zipping) return;
+    if (!period || activeSnapshots.length === 0 || zippingRef.current) return;
+    zippingRef.current = true;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -640,9 +767,7 @@ export function BulkReceiptsPage() {
       }
       const zipBytes = await zipPdfs(files);
       if (isAborted() || gen !== generationRef.current) return;
-      const copy = new Uint8Array(zipBytes.byteLength);
-      copy.set(zipBytes);
-      const blob = new Blob([copy], { type: "application/zip" });
+      const blob = new Blob([zipBytes as BlobPart], { type: "application/zip" });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -663,7 +788,8 @@ export function BulkReceiptsPage() {
       setZipError(message);
       toast.show("Couldn't create the ZIP file.", "danger");
     } finally {
-      if (gen === generationRef.current) {
+      zippingRef.current = false;
+      if (gen === generationRef.current && !unmountedRef.current) {
         setZipping(false);
       }
     }
@@ -672,16 +798,26 @@ export function BulkReceiptsPage() {
   const resetAll = () => {
     generationRef.current += 1;
     csvReadGenRef.current += 1;
+    stoppedRef.current = false;
+    zippingRef.current = false;
+    issuingRef.current = false;
     abortRef.current?.abort();
     abortRef.current = null;
     setStep("period");
+    setSelectedKey("");
     setRunPeriod(null);
+    setCsvText("");
+    setCsvFileName(null);
+    setCsvReadError(null);
     setReviewRows([]);
+    setReviewFilter("all");
     setReviewError(null);
     setOutcomes([]);
+    setResultFilter("all");
     setZipError(null);
     setZipping(false);
     setIssuing(false);
+    setStopping(false);
     setConfirmOpen(false);
   };
 
@@ -842,6 +978,8 @@ export function BulkReceiptsPage() {
               <textarea
                 id="bulk-receipt-csv"
                 className="bcq-bulk-rcpt-textarea"
+                spellCheck={false}
+                autoComplete="off"
                 value={csvText}
                 placeholder={
                   'email,address,personnummer\nanna@example.com,"Storgatan 1, Stockholm",19811218-9876'
@@ -899,10 +1037,6 @@ export function BulkReceiptsPage() {
                 <Button
                   variant="tonal"
                   onClick={() => {
-                    csvReadGenRef.current += 1;
-                    setCsvText("");
-                    setCsvFileName(null);
-                    setCsvReadError(null);
                     void startReview(new Map());
                   }}
                 >
@@ -924,20 +1058,30 @@ export function BulkReceiptsPage() {
 
         {step === "review" ? (
           <div className="bcq-card bcq-bulk-review">
-            <div>
-              <h2 className="bcq-bulk-card__title">
-                Review {selectedPeriod ? `— ${selectedPeriod.label}` : ""}
-              </h2>
+            <div className="bcq-bulk-progress__head">
+              <div>
+                <h2 className="bcq-bulk-card__title">
+                  Review {selectedPeriod ? `— ${selectedPeriod.label}` : ""}
+                </h2>
+                {reviewLoading ? (
+                  <p className="bcq-bulk-progress__note" aria-live="polite">
+                    {stopping
+                      ? `Stopping… ${String(reviewProgress.done)} of ${String(reviewProgress.total)} checked`
+                      : `Checking ${String(reviewProgress.done)} of ${String(reviewProgress.total)} members…`}
+                  </p>
+                ) : !reviewError ? (
+                  <p className="bcq-bulk-rcpt-summary-line">
+                    {String(readyRows.length)} ready · {formatKr(readyTotalSek)} total ·{" "}
+                    {String(alreadyCount)} already receipted · {String(nothingCount)} nothing to
+                    receipt · {plural(reviewErrorCount, "error", "errors")}
+                  </p>
+                ) : null}
+              </div>
               {reviewLoading ? (
-                <p className="bcq-bulk-progress__note" aria-live="polite">
-                  Checking {String(reviewProgress.done)} of {String(reviewProgress.total)} members…
-                </p>
-              ) : !reviewError ? (
-                <p className="bcq-bulk-rcpt-summary-line">
-                  {String(readyRows.length)} ready · {formatKr(readyTotalSek)} total ·{" "}
-                  {String(alreadyCount)} already receipted · {String(nothingCount)} nothing to
-                  receipt · {plural(reviewErrorCount, "error", "errors")}
-                </p>
+                <Button variant="tonal" disabled={stopping} onClick={handleStop}>
+                  <StopIcon />
+                  Stop
+                </Button>
               ) : null}
             </div>
 
@@ -945,9 +1089,11 @@ export function BulkReceiptsPage() {
               <div
                 className="bcq-bulk-bar"
                 role="progressbar"
+                aria-label="Members checked"
                 aria-valuemin={0}
                 aria-valuemax={Math.max(1, reviewProgress.total)}
                 aria-valuenow={reviewProgress.done}
+                aria-valuetext={`${String(reviewProgress.done)} of ${String(reviewProgress.total)}`}
               >
                 <span
                   className="bcq-bulk-bar__fill"
@@ -999,6 +1145,27 @@ export function BulkReceiptsPage() {
                   ]}
                 />
 
+                <FilterPills
+                  name="bulk-receipt-review-filter"
+                  value={reviewFilter}
+                  onChange={setReviewFilter}
+                  options={[
+                    { value: "all", label: "All", count: reviewRows.length },
+                    { value: "ready", label: "Ready", count: readyRows.length },
+                    {
+                      value: "already_receipted",
+                      label: "Already Receipted",
+                      count: alreadyCount,
+                    },
+                    {
+                      value: "nothing_to_receipt",
+                      label: "Nothing to Receipt",
+                      count: nothingCount,
+                    },
+                    { value: "error", label: "Errors", count: reviewErrorCount },
+                  ]}
+                />
+
                 <div className="bcq-bulk-table-wrap">
                   <table className="bcq-bulk-table bcq-bulk-rcpt-table">
                     <thead>
@@ -1011,14 +1178,16 @@ export function BulkReceiptsPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {reviewRows.length === 0 ? (
+                      {visibleReviewRows.length === 0 ? (
                         <tr>
                           <td colSpan={5} className="bcq-bulk-table__empty">
-                            No members found
+                            {reviewRows.length === 0
+                              ? "No members found"
+                              : "No members match this filter"}
                           </td>
                         </tr>
                       ) : (
-                        reviewRows.map((row) => {
+                        visibleReviewRows.map((row) => {
                           const pill = REVIEW_PILL[row.status];
                           return (
                             <tr key={row.memberId}>
@@ -1047,7 +1216,7 @@ export function BulkReceiptsPage() {
               </>
             )}
 
-            <div className="bcq-bulk-rcpt-actions bcq-bulk-rcpt-actions--card-footer">
+            <div className="bcq-bulk-actionbar" role="region" aria-label="Review actions">
               <p className="bcq-bulk-actionbar__status bcq-bulk-actionbar__status--muted">
                 {reviewLoading
                   ? "Checking members…"
@@ -1085,15 +1254,23 @@ export function BulkReceiptsPage() {
           <div className="bcq-card bcq-bulk-progress">
             <div className="bcq-bulk-progress__head">
               <h2 className="bcq-bulk-card__title" aria-live="polite">
-                Issuing {String(issueProgress.done)} of {String(issueProgress.total)}
+                {stopping
+                  ? `Stopping after the current receipt… ${String(issueProgress.done)} of ${String(issueProgress.total)} done`
+                  : `Issuing ${String(Math.min(issueProgress.done + 1, Math.max(1, issueProgress.total)))} of ${String(issueProgress.total)}…`}
               </h2>
+              <Button variant="tonal" disabled={stopping} onClick={handleStop}>
+                <StopIcon />
+                Stop
+              </Button>
             </div>
             <div
               className="bcq-bulk-bar"
               role="progressbar"
+              aria-label="Receipts issued"
               aria-valuemin={0}
               aria-valuemax={Math.max(1, issueProgress.total)}
               aria-valuenow={issueProgress.done}
+              aria-valuetext={`${String(issueProgress.done)} of ${String(issueProgress.total)}`}
             >
               <span
                 className="bcq-bulk-bar__fill"
@@ -1118,16 +1295,18 @@ export function BulkReceiptsPage() {
             <div className="bcq-card bcq-bulk-result-head">
               <span
                 className={cx("bcq-bulk-result-head__icon", failedCount > 0 ? "is-warn" : "is-ok")}
+                aria-hidden="true"
               >
-                {failedCount > 0 ? <AlertIcon /> : <CheckIcon />}
+                {sessionExpired ? <LockIcon /> : failedCount > 0 ? <AlertIcon /> : <CheckIcon />}
               </span>
               <div className="bcq-bulk-result-head__text">
                 <h2 className="bcq-bulk-result-head__title">
-                  {failedCount > 0 ? "Finished with Some Issues" : "Receipts Issued"}
+                  {bulkResultHeadline(issuedCount, replayedCount, failedCount)}
                 </h2>
                 <p className="bcq-bulk-result-head__body">
-                  {String(issuedCount)} issued · {String(replayedCount)} already issued ·{" "}
-                  {String(failedCount)} failed.
+                  {sessionExpired
+                    ? SESSION_EXPIRED_MESSAGE
+                    : `${String(issuedCount)} issued · ${String(replayedCount)} already issued · ${String(failedCount)} failed.`}
                 </p>
               </div>
             </div>
@@ -1150,6 +1329,18 @@ export function BulkReceiptsPage() {
             />
 
             <div className="bcq-card bcq-bulk-review">
+              <FilterPills
+                name="bulk-receipt-result-filter"
+                value={resultFilter}
+                onChange={setResultFilter}
+                options={[
+                  { value: "all", label: "All", count: outcomes.length },
+                  { value: "issued", label: "Issued", count: issuedCount },
+                  { value: "replayed", label: "Already Issued", count: replayedCount },
+                  { value: "failed", label: "Failed", count: failedCount },
+                ]}
+              />
+
               <div className="bcq-bulk-table-wrap">
                 <table className="bcq-bulk-table bcq-bulk-rcpt-results-table">
                   <thead>
@@ -1161,41 +1352,59 @@ export function BulkReceiptsPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {outcomes.map((outcome) => {
-                      const pill = RUN_PILL[outcome.status];
-                      return (
-                        <tr key={outcome.memberId}>
-                          <td>
-                            <span className="bcq-bulk-table__name">{outcome.memberName}</span>
-                            {outcome.errorMessage ? (
-                              <span className="bcq-bulk-rcpt-err-text">{outcome.errorMessage}</span>
-                            ) : null}
-                          </td>
-                          <td>
-                            {outcome.snapshot ? (
-                              <span className="bcq-bulk-rcpt-mono">{outcome.snapshot.number}</span>
-                            ) : (
-                              "—"
-                            )}
-                          </td>
-                          <td>{formatKr(outcome.totalSek)}</td>
-                          <td>
-                            <StatusChip tone={pill.tone}>{pill.label}</StatusChip>
-                          </td>
-                        </tr>
-                      );
-                    })}
+                    {visibleOutcomes.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="bcq-bulk-table__empty">
+                          No rows match this filter
+                        </td>
+                      </tr>
+                    ) : (
+                      visibleOutcomes.map((outcome) => {
+                        const pill = RUN_PILL[outcome.status];
+                        return (
+                          <tr key={outcome.memberId}>
+                            <td>
+                              <span className="bcq-bulk-table__name">{outcome.memberName}</span>
+                              {outcome.errorMessage ? (
+                                <span className="bcq-bulk-rcpt-err-text">
+                                  {outcome.errorMessage}
+                                </span>
+                              ) : null}
+                            </td>
+                            <td>
+                              {outcome.snapshot ? (
+                                <span className="bcq-bulk-rcpt-mono">
+                                  {outcome.snapshot.number}
+                                </span>
+                              ) : (
+                                "—"
+                              )}
+                            </td>
+                            <td>{formatKr(outcome.totalSek)}</td>
+                            <td>
+                              <StatusChip tone={pill.tone}>{pill.label}</StatusChip>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>
 
               {zipError ? (
-                <p className="bcq-bulk-rcpt-err-text" role="alert">
-                  {zipError}
-                </p>
+                <div className="bcq-bulk-problem" role="alert">
+                  <span className="bcq-bulk-problem__icon" aria-hidden="true">
+                    <AlertIcon />
+                  </span>
+                  <div className="bcq-bulk-problem__body">
+                    <p className="bcq-bulk-problem__title">Couldn&apos;t create the ZIP file</p>
+                    <p className="bcq-bulk-problem__hint">{zipError}</p>
+                  </div>
+                </div>
               ) : null}
 
-              <div className="bcq-bulk-rcpt-actions bcq-bulk-rcpt-actions--card-footer">
+              <div className="bcq-bulk-actionbar" role="region" aria-label="Next steps">
                 <p className="bcq-bulk-rcpt-zip-status" aria-live="polite">
                   {zipping
                     ? `Preparing PDF ${String(zipProgress.done)} of ${String(zipProgress.total)}…`
@@ -1207,21 +1416,46 @@ export function BulkReceiptsPage() {
                   <Button variant="tonal" disabled={zipping} onClick={resetAll}>
                     Start Over
                   </Button>
-                  {retryableFailedCount > 0 ? (
+                  {!sessionExpired && retryableFailedCount > 0 ? (
                     <Button variant="tonal" disabled={zipping} onClick={retryFailed}>
                       Retry Failed
                     </Button>
                   ) : null}
-                  <Button
-                    variant="primary"
-                    disabled={zipping || activeSnapshots.length === 0}
-                    onClick={() => {
-                      void handleDownloadZip();
-                    }}
-                  >
-                    <DownloadIcon />
-                    <span>{zipping ? "Preparing ZIP…" : "Download ZIP"}</span>
-                  </Button>
+                  {sessionExpired ? (
+                    <>
+                      <Button
+                        variant="tonal"
+                        disabled={zipping || activeSnapshots.length === 0}
+                        onClick={() => {
+                          void handleDownloadZip();
+                        }}
+                      >
+                        <DownloadIcon />
+                        <span>{zipping ? "Preparing ZIP…" : "Download ZIP"}</span>
+                      </Button>
+                      <Button
+                        variant="primary"
+                        onClick={() => {
+                          window.location.assign(
+                            `${SIGN_IN_PATH}?return_to=${encodeURIComponent("/admin/money/receipts/bulk")}`,
+                          );
+                        }}
+                      >
+                        Sign In
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      variant="primary"
+                      disabled={zipping || activeSnapshots.length === 0}
+                      onClick={() => {
+                        void handleDownloadZip();
+                      }}
+                    >
+                      <DownloadIcon />
+                      <span>{zipping ? "Preparing ZIP…" : "Download ZIP"}</span>
+                    </Button>
+                  )}
                 </div>
               </div>
             </div>

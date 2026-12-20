@@ -31,10 +31,14 @@ export const receiptPeriodKind = pgEnum("receipt_period_kind", [
 export const receiptStatus = pgEnum("receipt_status", ["active", "replaced", "voided"]);
 
 /** Gap-free per-year counter, row-locked inside the issuing transaction. */
-export const receiptNumberSeq = pgTable("receipt_number_seq", {
-  year: integer("year").primaryKey(),
-  lastSeq: integer("last_seq").notNull().default(0),
-});
+export const receiptNumberSeq = pgTable(
+  "receipt_number_seq",
+  {
+    year: integer("year").primaryKey(),
+    lastSeq: integer("last_seq").notNull().default(0),
+  },
+  (t) => [check("receipt_number_seq_range", sql`${t.lastSeq} between 0 and 9999`)],
+);
 
 export const receipt = pgTable(
   "receipt",
@@ -76,7 +80,15 @@ export const receipt = pgTable(
   },
   (t) => [
     index("receipt_member_idx").on(t.memberId, t.issuedAt.desc()),
+    uniqueIndex("receipt_replaces_unique")
+      .on(t.replacesReceiptId)
+      .where(sql`${t.replacesReceiptId} is not null`),
     check("receipt_total_positive", sql`${t.totalSek} > 0`),
+    check(
+      "receipt_void_reason_required",
+      sql`${t.status} <> 'voided' or (${t.voidReason} is not null and btrim(${t.voidReason}) <> '')`,
+    ),
+    check("receipt_layout_version_positive", sql`${t.layoutVersion} >= 1`),
   ],
 );
 

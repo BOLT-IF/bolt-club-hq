@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { idempotencyRecord } from "../../../db/schema";
 import { FixedClock } from "./clock";
 import { createTestDatabase, type TestDatabase } from "../test-support/database";
-import { idempotencyKeyMiddleware } from "./idempotency";
+import { idempotencyKeyMiddleware, SKIP_IDEMPOTENCY_STORE_HEADER } from "./idempotency";
 
 describe("HTTP Idempotency-Key middleware", () => {
   let t: TestDatabase;
@@ -321,5 +321,60 @@ describe("HTTP Idempotency-Key middleware", () => {
     expect(replay.status).toBe(200);
     expect(replay.headers.get("Idempotent-Replayed")).toBe("true");
     expect(await replay.json()).toEqual({ status: "voided" });
+  });
+
+  it("releases the claim when storeResponse throws instead of stranding in-progress", async () => {
+    let attempts = 0;
+    const app = new Hono();
+    app.post(
+      "/api/v1/receipts",
+      idempotencyKeyMiddleware({
+        db: t.db,
+        route: "POST /api/v1/receipts",
+        actorOf: () => "a",
+        storeResponse: async (res) => {
+          attempts += 1;
+          if (attempts === 1) throw new Error("transient store failure");
+          return res.text();
+        },
+      }),
+      (c) => c.json({ id: "r-ok" }, 201),
+    );
+    app.onError((_err, c) => c.json({ error: "internal" }, 500));
+
+    const send = () =>
+      app.request("/api/v1/receipts", { method: "POST", headers: { "Idempotency-Key": "k8" } });
+    expect((await send()).status).toBe(500);
+    expect(await t.db.select().from(idempotencyRecord)).toEqual([]);
+
+    const retry = await send();
+    expect(retry.status).toBe(201);
+    expect(await retry.json()).toEqual({ id: "r-ok" });
+  });
+
+  it("releases the claim and strips SKIP_IDEMPOTENCY_STORE_HEADER when set by the handler", async () => {
+    const app = new Hono();
+    app.post(
+      "/api/v1/receipts",
+      idempotencyKeyMiddleware({
+        db: t.db,
+        route: "POST /api/v1/receipts",
+        actorOf: () => "a",
+      }),
+      (c) => {
+        c.header("Idempotent-Replayed", "true");
+        c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
+        return c.json({ id: "r-existing" }, 201);
+      },
+    );
+
+    const res = await app.request("/api/v1/receipts", {
+      method: "POST",
+      headers: { "Idempotency-Key": "k9" },
+    });
+    expect(res.status).toBe(201);
+    expect(res.headers.get("Idempotent-Replayed")).toBe("true");
+    expect(res.headers.get(SKIP_IDEMPOTENCY_STORE_HEADER)).toBeNull();
+    expect(await t.db.select().from(idempotencyRecord)).toEqual([]);
   });
 });

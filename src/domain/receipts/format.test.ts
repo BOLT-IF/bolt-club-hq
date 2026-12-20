@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { formatCurrency, formatDateSwedish } from "./format";
+import { uiPeriodLabel } from "./labels";
 import { RECEIPT_STRINGS } from "./strings";
 
 describe("ported KvittoMaker formatters (S12.1 test 12)", () => {
@@ -20,6 +21,15 @@ describe("ported KvittoMaker formatters (S12.1 test 12)", () => {
     expect(formatDateSwedish("2027-01-01")).toBe("01 Januari 2027");
     expect(formatDateSwedish("2026-12-31")).toBe("31 December 2026");
     expect(formatDateSwedish("2027-05-09")).toBe("09 Maj 2027");
+    expect(formatDateSwedish("not-a-date")).toBe("not-a-date");
+  });
+
+  it("uiPeriodLabel translates Swedish period labels and preserves custom labels", () => {
+    expect(uiPeriodLabel("Vårtermin 2027")).toBe("Spring 2027");
+    expect(uiPeriodLabel("Hösttermin 2026")).toBe("Fall 2026");
+    expect(uiPeriodLabel("Verksamhetsår 2026/27")).toBe("Club Year 2026/27");
+    expect(uiPeriodLabel("Kalenderår 2027")).toBe("2027");
+    expect(uiPeriodLabel("Sommarläger 2027")).toBe("Sommarläger 2027");
   });
 });
 

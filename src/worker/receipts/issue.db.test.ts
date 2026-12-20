@@ -8,9 +8,11 @@ import { eq, sql } from "drizzle-orm";
 import {
   auditLog,
   clubSettings,
+  member,
   notification,
   outboundPush,
   receipt,
+  receiptNumberSeq,
   term,
 } from "../../../db/schema";
 import { CURRENT_LAYOUT_VERSION } from "../../domain/receipts/layout-version";
@@ -499,14 +501,23 @@ describe("reissue, void and non-active reads (S12.5 items 9, 10, 17, 18)", () =>
     expect(old.layoutVersion).toBe(CURRENT_LAYOUT_VERSION);
     expect((await h.receiptRow(old.id)).layoutVersion).toBe(CURRENT_LAYOUT_VERSION);
 
-    // Simulate a receipt issued under an older layout.
-    await h.t.db.update(receipt).set({ layoutVersion: 0 }).where(eq(receipt.id, old.id));
+    // Simulate a receipt issued under a different layout (CHECK requires layout_version >= 1
+    // and receipt_immutable blocks direct column edits).
+    await h.t.db.execute(sql`ALTER TABLE receipt DISABLE TRIGGER receipt_immutable`);
+    try {
+      await h.t.db
+        .update(receipt)
+        .set({ layoutVersion: CURRENT_LAYOUT_VERSION + 1 })
+        .where(eq(receipt.id, old.id));
+    } finally {
+      await h.t.db.execute(sql`ALTER TABLE receipt ENABLE TRIGGER receipt_immutable`);
+    }
     const fresh = await (
       await h.post(`/me/receipts/${old.id}/reissue`, reissueBody(old), m)
     ).json<ReceiptSnapshot>();
     expect(fresh.layoutVersion).toBe(CURRENT_LAYOUT_VERSION);
     expect((await h.receiptRow(fresh.id)).layoutVersion).toBe(CURRENT_LAYOUT_VERSION);
-    expect((await h.receiptRow(old.id)).layoutVersion).toBe(0);
+    expect((await h.receiptRow(old.id)).layoutVersion).toBe(CURRENT_LAYOUT_VERSION + 1);
   });
 });
 
@@ -867,13 +878,18 @@ describe("unprintable label, recipient and default lines (review of #234, fix 4;
     await h.paid(m, [100]);
     const snap = await h.issueOk(m);
     // Simulate a receipt frozen before this check existed.
-    await h.t.db
-      .update(receipt)
-      .set({
-        periodLabel: "Sommar 🏸 2027",
-        lines: snap.lines.map((l) => ({ ...l, description: "Avgift 🏸" })),
-      })
-      .where(eq(receipt.id, snap.id));
+    await h.t.db.execute(sql`ALTER TABLE receipt DISABLE TRIGGER receipt_immutable`);
+    try {
+      await h.t.db
+        .update(receipt)
+        .set({
+          periodLabel: "Sommar 🏸 2027",
+          lines: snap.lines.map((l) => ({ ...l, description: "Avgift 🏸" })),
+        })
+        .where(eq(receipt.id, snap.id));
+    } finally {
+      await h.t.db.execute(sql`ALTER TABLE receipt ENABLE TRIGGER receipt_immutable`);
+    }
     const body = { payer: { name: "Kim" }, lineDescriptions: ["Avgift 🏸"] };
     const label = await h.post(`/me/receipts/${snap.id}/reissue`, body, m);
     expect([label.status, await label.json()]).toEqual([
@@ -884,10 +900,15 @@ describe("unprintable label, recipient and default lines (review of #234, fix 4;
         message: "This receipt's period name can't be printed. Void it and issue a new receipt.",
       },
     ]);
-    await h.t.db
-      .update(receipt)
-      .set({ periodLabel: "Kalenderår 2027" })
-      .where(eq(receipt.id, snap.id));
+    await h.t.db.execute(sql`ALTER TABLE receipt DISABLE TRIGGER receipt_immutable`);
+    try {
+      await h.t.db
+        .update(receipt)
+        .set({ periodLabel: "Kalenderår 2027" })
+        .where(eq(receipt.id, snap.id));
+    } finally {
+      await h.t.db.execute(sql`ALTER TABLE receipt ENABLE TRIGGER receipt_immutable`);
+    }
     const line = await h.post(`/me/receipts/${snap.id}/reissue`, body, m);
     expect([line.status, await line.json()]).toEqual([
       409,
@@ -940,5 +961,73 @@ describe("admin register (GET /admin/receipts)", () => {
     expect([bad.status, await bad.json()]).toEqual([400, { error: "invalid_status" }]);
     const badKind = await h.get("/admin/receipts?kind=decade", h.admin);
     expect([badKind.status, await badKind.json()]).toEqual([400, { error: "invalid_kind" }]);
+  });
+
+  it("escapes %, _, and \\ in ?q= and rejects NUL/lone surrogates in ?q= and ?key=", async () => {
+    const lit = await h.member({ displayName: "A%B_C\\D" });
+    const other = await h.member({ displayName: "AXBYCZD" });
+    await h.paid(lit, [100]);
+    await h.paid(other, [100]);
+    const rLit = await h.issueOk(lit);
+    await h.issueOk(other);
+
+    const list = async (query: string) =>
+      (await h.get(`/admin/receipts${query}`, h.admin)).json<{ receipts: ReceiptListItem[] }>();
+    expect((await list(`?q=${encodeURIComponent("%")}`)).receipts.map((r) => r.id)).toEqual([
+      rLit.id,
+    ]);
+    expect((await list(`?q=${encodeURIComponent("_")}`)).receipts.map((r) => r.id)).toEqual([
+      rLit.id,
+    ]);
+    expect((await list(`?q=${encodeURIComponent("\\")}`)).receipts.map((r) => r.id)).toEqual([
+      rLit.id,
+    ]);
+    expect(
+      (await h.get(`/admin/receipts?q=${encodeURIComponent("a\u0000b")}`, h.admin)).status,
+    ).toBe(400);
+    expect(
+      (await h.get(`/admin/receipts?key=${encodeURIComponent("2027\u0000")}`, h.admin)).status,
+    ).toBe(400);
+  });
+
+  it("refuses issuing for an erased member (409 member_erased) and skips notify on reissue", async () => {
+    const m = await h.member({ displayName: "Former" });
+    await h.paid(m, [100]);
+    const issued = await h.issueOk(m);
+    await h.paid(m, [100]);
+    await h.t.db.update(member).set({ status: "erased" }).where(eq(member.id, m.id));
+
+    const preview = await h.preview(h.admin, { base: `/admin/members/${m.id}/receipts` });
+    const refused = await h.post(
+      `/admin/members/${m.id}/receipts`,
+      {
+        kind: "calendar_year",
+        key: "2027",
+        previewHash: preview.previewHash,
+        payer: { name: "Former" },
+        lineDescriptions: preview.lines.map((l) => l.description),
+      },
+      h.admin,
+    );
+    expect([refused.status, await refused.json()]).toEqual([409, { error: "member_erased" }]);
+
+    const re = await h.post(
+      `/admin/receipts/${issued.id}/reissue`,
+      { payer: { name: "Former" }, lineDescriptions: issued.lines.map((l) => l.description) },
+      h.admin,
+    );
+    expect(re.status).toBe(201);
+    const notes = await h.t.db.select().from(notification).where(eq(notification.memberId, m.id));
+    expect(notes).toEqual([]);
+  });
+
+  it("returns 409 receipt_sequence_exhausted and rolls back cleanly at seq 9999", async () => {
+    await h.t.db.insert(receiptNumberSeq).values({ year: 2027, lastSeq: 9999 });
+    const m = await h.member();
+    await h.paid(m, [100]);
+    const { res } = await h.issue(m);
+    expect([res.status, await res.json()]).toEqual([409, { error: "receipt_sequence_exhausted" }]);
+    expect(await h.lastSeq(2027)).toBe(9999);
+    expect(await h.t.db.select().from(receipt)).toEqual([]);
   });
 });

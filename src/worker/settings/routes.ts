@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 
 import { clubSettings } from "../../../db/schema";
@@ -7,10 +8,16 @@ import type { Db, Tx } from "../core/db/client";
 import { requireGuard } from "../core/permissions";
 import type { AppEnv } from "../types";
 import { DEFAULT_SETTINGS, toPublicSettings, type ClubSettingsValue } from "./model";
-import { validateSettingsInput } from "./validation";
+import { validateSettingsInput, type FieldErrors } from "./validation";
 
 /** The settings table holds one row, id 1 (db/schema/club.ts). */
 const SINGLETON_ID = 1;
+
+class ValidationRefused extends Error {
+  constructor(readonly errors: FieldErrors) {
+    super("validation");
+  }
+}
 
 function parseBank(raw: string | null): ClubSettingsValue["bank"] {
   if (!raw) return null;
@@ -26,8 +33,9 @@ function orElse<T>(value: unknown, fallback: T): T {
   return value === null || value === undefined ? fallback : (value as T);
 }
 
-async function loadSettings(db: Db | Tx): Promise<ClubSettingsValue> {
-  const [row] = await db.select().from(clubSettings);
+async function loadSettings(db: Db | Tx, forUpdate = false): Promise<ClubSettingsValue> {
+  const base = db.select().from(clubSettings).where(eq(clubSettings.id, SINGLETON_ID));
+  const [row] = forUpdate ? await base.for("update") : await base;
   if (!row) return DEFAULT_SETTINGS;
   return {
     clubName: row.clubName,
@@ -64,52 +72,65 @@ export default new Hono<AppEnv>()
   .get("/admin/settings", requireGuard("admin"), async (c) => c.json(await loadSettings(c.var.db)))
   .put("/admin/settings", requireGuard("admin"), async (c) => {
     const raw: unknown = await c.req.json().catch(() => undefined);
-    const current = await loadSettings(c.var.db);
-    const parsed = validateSettingsInput(raw, current.receipt);
-    if (!parsed.ok) return c.json({ error: "validation", fields: parsed.errors }, 400);
-
-    const next = parsed.value;
     const actorId = c.var.actor?.id ?? null;
-    const saved = await c.var.db.transaction(async (tx) => {
-      const before = await loadSettings(tx);
-      const values = {
-        clubName: next.clubName,
-        bankDetails: next.bank ? JSON.stringify(next.bank) : null,
-        paymentInstructions: next.paymentInstructions,
-        quietHours: next.quietHours,
-        autoPromoteCutoffMin: next.autoPromoteCutoffMin,
-        clubFeeFallSek: next.clubFeeFallSek,
-        clubFeeSpringSek: next.clubFeeSpringSek,
-        defaults: next.defaults,
-        accountingAccountCodes: next.accountCodes,
-        rosterAppUrl: next.rosterAppUrl,
-        receiptOrgName: next.receipt.orgName,
-        receiptOrgNr: next.receipt.orgNr,
-        receiptAddressLine1: next.receipt.addressLine1,
-        receiptAddressLine2: next.receipt.addressLine2,
-        receiptEmail: next.receipt.email,
-        receiptReference: next.receipt.reference,
-      };
-      await tx
-        .insert(clubSettings)
-        .values({ id: SINGLETON_ID, ...values })
-        .onConflictDoUpdate({ target: clubSettings.id, set: values });
-      await audit(
-        tx,
-        c.var.clock,
-        {
-          actorId,
-          action: "settings.update",
-          entity: "club_settings",
-          entityId: String(SINGLETON_ID),
-          before,
-          after: next,
-        },
-        crypto.randomUUID(),
-      );
-      return next;
-    });
-    return c.json(saved);
+    try {
+      const saved = await c.var.db.transaction(async (tx) => {
+        // Ensure singleton row exists and lock it before merging partial `receipt` fields so
+        // concurrent PUTs (including first-ever saves) serialize cleanly; validation failure
+        // throws ValidationRefused to roll back any placeholder insert.
+        const inserted = await tx
+          .insert(clubSettings)
+          .values({ id: SINGLETON_ID, clubName: DEFAULT_SETTINGS.clubName })
+          .onConflictDoNothing()
+          .returning({ id: clubSettings.id });
+        const before = inserted.length > 0 ? DEFAULT_SETTINGS : await loadSettings(tx, true);
+        const parsed = validateSettingsInput(raw, before.receipt);
+        if (!parsed.ok) throw new ValidationRefused(parsed.errors);
+        const next = parsed.value;
+        const values = {
+          clubName: next.clubName,
+          bankDetails: next.bank ? JSON.stringify(next.bank) : null,
+          paymentInstructions: next.paymentInstructions,
+          quietHours: next.quietHours,
+          autoPromoteCutoffMin: next.autoPromoteCutoffMin,
+          clubFeeFallSek: next.clubFeeFallSek,
+          clubFeeSpringSek: next.clubFeeSpringSek,
+          defaults: next.defaults,
+          accountingAccountCodes: next.accountCodes,
+          rosterAppUrl: next.rosterAppUrl,
+          receiptOrgName: next.receipt.orgName,
+          receiptOrgNr: next.receipt.orgNr,
+          receiptAddressLine1: next.receipt.addressLine1,
+          receiptAddressLine2: next.receipt.addressLine2,
+          receiptEmail: next.receipt.email,
+          receiptReference: next.receipt.reference,
+        };
+        await tx
+          .insert(clubSettings)
+          .values({ id: SINGLETON_ID, ...values })
+          .onConflictDoUpdate({ target: clubSettings.id, set: values });
+        await audit(
+          tx,
+          c.var.clock,
+          {
+            actorId,
+            action: "settings.update",
+            entity: "club_settings",
+            entityId: String(SINGLETON_ID),
+            before,
+            after: next,
+          },
+          crypto.randomUUID(),
+        );
+        return next;
+      });
+      return c.json(saved);
+    } catch (error) {
+      if (error instanceof ValidationRefused) {
+        return c.json({ error: "validation", fields: error.errors }, 400);
+      }
+      throw error;
+    }
   })
   // allowInactive: exited members still need bank details to settle a balance (PLAN §6.7).
   .get("/settings/public", requireGuard("member", { allowInactive: true }), async (c) =>

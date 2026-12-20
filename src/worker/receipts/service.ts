@@ -7,12 +7,17 @@
  */
 import { and, eq, sql } from "drizzle-orm";
 
-import { receipt, receiptEntry, receiptNumberSeq } from "../../../db/schema";
+import { member, receipt, receiptEntry, receiptNumberSeq } from "../../../db/schema";
 import {
   formatReceiptNumber,
+  indexMemberLedger,
+  MAX_RECEIPT_SEQ,
   ReceiptError,
   receiptIssueDate,
+  reviewStateFromIndex,
   sha256Hex,
+  uiPeriodLabel,
+  withinCashFromIndex,
 } from "../../domain/receipts";
 import { CURRENT_LAYOUT_VERSION } from "../../domain/receipts/layout-version";
 import type { ReceiptLine, ReceiptPeriodRef, ReceiptRecipient } from "../../domain/receipts/types";
@@ -22,42 +27,27 @@ import type { Db, Tx } from "../core/db/client";
 import type { CurrentMember } from "../core/ports";
 import { createNotifyPort } from "../notifications/notify";
 import { isUniqueViolation, Refused } from "./http";
-import { findReceiptForReply, type ReceiptRow } from "./read";
+import { activeEntriesOf, findReceiptForReply, ledgerSummaryRowsOf, type ReceiptRow } from "./read";
 import type { ValidPayer } from "./validate";
 
-/** Takes the next gap-free number for `year` under a row lock (plan §6.1 step 4). */
+/** Takes the next gap-free number for `year` atomically via `UPDATE ... RETURNING`. */
 async function nextNumber(tx: Tx, year: number): Promise<string> {
   await tx.insert(receiptNumberSeq).values({ year }).onConflictDoNothing();
-  await tx
-    .select({ year: receiptNumberSeq.year })
-    .from(receiptNumberSeq)
-    .where(eq(receiptNumberSeq.year, year))
-    .for("update");
   const [row] = await tx
     .update(receiptNumberSeq)
     .set({ lastSeq: sql`${receiptNumberSeq.lastSeq} + 1` })
-    .where(eq(receiptNumberSeq.year, year))
+    .where(
+      and(eq(receiptNumberSeq.year, year), sql`${receiptNumberSeq.lastSeq} < ${MAX_RECEIPT_SEQ}`),
+    )
     .returning({ lastSeq: receiptNumberSeq.lastSeq });
-  if (!row) throw new Error("receipts: sequence row missing");
-  // Past 9999 this throws receipt_sequence_exhausted and the increment rolls back.
-  return formatReceiptNumber(year, row.lastSeq);
-}
-
-/** English period label for the inbox notice (same mapping as the UI kit's `periodLabelForUi`). */
-export function uiPeriodLabel(swedish: string): string {
-  const match = /^(Vårtermin|Hösttermin|Verksamhetsår|Kalenderår) (.+)$/.exec(swedish);
-  if (!match) return swedish;
-  const rest = match[2] ?? "";
-  switch (match[1]) {
-    case "Vårtermin":
-      return `Spring ${rest}`;
-    case "Hösttermin":
-      return `Fall ${rest}`;
-    case "Verksamhetsår":
-      return `Club Year ${rest}`;
-    default:
-      return rest;
+  if (!row) {
+    // At 9999 this throws before the CHECK constraint fires, rolling back cleanly as 409.
+    throw new ReceiptError(
+      "receipt_sequence_exhausted",
+      `year ${String(year)} is past ${String(MAX_RECEIPT_SEQ)} receipts`,
+    );
   }
+  return formatReceiptNumber(year, row.lastSeq);
 }
 
 /** The receipt's own idempotency key: actor + route + HTTP key. The id is derived from it. */
@@ -147,6 +137,11 @@ async function insertReceipt(
 /** Admin-issued for someone else: an inbox item only, never a push (D21, plan §6.1 step 8). */
 async function notifyMember(tx: Tx, clock: Clock, actor: CurrentMember, row: ReceiptRow) {
   if (actor.id === row.memberId) return;
+  const [target] = await tx
+    .select({ status: member.status })
+    .from(member)
+    .where(eq(member.id, row.memberId));
+  if (!target || target.status === "erased") return;
   await createNotifyPort({ db: tx, clock }).notify({
     memberId: row.memberId,
     category: "payment_status",
@@ -438,9 +433,9 @@ export async function voidReceipt(
 }
 
 /**
- * Keep As Is: record the current review state hash as acknowledged. The caller has already
- * checked the hash and the over-cash guard against one ledger read; this re-checks the status
- * under the lock. A repeat with the hash already stored writes nothing.
+ * Keep As Is: locks the receipt and verifies both `stateHash` (409 `review_state_changed`) and
+ * the over-cash guard (409 `over_cash`) in one REPEATABLE READ transaction without extra context
+ * queries. A repeat with the hash already stored writes nothing (still refuses over-cash).
  */
 export async function keepReceipt(
   deps: WriteDeps,
@@ -449,28 +444,38 @@ export async function keepReceipt(
 ): Promise<void> {
   const { db, clock, actor } = deps;
   await scrubbed(() =>
-    db.transaction(async (tx) => {
-      const row = await lockReceipt(tx, receiptId, null);
-      if (row.reviewAckHash === stateHash) return;
-      const now = clock.now();
-      await tx
-        .update(receipt)
-        .set({ reviewAckHash: stateHash, reviewAckAt: now, reviewAckBy: actor.id })
-        .where(eq(receipt.id, row.id));
-      await audit(
-        tx,
-        clock,
-        {
-          actorId: actor.id,
-          action: "receipt.keep",
-          entity: "receipt",
-          entityId: row.id,
-          before: { number: row.number, reviewAckHash: row.reviewAckHash },
-          after: { number: row.number, reviewAckHash: stateHash },
-        },
-        // A state can recur (h1 → h2 → h1), so the id carries the instant, not just the hash.
-        `aud_receipt-keep:${row.id}:${String(now.getTime())}`,
-      );
-    }),
+    db.transaction(
+      async (tx) => {
+        const row = await lockReceipt(tx, receiptId, null);
+        const rows = (await ledgerSummaryRowsOf(tx, [row.memberId])).get(row.memberId) ?? [];
+        const activeEntries = await activeEntriesOf(tx, row.memberId);
+        const entries = activeEntries.filter((e) => e.receiptId === row.id);
+        const index = indexMemberLedger(rows);
+        const state = await reviewStateFromIndex(index, entries, row.reviewAckHash);
+        if (state.stateHash !== stateHash) throw new Refused(409, "review_state_changed");
+        if (!withinCashFromIndex(index, activeEntries).ok) throw new Refused(409, "over_cash");
+        if (row.reviewAckHash === stateHash) return;
+        const now = clock.now();
+        await tx
+          .update(receipt)
+          .set({ reviewAckHash: stateHash, reviewAckAt: now, reviewAckBy: actor.id })
+          .where(eq(receipt.id, row.id));
+        await audit(
+          tx,
+          clock,
+          {
+            actorId: actor.id,
+            action: "receipt.keep",
+            entity: "receipt",
+            entityId: row.id,
+            before: { number: row.number, reviewAckHash: row.reviewAckHash },
+            after: { number: row.number, reviewAckHash: stateHash },
+          },
+          // A state can recur (h1 → h2 → h1), so the id carries the instant, not just the hash.
+          `aud_receipt-keep:${row.id}:${String(now.getTime())}`,
+        );
+      },
+      { isolationLevel: "repeatable read" },
+    ),
   );
 }

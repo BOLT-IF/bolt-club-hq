@@ -3,7 +3,13 @@
  * ledger code has no receipt hooks. It uses the same receiptable formula as issue (cash cover
  * only), so a later reversal, revocation or goodwill credit that replaces cash flags the receipt.
  */
-import { chargeCovers, itemize, type ItemStatus } from "../ledger/itemize";
+import {
+  chargeCovers,
+  itemize,
+  type ChargeCover,
+  type Item,
+  type ItemStatus,
+} from "../ledger/itemize";
 import type { LedgerRow } from "../ledger/types";
 import { assertUniqueRowIds } from "./charges";
 import { stateHash } from "./hash";
@@ -40,32 +46,51 @@ export interface ReviewInput {
   reviewAckHash: string | null;
 }
 
-/** Receiptable kronor of every live debit today: `amountSek − nonCash` when paid, else 0. */
-function currentReceiptable(rows: readonly LedgerRow[]) {
-  const items = new Map(itemize(rows).items.map((item) => [item.entry.id, item]));
-  const covers = chargeCovers(rows);
-  return (id: string): { status: ItemStatus | "missing"; nowSek: number } => {
-    const item = items.get(id);
-    if (!item) return { status: "missing", nowSek: 0 };
-    const nowSek =
-      item.status === "paid" ? item.entry.amountSek - (covers.get(id)?.nonCashSek ?? 0) : 0;
-    return { status: item.status, nowSek };
-  };
+/** Precomputed FIFO breakdown and net cash paid for one member's ledger rows. */
+export interface MemberLedgerIndex {
+  readonly items: ReadonlyMap<string, Item<LedgerRow>>;
+  readonly covers: ReadonlyMap<string, ChargeCover>;
+  readonly cashSek: number;
 }
 
 /**
- * Review state of an ACTIVE receipt (callers skip replaced/voided ones). A linked entry has
- * changed when it is no longer `paid`, or when its receiptable amount today differs from the
- * stored `receipt_entry.amount_sek` in EITHER direction: lower (cash was replaced or reversed)
- * or higher (e.g. a waiver was reversed and the rest paid in cash, so a new statement could
- * capture the full amount after a void). A change of period only (paidAt moving to another
- * year after issue) is not a change: the receipt stays valid as issued.
+ * Runs `assertUniqueRowIds`, `itemize`, `chargeCovers`, and the live-cash tally once per
+ * member so callers checking multiple active receipts don't recompute them per receipt.
  */
-export async function reviewState(input: ReviewInput): Promise<ReviewState> {
-  assertUniqueRowIds(input.rows);
-  const current = currentReceiptable(input.rows);
-  const detail = input.entries.map((e): ReviewEntryState => {
-    const { status, nowSek } = current(e.ledgerEntryId);
+export function indexMemberLedger(rows: readonly LedgerRow[]): MemberLedgerIndex {
+  assertUniqueRowIds(rows);
+  const itemized = itemize(rows).items;
+  const covers = chargeCovers(rows);
+  const items = new Map(itemized.map((item) => [item.entry.id, item]));
+  const live = new Map(
+    itemized
+      .filter((i) => i.status !== "reversed" && i.status !== "reversal")
+      .map((i) => [i.entry.id, i.entry]),
+  );
+  let cashSek = 0;
+  for (const row of live.values()) {
+    if (row.kind === "payment") cashSek -= row.amountSek;
+    const target = row.reversesEntryId === null ? undefined : live.get(row.reversesEntryId);
+    if (row.kind === "reversal" && row.amountSek > 0 && target?.kind === "payment") {
+      cashSek -= row.amountSek;
+    }
+  }
+  return { items, covers, cashSek };
+}
+
+/** Review state of an ACTIVE receipt from a precomputed `MemberLedgerIndex`. */
+export async function reviewStateFromIndex(
+  index: MemberLedgerIndex,
+  entries: readonly { ledgerEntryId: string; amountSek: number }[],
+  reviewAckHash: string | null,
+): Promise<ReviewState> {
+  const detail = entries.map((e): ReviewEntryState => {
+    const item = index.items.get(e.ledgerEntryId);
+    const status: ItemStatus | "missing" = item?.status ?? "missing";
+    const nowSek =
+      item?.status === "paid"
+        ? item.entry.amountSek - (index.covers.get(e.ledgerEntryId)?.nonCashSek ?? 0)
+        : 0;
     return {
       ledgerEntryId: e.ledgerEntryId,
       status,
@@ -82,8 +107,20 @@ export async function reviewState(input: ReviewInput): Promise<ReviewState> {
     })),
   );
   const changed = detail.some((d) => d.changed);
-  const acknowledged = changed && input.reviewAckHash === hash;
+  const acknowledged = changed && reviewAckHash === hash;
   return { needsReview: changed && !acknowledged, changed, acknowledged, stateHash: hash, detail };
+}
+
+/**
+ * Review state of an ACTIVE receipt (callers skip replaced/voided ones). A linked entry has
+ * changed when it is no longer `paid`, or when its receiptable amount today differs from the
+ * stored `receipt_entry.amount_sek` in EITHER direction: lower (cash was replaced or reversed)
+ * or higher (e.g. a waiver was reversed and the rest paid in cash, so a new statement could
+ * capture the full amount after a void). A change of period only (paidAt moving to another
+ * year after issue) is not a change: the receipt stays valid as issued.
+ */
+export async function reviewState(input: ReviewInput): Promise<ReviewState> {
+  return reviewStateFromIndex(indexMemberLedger(input.rows), input.entries, input.reviewAckHash);
 }
 
 export interface ReceiptedWithinCash {
@@ -93,6 +130,15 @@ export interface ReceiptedWithinCash {
   cashSek: number;
   /** receiptedSek ≤ cashSek. */
   ok: boolean;
+}
+
+/** Over-cash check from a precomputed `MemberLedgerIndex`. */
+export function withinCashFromIndex(
+  index: MemberLedgerIndex,
+  activeEntries: readonly { amountSek: number }[],
+): ReceiptedWithinCash {
+  const receiptedSek = activeEntries.reduce((sum, e) => sum + e.amountSek, 0);
+  return { receiptedSek, cashSek: index.cashSek, ok: receiptedSek <= index.cashSek };
 }
 
 /**
@@ -108,20 +154,5 @@ export function memberReceiptedWithinCash(
   rows: readonly LedgerRow[],
   activeEntries: readonly { amountSek: number }[],
 ): ReceiptedWithinCash {
-  assertUniqueRowIds(rows);
-  const live = new Map(
-    itemize(rows)
-      .items.filter((i) => i.status !== "reversed" && i.status !== "reversal")
-      .map((i) => [i.entry.id, i.entry]),
-  );
-  let cashSek = 0;
-  for (const row of live.values()) {
-    if (row.kind === "payment") cashSek -= row.amountSek;
-    const target = row.reversesEntryId === null ? undefined : live.get(row.reversesEntryId);
-    if (row.kind === "reversal" && row.amountSek > 0 && target?.kind === "payment") {
-      cashSek -= row.amountSek;
-    }
-  }
-  const receiptedSek = activeEntries.reduce((sum, e) => sum + e.amountSek, 0);
-  return { receiptedSek, cashSek, ok: receiptedSek <= cashSek };
+  return withinCashFromIndex(indexMemberLedger(rows), activeEntries);
 }

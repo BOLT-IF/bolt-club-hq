@@ -9,9 +9,9 @@ import type {
   ReceiptSnapshot,
 } from "../../domain/receipts/types";
 import { receiptEntry } from "../../../db/schema";
-import { memberReceiptedWithinCash } from "../../domain/receipts";
+import { buildStatement, memberReceiptedWithinCash, statementHash } from "../../domain/receipts";
 import { createLedgerService } from "../ledger/service";
-import { ledgerRowsOf } from "./read";
+import { ledgerRowsOf, loadMemberData } from "./read";
 import { actorOf, createHarness, type Harness } from "./test-fixtures";
 
 describe("needs review (S12.5 item 11)", () => {
@@ -220,9 +220,27 @@ describe("over-cash guard (integrator rule + review of #234, fix 1)", () => {
     await h.charge(m, 100); // C, paid by that credit
     h.clock.advance(60_000);
     const before = await h.lastSeq(2027);
-    const { res: own } = await h.issue(m);
+    const ownPreview = await h.get("/me/receipts/preview?kind=calendar_year&key=2027", m);
+    expect([ownPreview.status, await ownPreview.json()]).toEqual([409, { error: "over_cash" }]);
+    const adminPreview = await h.get(
+      `/admin/members/${m.id}/receipts/preview?kind=calendar_year&key=2027`,
+      h.admin,
+    );
+    expect([adminPreview.status, await adminPreview.json()]).toEqual([409, { error: "over_cash" }]);
+
+    // Even holding a valid previewHash (e.g. raced against a reversal), issue refuses too.
+    const data = await loadMemberData(h.t.db, m.id);
+    const stmt = buildStatement(data!.input, { kind: "calendar_year", key: "2027" });
+    const issueBody = {
+      kind: "calendar_year",
+      key: "2027",
+      previewHash: await statementHash(stmt),
+      payer: { name: m.displayName },
+      lineDescriptions: stmt.lines.map((l) => l.description),
+    };
+    const own = await h.post("/me/receipts", issueBody, m);
     expect([own.status, await own.json()]).toEqual([409, { error: "over_cash" }]);
-    const { res: admin } = await h.issue(h.admin, { base: `/admin/members/${m.id}/receipts` });
+    const admin = await h.post(`/admin/members/${m.id}/receipts`, issueBody, h.admin);
     expect([admin.status, await admin.json()]).toEqual([409, { error: "over_cash" }]);
     expect(await h.lastSeq(2027)).toBe(before);
 
@@ -258,7 +276,21 @@ describe("over-cash guard (integrator rule + review of #234, fix 1)", () => {
 
     await h.charge(m, 100); // C, paid from the freed cash
     h.clock.advance(60_000);
-    const { res } = await h.issue(m);
+    const previewRes = await h.get("/me/receipts/preview?kind=calendar_year&key=2027", m);
+    expect([previewRes.status, await previewRes.json()]).toEqual([409, { error: "over_cash" }]);
+    const data = await loadMemberData(h.t.db, m.id);
+    const stmt = buildStatement(data!.input, { kind: "calendar_year", key: "2027" });
+    const res = await h.post(
+      "/me/receipts",
+      {
+        kind: "calendar_year",
+        key: "2027",
+        previewHash: await statementHash(stmt),
+        payer: { name: m.displayName },
+        lineDescriptions: stmt.lines.map((l) => l.description),
+      },
+      m,
+    );
     expect([res.status, await res.json()]).toEqual([409, { error: "over_cash" }]);
 
     const reg = await register();
@@ -358,5 +390,35 @@ describe("over-cash guard (integrator rule + review of #234, fix 1)", () => {
       (await h.post(`/admin/receipts/${ab.id}/void`, { reason: "Återbetald" }, h.admin)).status,
     ).toBe(200);
     expect((await register()).needsReviewCount).toBe(0);
+  });
+
+  it("flags all active receipts of a member when their combined total exceeds cash paid", async () => {
+    const m = await h.member();
+    const other = await h.member();
+    await h.paid(other, [50]);
+    const rOther = await h.issueOk(other);
+
+    await h.charge(m, 100);
+    const p1 = await h.pay(m, 100);
+    h.clock.advance(60_000);
+    const r1 = await h.issueOk(m);
+
+    await h.charge(m, 100);
+    await h.pay(m, 100);
+    h.clock.advance(60_000);
+    const r2 = await h.issueOk(m);
+
+    expect((await register()).needsReviewCount).toBe(0);
+    await h.reverse(p1); // 200 receipted across r1 + r2, only 100 cash remains
+
+    const reg = await register();
+    expect(reg.needsReviewCount).toBe(2);
+    expect(
+      reg.receipts
+        .filter((r) => r.needsReview)
+        .map((r) => r.id)
+        .sort(),
+    ).toEqual([r1.id, r2.id].sort());
+    expect(reg.receipts.find((r) => r.id === rOther.id)?.needsReview).toBe(false);
   });
 });

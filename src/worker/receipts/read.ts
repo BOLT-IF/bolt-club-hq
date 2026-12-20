@@ -22,9 +22,11 @@ import {
   attributeCharge,
   classifyCharges,
   formatCurrency,
+  indexMemberLedger,
   memberReceiptedWithinCash,
-  reviewState,
+  reviewStateFromIndex,
   termLabelEnglish,
+  withinCashFromIndex,
   type ActiveReceiptEntry,
   type ReceiptContext,
   type ReceiptInput,
@@ -32,6 +34,7 @@ import {
   type ReceiptedWithinCash,
   type ReviewState,
 } from "../../domain/receipts";
+import type { LedgerRow } from "../../domain/ledger/types";
 import type {
   AdminReceiptView,
   ReceiptLine,
@@ -44,6 +47,36 @@ import type { Db, Tx } from "../core/db/client";
 import { DEFAULT_SETTINGS } from "../settings/model";
 
 export type ReceiptRow = typeof receipt.$inferSelect;
+/** Columns projected for receipt list views (never payer PII, recipient snapshot, or lines). */
+export const LIST_RECEIPT_COLUMNS = {
+  id: receipt.id,
+  number: receipt.number,
+  memberId: receipt.memberId,
+  periodKind: receipt.periodKind,
+  periodKey: receipt.periodKey,
+  periodLabel: receipt.periodLabel,
+  issuedAt: receipt.issuedAt,
+  status: receipt.status,
+  replacesReceiptId: receipt.replacesReceiptId,
+  voidReason: receipt.voidReason,
+  reviewAckHash: receipt.reviewAckHash,
+  totalSek: receipt.totalSek,
+};
+export type ReceiptListRow = Pick<
+  ReceiptRow,
+  | "id"
+  | "number"
+  | "memberId"
+  | "periodKind"
+  | "periodKey"
+  | "periodLabel"
+  | "issuedAt"
+  | "status"
+  | "replacesReceiptId"
+  | "voidReason"
+  | "reviewAckHash"
+  | "totalSek"
+>;
 type MemberRow = Pick<typeof member.$inferSelect, "id" | "displayName" | "status">;
 
 /** Runs `fn` in one read-only snapshot transaction (one short read per request). */
@@ -74,18 +107,37 @@ export async function loadRecipient(tx: Db | Tx): Promise<ReceiptRecipient> {
   return row ?? DEFAULT_SETTINGS.receipt;
 }
 
-function toLedgerRow(row: typeof ledgerEntry.$inferSelect): ReceiptLedgerRow {
-  return {
-    id: row.id,
-    kind: row.kind,
-    amountSek: row.amountSek,
-    reason: row.reason,
-    createdAt: row.createdAt.getTime(),
-    reversesEntryId: row.reversesEntryId,
-    note: row.note,
-    eventId: row.eventId,
-    passId: row.passId,
-  };
+/** Minimal `LedgerRow` columns needed for review-state and over-cash checks (no note/refs). */
+export async function ledgerSummaryRowsOf(
+  tx: Db | Tx,
+  memberIds: readonly string[],
+): Promise<Map<string, LedgerRow[]>> {
+  const byMember = new Map<string, LedgerRow[]>(memberIds.map((id) => [id, []]));
+  if (memberIds.length === 0) return byMember;
+  const rows = await tx
+    .select({
+      memberId: ledgerEntry.memberId,
+      id: ledgerEntry.id,
+      kind: ledgerEntry.kind,
+      amountSek: ledgerEntry.amountSek,
+      reason: ledgerEntry.reason,
+      createdAt: ledgerEntry.createdAt,
+      reversesEntryId: ledgerEntry.reversesEntryId,
+    })
+    .from(ledgerEntry)
+    .where(inArray(ledgerEntry.memberId, [...memberIds]))
+    .orderBy(ledgerEntry.createdAt, ledgerEntry.id);
+  for (const row of rows) {
+    byMember.get(row.memberId)?.push({
+      id: row.id,
+      kind: row.kind,
+      amountSek: row.amountSek,
+      reason: row.reason,
+      createdAt: row.createdAt.getTime(),
+      reversesEntryId: row.reversesEntryId,
+    });
+  }
+  return byMember;
 }
 
 /** Every ledger row of the given members, in FIFO order, grouped by member. */
@@ -96,11 +148,34 @@ export async function ledgerRowsOf(
   const byMember = new Map<string, ReceiptLedgerRow[]>(memberIds.map((id) => [id, []]));
   if (memberIds.length === 0) return byMember;
   const rows = await tx
-    .select()
+    .select({
+      memberId: ledgerEntry.memberId,
+      id: ledgerEntry.id,
+      kind: ledgerEntry.kind,
+      amountSek: ledgerEntry.amountSek,
+      reason: ledgerEntry.reason,
+      createdAt: ledgerEntry.createdAt,
+      reversesEntryId: ledgerEntry.reversesEntryId,
+      note: ledgerEntry.note,
+      eventId: ledgerEntry.eventId,
+      passId: ledgerEntry.passId,
+    })
     .from(ledgerEntry)
     .where(inArray(ledgerEntry.memberId, [...memberIds]))
     .orderBy(ledgerEntry.createdAt, ledgerEntry.id);
-  for (const row of rows) byMember.get(row.memberId)?.push(toLedgerRow(row));
+  for (const row of rows) {
+    byMember.get(row.memberId)?.push({
+      id: row.id,
+      kind: row.kind,
+      amountSek: row.amountSek,
+      reason: row.reason,
+      createdAt: row.createdAt.getTime(),
+      reversesEntryId: row.reversesEntryId,
+      note: row.note,
+      eventId: row.eventId,
+      passId: row.passId,
+    });
+  }
   return byMember;
 }
 
@@ -195,6 +270,23 @@ export interface MemberReceiptData {
   activeEntries: (ActiveReceiptEntry & { receiptId: string; amountSek: number })[];
 }
 
+/** Loads one member's receipt input inside an existing snapshot transaction. */
+export async function loadMemberInputInTx(
+  tx: Tx,
+  memberId: string,
+): Promise<{
+  input: ReceiptInput;
+  activeEntries: (ActiveReceiptEntry & { receiptId: string; amountSek: number })[];
+}> {
+  const rows = (await ledgerRowsOf(tx, [memberId])).get(memberId) ?? [];
+  const activeEntries = await activeEntriesOf(tx, memberId);
+  const context = await contextFor(tx, memberId, rows);
+  return {
+    input: { rows, context, activeReceiptEntries: activeEntries },
+    activeEntries,
+  };
+}
+
 /**
  * The domain input for one member, in one snapshot read (plan §6.1 step 1). Null when the
  * member doesn't exist. `extra` runs in the same snapshot (e.g. the recipient block).
@@ -207,16 +299,9 @@ export async function loadMemberData<T = undefined>(
   return snapshotRead(db, async (tx) => {
     const who = await findMember(tx, memberId);
     if (!who) return null;
-    const rows = (await ledgerRowsOf(tx, [memberId])).get(memberId) ?? [];
-    const activeEntries = await activeEntriesOf(tx, memberId);
-    const context = await contextFor(tx, memberId, rows);
+    const { input, activeEntries } = await loadMemberInputInTx(tx, memberId);
     const extraValue = (extra ? await extra(tx) : undefined) as T;
-    return {
-      member: who,
-      input: { rows, context, activeReceiptEntries: activeEntries },
-      activeEntries,
-      extra: extraValue,
-    };
+    return { member: who, input, activeEntries, extra: extraValue };
   });
 }
 
@@ -255,7 +340,7 @@ export async function replacementsOf(
   return map;
 }
 
-export const issuedOn = (row: ReceiptRow): string => stockholmDate(row.issuedAt);
+export const issuedOn = (row: Pick<ReceiptRow, "issuedAt">): string => stockholmDate(row.issuedAt);
 
 /** The frozen, drawable snapshot. Only ever built for an active receipt (⚑4). */
 export function snapshotOf(row: ReceiptRow): ReceiptSnapshot {
@@ -274,7 +359,7 @@ export function snapshotOf(row: ReceiptRow): ReceiptSnapshot {
 }
 
 export function listItemOf(
-  row: ReceiptRow,
+  row: ReceiptListRow,
   memberName: string,
   needsReview: boolean,
   replacement: { id: string; number: string } | undefined,
@@ -302,9 +387,9 @@ export function listItemOf(
  * member it covers, with its entries in `entries`.
  */
 export function cashByMember(
-  rows: readonly ReceiptRow[],
+  rows: readonly Pick<ReceiptRow, "id" | "memberId" | "status">[],
   entries: ReadonlyMap<string, { ledgerEntryId: string; amountSek: number }[]>,
-  ledger: ReadonlyMap<string, ReceiptLedgerRow[]>,
+  ledger: ReadonlyMap<string, LedgerRow[]>,
 ): Map<string, ReceiptedWithinCash> {
   const activeByMember = new Map<string, { amountSek: number }[]>();
   for (const row of rows) {
@@ -336,25 +421,34 @@ export function combineReview(state: ReviewState, cash: ReceiptedWithinCash): Re
   return { state, cash, needsReview: state.needsReview || !cash.ok };
 }
 
-/** Review of each ACTIVE receipt in `rows`, from its member's ledger rows and active entries. */
+/**
+ * Review of each ACTIVE receipt in `rows`, from its member's ledger rows and active entries.
+ * Indexes each member's ledger (`assertUniqueRowIds`, `itemize`, `chargeCovers`) once.
+ */
 export async function reviewStates(
-  rows: readonly ReceiptRow[],
+  rows: readonly Pick<ReceiptRow, "id" | "memberId" | "status" | "reviewAckHash">[],
   entries: ReadonlyMap<string, { ledgerEntryId: string; amountSek: number }[]>,
-  ledger: ReadonlyMap<string, ReceiptLedgerRow[]>,
+  ledger: ReadonlyMap<string, LedgerRow[]>,
 ): Promise<Map<string, ReceiptReview>> {
-  const cash = cashByMember(rows, entries, ledger);
-  const reviews = new Map<string, ReceiptReview>();
+  const activeByMember = new Map<
+    string,
+    Pick<ReceiptRow, "id" | "memberId" | "status" | "reviewAckHash">[]
+  >();
   for (const row of rows) {
     if (row.status !== "active") continue;
-    const state = await reviewState({
-      rows: ledger.get(row.memberId) ?? [],
-      entries: entries.get(row.id) ?? [],
-      reviewAckHash: row.reviewAckHash,
-    });
-    reviews.set(
-      row.id,
-      combineReview(state, cash.get(row.memberId) ?? { receiptedSek: 0, cashSek: 0, ok: true }),
-    );
+    const list = activeByMember.get(row.memberId) ?? [];
+    list.push(row);
+    activeByMember.set(row.memberId, list);
+  }
+  const reviews = new Map<string, ReceiptReview>();
+  for (const [memberId, memberRows] of activeByMember) {
+    const index = indexMemberLedger(ledger.get(memberId) ?? []);
+    const memberEntries = memberRows.flatMap((row) => entries.get(row.id) ?? []);
+    const cash = withinCashFromIndex(index, memberEntries);
+    for (const row of memberRows) {
+      const state = await reviewStateFromIndex(index, entries.get(row.id) ?? [], row.reviewAckHash);
+      reviews.set(row.id, combineReview(state, cash));
+    }
   }
   return reviews;
 }
@@ -402,10 +496,10 @@ export async function findReceiptForReply(
   });
 }
 
-/** A member's receipts, newest first (callers re-sort). */
-export function receiptsOfMember(tx: Db | Tx, memberId: string): Promise<ReceiptRow[]> {
+/** A member's receipts (list columns only), newest first (callers re-sort). */
+export function receiptsOfMember(tx: Db | Tx, memberId: string): Promise<ReceiptListRow[]> {
   return tx
-    .select()
+    .select(LIST_RECEIPT_COLUMNS)
     .from(receipt)
     .where(eq(receipt.memberId, memberId))
     .orderBy(desc(receipt.issuedAt), desc(receipt.number));

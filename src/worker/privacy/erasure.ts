@@ -13,6 +13,7 @@ import {
   outboundPush,
   paymentClaim,
   pushSubscription,
+  receipt,
   rsvp,
   seriesCaptain,
   seriesDiscountEligible,
@@ -53,7 +54,7 @@ function pseudonymizeValue(value: unknown, memberId: string): unknown {
   if (typeof value === "object" && value !== null) {
     const out: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value)) {
-      if (key === "displayName") out[key] = formerMemberName(memberId);
+      if (key === "displayName" || key === "payerName") out[key] = formerMemberName(memberId);
       else if (key === "email" || key === "rosterName" || key === "clerkUserId") out[key] = null;
       else if (key === "paymentRef") out[key] = erasedPaymentRef(memberId);
       else if (key === "guestName") out[key] = "Guest";
@@ -218,6 +219,11 @@ export async function eraseMember(
         await tx.delete(notification).where(eq(notification.memberId, targetId));
       }
 
+      const memberReceipts = await tx
+        .select({ id: receipt.id })
+        .from(receipt)
+        .where(eq(receipt.memberId, targetId));
+      const receiptIds = memberReceipts.map((r) => r.id);
       const auditConditions = [
         and(eq(auditLog.entity, "member"), eq(auditLog.entityId, targetId)),
         eq(auditLog.actorId, targetId),
@@ -225,6 +231,11 @@ export async function eraseMember(
       if (joinRequestIds.length > 0) {
         auditConditions.push(
           and(eq(auditLog.entity, "join_request"), inArray(auditLog.entityId, joinRequestIds)),
+        );
+      }
+      if (receiptIds.length > 0) {
+        auditConditions.push(
+          and(eq(auditLog.entity, "receipt"), inArray(auditLog.entityId, receiptIds)),
         );
       }
       const relatedAudits = await tx

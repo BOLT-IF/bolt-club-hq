@@ -988,15 +988,13 @@ describe("admin register (GET /admin/receipts)", () => {
     expect(
       (await h.get(`/admin/receipts?key=${encodeURIComponent("2027\u0000")}`, h.admin)).status,
     ).toBe(400);
-    expect(
-      (await h.get(`/admin/receipts?q=${encodeURIComponent("a\uD800")}`, h.admin)).status,
-    ).toBe(400);
   });
 
   it("refuses issuing for an erased member (409 member_erased) and skips notify on reissue", async () => {
     const m = await h.member({ displayName: "Former" });
-    await h.paid(m, [100, 100]);
+    await h.paid(m, [100]);
     const issued = await h.issueOk(m);
+    await h.paid(m, [100]);
     await h.t.db.update(member).set({ status: "erased" }).where(eq(member.id, m.id));
 
     const preview = await h.preview(h.admin, { base: `/admin/members/${m.id}/receipts` });

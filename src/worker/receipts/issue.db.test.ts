@@ -727,7 +727,7 @@ describe("inbox notice and audit (S12.5 items 12, 14)", () => {
     const issueRow = receiptRows.find((r) => r.action === "receipt.issue");
     expect(JSON.parse(issueRow?.after ?? "{}")).toMatchObject({
       number: issued.number,
-      payerName: "Kim",
+      payerName: m.displayName,
       hasAddress: false,
       hasPersonnummer: true,
       totalSek: 300,

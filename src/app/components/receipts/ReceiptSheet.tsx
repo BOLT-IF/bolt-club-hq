@@ -4,6 +4,7 @@ import type { AdminReceiptView, ReceiptSnapshot } from "../../../domain/receipts
 import { BottomSheet, Button } from "../ui";
 import { formatIssuedDate, formatKr, maskPersonnummer, periodLabelForUi } from "./format";
 import { DownloadIcon, PencilIcon, Spinner } from "./icons";
+import { lineKeys } from "./LineEditor";
 import { StatusPill } from "./StatusPill";
 
 import "./receipts.css";
@@ -13,6 +14,8 @@ export interface ReceiptPdfState {
   /** Called synchronously from the tap handler (iOS user-gesture rule, plan §7.4). */
   readonly onSave: () => void;
   readonly onRetry: () => void;
+  /** Inline feedback shown inside the sheet footer so toasts never stack over the footer. */
+  readonly notice?: { readonly text: string; readonly tone: "success" | "danger" } | null;
 }
 
 /** Extras the admin register (§8.2 F) slots into the same sheet. */
@@ -61,6 +64,7 @@ export function ReceiptSheet({
   if (showPdf || showFix) {
     const preparing = pdf?.status === "preparing";
     const saveLabel = preparing ? "Preparing…" : touch ? "Save PDF" : "Download PDF";
+    const notice = pdf?.notice ?? null;
     footer = (
       <div className="bcq-rcpt-footer">
         {pdf?.status === "error" ? (
@@ -69,6 +73,13 @@ export function ReceiptSheet({
             <Button variant="tonal" onClick={pdf.onRetry}>
               Try Again
             </Button>
+          </div>
+        ) : notice !== null ? (
+          <div
+            className={`bcq-rcpt-banner bcq-rcpt-banner--${notice.tone === "success" ? "success" : "error"}`}
+            role={notice.tone === "danger" ? "alert" : "status"}
+          >
+            <p className="bcq-rcpt-banner__text">{notice.text}</p>
           </div>
         ) : null}
         {pdf ? (
@@ -95,6 +106,8 @@ export function ReceiptSheet({
     );
   }
 
+  const keys = lineKeys(receipt.lines);
+
   return (
     <BottomSheet
       open={open}
@@ -120,7 +133,11 @@ export function ReceiptSheet({
           <dl className="bcq-rcpt-summary__facts">
             <div>
               <dt>Issued</dt>
-              <dd>{formatIssuedDate(receipt.issuedOn)}</dd>
+              <dd>
+                <time dateTime={receipt.issuedOn} className="bcq-rcpt-money">
+                  {formatIssuedDate(receipt.issuedOn)}
+                </time>
+              </dd>
             </div>
             <div>
               <dt>Payer</dt>
@@ -136,8 +153,8 @@ export function ReceiptSheet({
           </dl>
           {adminSlot?.summaryExtra ?? null}
           <ul className="bcq-rcpt-summary__lines">
-            {receipt.lines.map((line) => (
-              <li key={`${line.description}|${String(line.unitPriceSek)}`}>
+            {receipt.lines.map((line, index) => (
+              <li key={keys[index]}>
                 <span>{line.description}</span>
                 <span className="bcq-rcpt-money">{formatKr(line.sumSek)}</span>
               </li>

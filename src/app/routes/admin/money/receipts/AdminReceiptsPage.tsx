@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { formatKr, periodLabelForUi, StatusPill } from "../../../../components/receipts";
-import { ReceiptIcon } from "../../../../components/receipts/icons";
+import {
+  formatIssuedDate,
+  formatKr,
+  periodLabelForUi,
+  ReceiptIcon,
+  StatusPill,
+} from "../../../../components/receipts";
 import {
   Button,
   ChevronRightIcon,
+  CopyButton,
   EmptyState,
   ErrorState,
   GroupedList,
@@ -16,6 +22,7 @@ import { navigate } from "../../../../lib/navigate";
 import { useWideScreen } from "../../../../lib/useWideScreen";
 import { useBackTarget } from "../../../../shell/AppShell";
 import type { AdminReceiptView, ReceiptListItem } from "../../../../../domain/receipts/types";
+import { MonitorIcon } from "../../bulk/bulkUi";
 import { AdminReceiptSheet } from "./AdminReceiptSheet";
 import {
   describeAdminReceiptError,
@@ -25,6 +32,7 @@ import {
 } from "./receiptsAdminApi";
 
 import "../../../../components/receipts/receipts.css";
+import "../../../members/members.css";
 import "../money.css";
 import "./admin-receipts.css";
 
@@ -96,7 +104,7 @@ function matchesClientFilter(item: ReceiptListItem, filter: AdminReceiptFilter):
 
 /** Admin receipts register (§8.2 F). */
 export function AdminReceiptsPage() {
-  useBackTarget({ label: "Money", fallback: "/admin/money" });
+  useBackTarget({ label: "Balances", fallback: "/admin/money" });
   const flagsLoaded = useFeatureFlagsLoaded();
   const moneyOn = useFeatureFlag("money");
   const receiptsOn = useFeatureFlag("receipts");
@@ -109,29 +117,53 @@ export function AdminReceiptsPage() {
   const [query, setQuery] = useState("");
   const [openView, setOpenView] = useState<AdminReceiptView | null>(null);
   const [openingId, setOpeningId] = useState<string | null>(null);
-  const initializedRef = useRef(false);
 
-  const loadList = useCallback(
-    (activeFilter: AdminReceiptFilter, q: string, signal?: AbortSignal) => {
-      fetchAdminReceipts({ status: activeFilter, q }, signal)
-        .then((data) => {
-          if (signal?.aborted) return;
-          setNeedsReviewCount(data.needsReviewCount);
-          setListState({ kind: "ready", receipts: data.receipts });
-        })
-        .catch(() => {
-          if (!signal?.aborted) setListState({ kind: "error" });
-        });
-    },
-    [],
-  );
+  const initialLoadedRef = useRef(false);
+  const skipNextFilterFetchRef = useRef(false);
+  const listSeqRef = useRef(0);
+  const listAbortRef = useRef<AbortController | null>(null);
+  const receiptSeqRef = useRef(0);
+  const receiptAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
 
-  const loadInitial = useCallback((signal?: AbortSignal) => {
-    fetchAdminReceipts({ status: "all" }, signal)
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      listAbortRef.current?.abort();
+      receiptAbortRef.current?.abort();
+    };
+  }, []);
+
+  const loadList = useCallback((activeFilter: AdminReceiptFilter, q: string) => {
+    listAbortRef.current?.abort();
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+    const seq = ++listSeqRef.current;
+    fetchAdminReceipts({ status: activeFilter, q }, controller.signal)
       .then((data) => {
-        if (signal?.aborted) return;
+        if (controller.signal.aborted || seq !== listSeqRef.current || !mountedRef.current) return;
+        setNeedsReviewCount(data.needsReviewCount);
+        setListState({ kind: "ready", receipts: data.receipts });
+      })
+      .catch(() => {
+        if (controller.signal.aborted || seq !== listSeqRef.current || !mountedRef.current) return;
+        setListState({ kind: "error" });
+      });
+  }, []);
+
+  const loadInitial = useCallback(() => {
+    listAbortRef.current?.abort();
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+    const seq = ++listSeqRef.current;
+    fetchAdminReceipts({ status: "all" }, controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted || seq !== listSeqRef.current || !mountedRef.current) return;
         const initialFilter: AdminReceiptFilter =
           data.needsReviewCount > 0 ? "needs_review" : "active";
+        initialLoadedRef.current = true;
+        skipNextFilterFetchRef.current = true;
         setNeedsReviewCount(data.needsReviewCount);
         setFilter(initialFilter);
         setListState({
@@ -140,22 +172,22 @@ export function AdminReceiptsPage() {
         });
       })
       .catch(() => {
-        if (!signal?.aborted) setListState({ kind: "error" });
+        if (controller.signal.aborted || seq !== listSeqRef.current || !mountedRef.current) return;
+        setListState({ kind: "error" });
       });
   }, []);
 
   // Initial load picks default filter based on club-wide needsReviewCount.
+  // Only marked done on success so StrictMode double-mount never hangs on an aborted first fetch.
   useEffect(() => {
-    if (!moneyOn || !receiptsOn || initializedRef.current) return;
-    initializedRef.current = true;
-    const controller = new AbortController();
-    loadInitial(controller.signal);
+    if (!moneyOn || !receiptsOn || initialLoadedRef.current) return;
+    loadInitial();
     return () => {
-      controller.abort();
+      listAbortRef.current?.abort();
     };
   }, [moneyOn, receiptsOn, loadInitial]);
 
-  // Skip the first time `filter` flips from null -> initialFilter (already loaded above).
+  // Skip the single filter flip triggered by loadInitial; failed initial loads leave filter chips active.
   const lastFetchedRef = useRef<{ filter: AdminReceiptFilter | null; query: string }>({
     filter: null,
     query: "",
@@ -163,7 +195,8 @@ export function AdminReceiptsPage() {
 
   useEffect(() => {
     if (!moneyOn || !receiptsOn || filter === null) return;
-    if (lastFetchedRef.current.filter === null && query === "") {
+    if (skipNextFilterFetchRef.current && query === "") {
+      skipNextFilterFetchRef.current = false;
       lastFetchedRef.current = { filter, query };
       return;
     }
@@ -171,59 +204,90 @@ export function AdminReceiptsPage() {
       return;
     }
     const queryChanged = lastFetchedRef.current.query !== query;
-    const controller = new AbortController();
     const run = () => {
+      skipNextFilterFetchRef.current = false;
       lastFetchedRef.current = { filter, query };
-      loadList(filter, query, controller.signal);
+      loadList(filter, query);
     };
     if (queryChanged) {
       const timer = setTimeout(run, 200);
       return () => {
         clearTimeout(timer);
-        controller.abort();
+        listAbortRef.current?.abort();
       };
     }
     run();
     return () => {
-      controller.abort();
+      listAbortRef.current?.abort();
     };
   }, [moneyOn, receiptsOn, filter, query, loadList]);
 
   const openReceipt = useCallback(
     async (id: string) => {
-      if (openingId === id) return;
+      receiptAbortRef.current?.abort();
+      const controller = new AbortController();
+      receiptAbortRef.current = controller;
+      const seq = ++receiptSeqRef.current;
       setOpeningId(id);
       try {
-        const view = await fetchAdminReceipt(id);
+        const view = await fetchAdminReceipt(id, controller.signal);
+        if (controller.signal.aborted || seq !== receiptSeqRef.current || !mountedRef.current)
+          return;
         setOpenView(view);
       } catch (error: unknown) {
+        if (controller.signal.aborted || seq !== receiptSeqRef.current || !mountedRef.current)
+          return;
         toast.show(describeAdminReceiptError(error), "danger");
       } finally {
-        setOpeningId(null);
+        if (seq === receiptSeqRef.current && mountedRef.current) setOpeningId(null);
       }
     },
-    [openingId, toast],
+    [toast],
   );
+
+  const handleCloseSheet = useCallback(() => {
+    receiptSeqRef.current += 1;
+    receiptAbortRef.current?.abort();
+    setOpeningId(null);
+    setOpenView(null);
+  }, []);
 
   const handleRefresh = useCallback(
     async (nextId?: string) => {
       if (filter !== null) loadList(filter, query);
+      else loadInitial();
       if (nextId) {
+        receiptAbortRef.current?.abort();
+        const controller = new AbortController();
+        receiptAbortRef.current = controller;
+        const seq = ++receiptSeqRef.current;
         try {
-          const view = await fetchAdminReceipt(nextId);
+          const view = await fetchAdminReceipt(nextId, controller.signal);
+          if (controller.signal.aborted || seq !== receiptSeqRef.current || !mountedRef.current) {
+            return;
+          }
           setOpenView(view);
         } catch (error: unknown) {
+          if (controller.signal.aborted || seq !== receiptSeqRef.current || !mountedRef.current) {
+            return;
+          }
           toast.show(describeAdminReceiptError(error), "danger");
         }
       }
     },
-    [filter, query, loadList, toast],
+    [filter, query, loadList, loadInitial, toast],
   );
 
   if (!flagsLoaded) return <Skeleton label="Loading receipts" />;
   if (!moneyOn || !receiptsOn) {
     return <EmptyState title="Receipts">Receipts are not switched on yet.</EmptyState>;
   }
+
+  const bulkUrl = `${window.location.origin}/admin/money/receipts/bulk`;
+  const listHeading =
+    listState.kind === "ready"
+      ? `${String(listState.receipts.length)} ${listState.receipts.length === 1 ? "Receipt" : "Receipts"}`
+      : "Register";
 
   return (
     <section className="bcq-page bcq-money-page" aria-labelledby="admin-receipts-title">
@@ -233,19 +297,31 @@ export function AdminReceiptsPage() {
         </h1>
         {wide ? (
           <Button
-            variant="tonal"
+            variant="primary"
             onClick={() => {
               navigate("/admin/money/receipts/bulk");
             }}
           >
-            + Bulk
+            <ReceiptIcon size={16} />
+            Bulk Issue
           </Button>
         ) : null}
       </div>
 
       {!wide ? (
         <ul className="bcq-grouped-card">
-          <GroupedList.Row label="Bulk Issue" subtitle="Open on a computer" />
+          <GroupedList.Row
+            icon={<MonitorIcon />}
+            label="Bulk Issue"
+            subtitle="Open on a computer"
+            trailing={
+              <CopyButton
+                value={bulkUrl}
+                label="Copy Link"
+                ariaLabel="Copy Link to Bulk Receipts"
+              />
+            }
+          />
         </ul>
       ) : null}
 
@@ -314,7 +390,7 @@ export function AdminReceiptsPage() {
       </div>
 
       <div className="bcq-rcpt-section">
-        <h2 className="bcq-section-subheader">Receipts</h2>
+        <h2 className="bcq-section-subheader">{listHeading}</h2>
         {listState.kind === "loading" ? (
           <Skeleton label="Loading receipts" />
         ) : listState.kind === "error" ? (
@@ -332,17 +408,22 @@ export function AdminReceiptsPage() {
             Check your connection, or that you are signed in as an admin.
           </ErrorState>
         ) : listState.receipts.length === 0 ? (
-          <EmptyState title="No receipts found" icon={<ReceiptIcon />} />
+          <EmptyState title="No Receipts Found" icon={<ReceiptIcon />} />
         ) : (
           <ul className="bcq-grouped-card" aria-label="Receipts">
             {listState.receipts.map((item) => {
               const pillStatus =
                 item.needsReview && item.status === "active" ? "needs_review" : item.status;
+              const busy = openingId === item.id;
               return (
                 <li key={item.id} className="bcq-grouped-item">
                   <button
                     type="button"
-                    className="bcq-admin-rcpt-row"
+                    className={
+                      busy ? "bcq-admin-rcpt-row bcq-rcpt-row--busy" : "bcq-admin-rcpt-row"
+                    }
+                    disabled={busy}
+                    aria-busy={busy ? "true" : undefined}
                     onClick={() => {
                       void openReceipt(item.id);
                     }}
@@ -360,12 +441,27 @@ export function AdminReceiptsPage() {
                         </span>
                         <StatusPill status={pillStatus} />
                       </span>
+                      <span className="bcq-admin-rcpt-row__meta">{item.memberName}</span>
                       <span className="bcq-admin-rcpt-row__meta">
-                        {`${item.memberName} · ${periodLabelForUi(item.periodLabel)}`}
+                        {periodLabelForUi(item.periodLabel)}
                       </span>
+                      <time
+                        dateTime={item.issuedOn}
+                        className="bcq-admin-rcpt-row__meta bcq-rcpt-money"
+                      >
+                        {formatIssuedDate(item.issuedOn)}
+                      </time>
                     </span>
                     <span className="bcq-admin-rcpt-row__trailing">
-                      <span className="bcq-rcpt-money--row">{formatKr(item.totalSek)}</span>
+                      <span
+                        className={
+                          item.status === "active"
+                            ? "bcq-rcpt-money--row"
+                            : "bcq-rcpt-money--row bcq-rcpt-money--muted"
+                        }
+                      >
+                        {formatKr(item.totalSek)}
+                      </span>
                       <span className="bcq-grouped-row__chevron" aria-hidden="true">
                         <ChevronRightIcon />
                       </span>
@@ -383,9 +479,7 @@ export function AdminReceiptsPage() {
           key={openView.id}
           open
           view={openView}
-          onClose={() => {
-            setOpenView(null);
-          }}
+          onClose={handleCloseSheet}
           onRefresh={handleRefresh}
           onOpenReceipt={(id) => {
             void openReceipt(id);

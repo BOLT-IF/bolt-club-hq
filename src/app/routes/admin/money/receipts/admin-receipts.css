@@ -27,8 +27,12 @@
   transition: background-color 140ms var(--bcq-ease);
 }
 
-.bcq-admin-rcpt-row:active {
+.bcq-admin-rcpt-row:hover:not(:disabled) {
   background: #f8fafc;
+}
+
+.bcq-admin-rcpt-row:active:not(:disabled) {
+  background: #f1f5f9;
 }
 
 .bcq-admin-rcpt-row__main {
@@ -149,8 +153,23 @@
   resize: vertical;
 }
 
+.bcq-admin-rcpt-textarea[aria-invalid="true"] {
+  border-color: var(--bcq-danger);
+}
+
 .bcq-admin-rcpt-textarea:focus-visible {
   outline: 3px solid var(--bcq-focus);
   outline-offset: 1px;
   border-color: var(--bcq-focus);
+}
+
+.bcq-admin-rcpt-void-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.bcq-admin-rcpt-review__note {
+  margin: 0;
+  color: var(--bcq-ink-soft);
+  font: 500 0.8125rem/1.4 var(--bcq-font);
 }

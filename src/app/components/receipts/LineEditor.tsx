@@ -1,12 +1,27 @@
-import { useLayoutEffect, useRef } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
 
 import type { ReceiptLine } from "../../../domain/receipts/types";
+import { MAX_LINE_DESCRIPTION as MAX_DESCRIPTION } from "../../../domain/receipts/validation";
 import { formatKr } from "./format";
 
 import "./receipts.css";
 
-export const MAX_DESCRIPTION = 120;
+export { MAX_DESCRIPTION };
 const COUNTER_FROM = 100;
+
+/**
+ * Occurrence-disambiguated keys so identical lines never collide, while a `preview_stale`
+ * refresh that changes only a line's quantity keeps any wording edits attached.
+ */
+export function lineKeys(lines: readonly ReceiptLine[]): string[] {
+  const seen = new Map<string, number>();
+  return lines.map((line) => {
+    const base = `${line.description}|${String(line.unitPriceSek)}`;
+    const occ = seen.get(base) ?? 0;
+    seen.set(base, occ + 1);
+    return `${base}#${String(occ)}`;
+  });
+}
 
 export interface LineEditorProps {
   readonly lines: readonly ReceiptLine[];
@@ -38,6 +53,14 @@ interface DescriptionFieldProps {
   readonly onChange: (value: string) => void;
 }
 
+function measureHeight(el: HTMLTextAreaElement) {
+  el.style.height = "auto";
+  if (el.scrollHeight > 0) {
+    // scrollHeight excludes the border; the box is border-box.
+    el.style.height = `${String(el.scrollHeight + (el.offsetHeight - el.clientHeight))}px`;
+  }
+}
+
 /**
  * Auto-growing textarea (1 row, up to 3 via CSS max-height) so a long description such as
  * "Terminsavgift för badmintonspel, Vårtermin 2027" stays fully visible while editing.
@@ -47,11 +70,15 @@ function DescriptionField({ id, value, invalid, describedBy, onChange }: Descrip
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    el.style.height = "auto";
-    if (el.scrollHeight > 0) {
-      // scrollHeight excludes the border; the box is border-box.
-      el.style.height = `${String(el.scrollHeight + (el.offsetHeight - el.clientHeight))}px`;
-    }
+    measureHeight(el);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      measureHeight(el);
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+    };
   }, [value]);
   return (
     <textarea
@@ -81,6 +108,8 @@ function DescriptionField({ id, value, invalid, describedBy, onChange }: Descrip
  * Amounts are never editable (D18); only the wording is.
  */
 export function LineEditor({ lines, descriptions, onChange }: LineEditorProps) {
+  const uid = useId();
+  const keys = lineKeys(lines);
   const total = lines.reduce((sum, line) => sum + line.sumSek, 0);
   return (
     <div className="bcq-rcpt-lines">
@@ -88,15 +117,17 @@ export function LineEditor({ lines, descriptions, onChange }: LineEditorProps) {
         {lines.map((line, index) => {
           const value = descriptions[index] ?? line.description;
           const tooLong = value.length > MAX_DESCRIPTION;
-          const invalid = tooLong || value.trim().length === 0;
-          const inputId = `rcpt-line-${String(index)}`;
+          const empty = value.trim().length === 0;
+          const invalid = tooLong || empty;
+          const inputId = `${uid}-line-${String(index)}`;
           const counterId = `${inputId}-count`;
+          const errorId = `${inputId}-error`;
           const showCounter = value.length > COUNTER_FROM;
+          const describedBy = [empty ? errorId : null, showCounter ? counterId : null]
+            .filter(Boolean)
+            .join(" ");
           return (
-            <li
-              key={`${line.description}|${String(line.unitPriceSek)}`}
-              className="bcq-card bcq-rcpt-line"
-            >
+            <li key={keys[index]} className="bcq-card bcq-rcpt-line">
               <label className="bcq-visually-hidden" htmlFor={inputId}>
                 {`Line ${String(index + 1)} Description`}
               </label>
@@ -104,11 +135,16 @@ export function LineEditor({ lines, descriptions, onChange }: LineEditorProps) {
                 id={inputId}
                 value={value}
                 invalid={invalid}
-                describedBy={showCounter ? counterId : undefined}
+                describedBy={describedBy || undefined}
                 onChange={(next) => {
                   onChange(index, next);
                 }}
               />
+              {empty ? (
+                <p id={errorId} className="bcq-rcpt-error" role="alert">
+                  Enter an item description.
+                </p>
+              ) : null}
               <div className="bcq-rcpt-line__foot">
                 <span className="bcq-rcpt-line__calc bcq-rcpt-money">{lineCalculation(line)}</span>
                 {showCounter ? (

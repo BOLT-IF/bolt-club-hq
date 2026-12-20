@@ -229,7 +229,7 @@ describe("member money screen", () => {
     const receiptsLink = await screen.findByRole("link", { name: /Receipts/i });
     expect(receiptsLink.getAttribute("href")).toBe("/money/receipts");
     // 2 + 1 = 3 across calendar_year (NOT 9 across all 3 kinds!).
-    expect(await within(receiptsLink).findByText("3 ready")).toBeTruthy();
+    expect(await within(receiptsLink).findByText("3 Ready")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Payment Claims" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Season Passes" })).toBeTruthy();
     const urls = fetchMock.mock.calls.map(([url]) => url as string);
@@ -258,7 +258,7 @@ describe("member money screen", () => {
     });
     renderMoney({ money: true, receipts: true });
     const receiptsLink = await screen.findByRole("link", { name: /Receipts/i });
-    expect(await within(receiptsLink).findByText("2 ready")).toBeTruthy();
+    expect(await within(receiptsLink).findByText("2 Ready")).toBeTruthy();
   });
 
   it("still renders /money normally when /me/receipts/periods fails", async () => {

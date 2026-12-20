@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import type { ReceiptLine } from "../../../domain/receipts/types";
 import { BottomSheet, Button } from "../ui";
 import { alreadyOnReceiptsText } from "./format";
 import { Spinner } from "./icons";
-import { LineEditor, isValidDescription } from "./LineEditor";
+import { LineEditor, isValidDescription, lineKeys } from "./LineEditor";
 import { PayerFields, isPersonnummerOk, isValidName, type PayerValues } from "./PayerFields";
 import { clearRememberedPayer, readRememberedPayer, writeRememberedPayer } from "./rememberedPayer";
 
@@ -44,12 +44,12 @@ export interface IssueReceiptSheetProps {
   readonly error?: string | null;
   /**
    * Whether to read and write this device's remembered address/personnummer. Defaults to true.
-   * Pass false when an admin issues for someone else: no toggle, no prefill, no storage access.
+   * Pass false when an admin issues for someone else or when reissuing: no toggle, no prefill, no storage access.
    */
   readonly rememberPayer?: boolean;
+  /** Scopes remembered payer storage to the signed-in member so shared devices never leak across accounts. */
+  readonly memberId?: string | null;
 }
-
-const lineKey = (line: ReceiptLine): string => `${line.description}|${String(line.unitPriceSek)}`;
 
 function errorMessage(reason: unknown): string {
   return reason instanceof Error && reason.message !== ""
@@ -78,19 +78,24 @@ function IssueReceiptForm({
   onClose,
   error = null,
   rememberPayer = true,
+  memberId = null,
 }: IssueReceiptSheetProps) {
+  const uid = useId();
+  const itemsHeadingId = `${uid}-items-heading`;
+  const payerHeadingId = `${uid}-payer-heading`;
   const reissue = mode === "reissue";
+  const canRemember = rememberPayer && Boolean(memberId);
 
   const [payer, setPayer] = useState<PayerValues>(() => {
-    const remembered = !reissue && rememberPayer ? readRememberedPayer() : null;
+    const remembered = !reissue && canRemember ? readRememberedPayer(memberId) : null;
     return {
       name: initialPayer.name,
       address: initialPayer.address ?? remembered?.address ?? "",
       personnummer: initialPayer.personnummer ?? remembered?.personnummer ?? "",
     };
   });
-  // Only lines the user actually edited are stored, keyed by their generated text and unit price,
-  // so a refreshed preview (stale hash) keeps the wording they typed.
+  // Only lines the user actually edited are stored, keyed by disambiguated text + unit price,
+  // so a refreshed preview (stale hash) keeps the wording they typed without colliding duplicates.
   const [edits, setEdits] = useState<Readonly<Record<string, string>>>({});
   const [remember, setRemember] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -106,7 +111,8 @@ function IssueReceiptForm({
     };
   }, []);
 
-  const descriptions = lines.map((line) => edits[lineKey(line)] ?? line.description);
+  const keys = lineKeys(lines);
+  const descriptions = lines.map((line, index) => edits[keys[index] ?? ""] ?? line.description);
   const formValid = isValidName(payer.name) && descriptions.every(isValidDescription);
   const shownError = error ?? submitError;
   const note = alreadyOnReceiptsText(alreadyOnReceipts);
@@ -132,8 +138,8 @@ function IssueReceiptForm({
           personnummer: personnummer === "" ? null : personnummer,
         },
       });
-      if (rememberPayer) {
-        if (remember) writeRememberedPayer({ address, personnummer });
+      if (mounted.current && canRemember) {
+        if (remember) writeRememberedPayer({ address, personnummer }, memberId);
         else clearRememberedPayer();
       }
     } catch (reason) {
@@ -153,16 +159,13 @@ function IssueReceiptForm({
     <div className="bcq-rcpt-footer">
       {shownError !== null ? (
         <div className="bcq-rcpt-banner bcq-rcpt-banner--error" role="alert">
-          <p className="bcq-rcpt-banner__text">{shownError}</p>
-          <Button
-            variant="tonal"
-            disabled={busy}
-            onClick={() => {
-              void submit();
-            }}
-          >
-            Try Again
-          </Button>
+          <div className="bcq-rcpt-banner__lines">
+            {shownError.split("\n").map((line, index) => (
+              <p key={index} className="bcq-rcpt-banner__text">
+                {line}
+              </p>
+            ))}
+          </div>
         </div>
       ) : null}
       <Button
@@ -181,26 +184,33 @@ function IssueReceiptForm({
   );
 
   return (
-    <BottomSheet open title={title} onClose={onClose} footer={footer}>
+    <BottomSheet
+      open
+      title={title}
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+      footer={footer}
+    >
       <div className="bcq-rcpt-sheet">
-        <section className="bcq-rcpt-sheet__section" aria-labelledby="rcpt-items-heading">
-          <h3 id="rcpt-items-heading" className="bcq-section-subheader">
+        <section className="bcq-rcpt-sheet__section" aria-labelledby={itemsHeadingId}>
+          <h3 id={itemsHeadingId} className="bcq-section-subheader">
             Items
           </h3>
           <LineEditor
             lines={lines}
             descriptions={descriptions}
             onChange={(index, value) => {
-              const line = lines[index];
-              if (line === undefined) return;
-              setEdits((current) => ({ ...current, [lineKey(line)]: value }));
+              const key = keys[index];
+              if (key === undefined) return;
+              setEdits((current) => ({ ...current, [key]: value }));
             }}
           />
           {note !== null ? <p className="bcq-rcpt-helper">{note}</p> : null}
         </section>
 
-        <section className="bcq-rcpt-sheet__section" aria-labelledby="rcpt-payer-heading">
-          <h3 id="rcpt-payer-heading" className="bcq-section-subheader">
+        <section className="bcq-rcpt-sheet__section" aria-labelledby={payerHeadingId}>
+          <h3 id={payerHeadingId} className="bcq-section-subheader">
             Payer
           </h3>
           <PayerFields
@@ -209,7 +219,7 @@ function IssueReceiptForm({
             validatePersonnummer={validatePersonnummer}
             showErrors={showErrors}
             personnummerRef={pnrRef}
-            {...(rememberPayer ? { remember: { checked: remember, onChange: setRemember } } : {})}
+            {...(canRemember ? { remember: { checked: remember, onChange: setRemember } } : {})}
           />
         </section>
 

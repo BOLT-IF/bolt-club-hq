@@ -1,7 +1,7 @@
 import "./receipts-page.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { ApiError, newIdempotencyKey } from "../../../api/client";
+import { ApiError, apiFetch, newIdempotencyKey } from "../../../api/client";
 import { normalizePersonnummer, receiptIssueDate } from "../../../../domain/receipts";
 import type {
   ReceiptListItem,
@@ -68,25 +68,51 @@ export function ReceiptsPage() {
   const toast = useToast();
 
   const [state, setState] = useState<LoadState>({ status: "loading" });
+  const [memberId, setMemberId] = useState<string | null>(null);
   const [selectedKind, setSelectedKind] = useState<ReceiptPeriodKind | null>(null);
   const [issueState, setIssueState] = useState<IssueState | null>(null);
   const [activeReceipt, setActiveReceipt] = useState<ReceiptSnapshot | null>(null);
   const [reissueReceipt, setReissueReceipt] = useState<ReceiptSnapshot | null>(null);
+  const [openingPeriodKey, setOpeningPeriodKey] = useState<string | null>(null);
+  const [openingReceiptId, setOpeningReceiptId] = useState<string | null>(null);
 
   const issueKeyRef = useRef<string>("");
   const reissueKeyRef = useRef<string>("");
   const openingPeriodRef = useRef(false);
   const openingReceiptRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
 
-  const load = useCallback((signal?: AbortSignal, options?: { silent?: boolean }) => {
-    return Promise.all([fetchMyReceiptPeriods(signal), fetchMyReceipts(signal)])
-      .then(([periods, receipts]) => {
-        if (signal?.aborted) return;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadAbortRef.current?.abort();
+    };
+  }, []);
+
+  const load = useCallback((options?: { silent?: boolean }) => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+    const signal = controller.signal;
+    return Promise.all([
+      fetchMyReceiptPeriods(signal),
+      fetchMyReceipts(signal),
+      apiFetch<{ id: string }>("/me", { signal, redirectOnUnauthorized: false })
+        .then((me) => me.id)
+        .catch(() => null),
+    ])
+      .then(([periods, receipts, resolvedId]) => {
+        if (signal.aborted || seq !== loadSeqRef.current || !mountedRef.current) return;
+        setMemberId(resolvedId ?? receipts[0]?.memberId ?? null);
         setState({ status: "ready", periods, receipts });
         setSelectedKind((current) => current ?? defaultPeriodKind(periods));
       })
       .catch((error: unknown) => {
-        if (signal?.aborted) return;
+        if (signal.aborted || seq !== loadSeqRef.current || !mountedRef.current) return;
         if (options?.silent) return;
         setState({
           status: "error",
@@ -98,10 +124,9 @@ export function ReceiptsPage() {
 
   useEffect(() => {
     if (!flagsLoaded || !moneyOn || !receiptsOn) return;
-    const controller = new AbortController();
-    void load(controller.signal);
+    void load();
     return () => {
-      controller.abort();
+      loadAbortRef.current?.abort();
     };
   }, [flagsLoaded, moneyOn, receiptsOn, load]);
 
@@ -115,7 +140,7 @@ export function ReceiptsPage() {
   }, []);
 
   const refreshInBackground = useCallback(() => {
-    void load(undefined, { silent: true });
+    void load({ silent: true });
   }, [load]);
 
   const handleNotActive = useCallback(() => {
@@ -130,11 +155,14 @@ export function ReceiptsPage() {
     async (period: ReceiptPeriodOption) => {
       if (openingPeriodRef.current) return;
       openingPeriodRef.current = true;
+      setOpeningPeriodKey(`${period.ref.kind}:${period.ref.key}`);
       try {
         const preview = await fetchMyReceiptPreview(period.ref);
+        if (!mountedRef.current) return;
         issueKeyRef.current = newIdempotencyKey();
         setIssueState({ preview, periodLabel: period.label });
       } catch (error) {
+        if (!mountedRef.current) return;
         const code = apiErrorCode(error);
         toast.show(
           describeReceiptError(error, "Couldn't load the receipt preview. Try again."),
@@ -145,6 +173,7 @@ export function ReceiptsPage() {
         }
       } finally {
         openingPeriodRef.current = false;
+        if (mountedRef.current) setOpeningPeriodKey(null);
       }
     },
     [toast, refreshInBackground],
@@ -154,10 +183,13 @@ export function ReceiptsPage() {
     async (id: string) => {
       if (openingReceiptRef.current) return;
       openingReceiptRef.current = true;
+      setOpeningReceiptId(id);
       try {
         const snapshot = await fetchMyReceipt(id);
+        if (!mountedRef.current) return;
         setActiveReceipt(snapshot);
       } catch (error) {
+        if (!mountedRef.current) return;
         if (isReceiptNotActiveError(error)) {
           handleNotActive();
         } else {
@@ -168,6 +200,7 @@ export function ReceiptsPage() {
         }
       } finally {
         openingReceiptRef.current = false;
+        if (mountedRef.current) setOpeningReceiptId(null);
       }
     },
     [handleNotActive, toast],
@@ -203,22 +236,24 @@ export function ReceiptsPage() {
         if (apiErrorCode(error) === "preview_stale") {
           const message = "Your payments changed. We've refreshed the receipt.";
           const actionMessage = "Review the updated items, then try again.";
-          toast.show(message);
           try {
             const refreshed = await fetchMyReceiptPreview(preview.ref);
             // Update preview in place without unmounting IssueReceiptSheet so edits survive.
             setIssueState((current) => (current ? { ...current, preview: refreshed } : null));
           } catch (refreshError) {
             if (apiErrorCode(refreshError) === "nothing_to_receipt") {
+              const emptyMsg = describeReceiptError(refreshError);
+              toast.show(emptyMsg, "danger");
               setIssueState(null);
               refreshInBackground();
-              throw new Error(describeReceiptError(refreshError), { cause: refreshError });
+              throw new Error(emptyMsg, { cause: refreshError });
             }
             throw new Error(describeReceiptError(refreshError, actionMessage), {
               cause: refreshError,
             });
           }
-          throw new Error(actionMessage, { cause: error });
+          // Show both lines inside the sheet banner so no toast stacks over the sticky footer.
+          throw new Error(`${message}\n${actionMessage}`, { cause: error });
         }
         throw new Error(describeReceiptError(error, "Couldn't issue the receipt. Try again."), {
           cause: error,
@@ -244,15 +279,12 @@ export function ReceiptsPage() {
         setActiveReceipt(snapshot);
         refreshInBackground();
       } catch (error) {
-        if (isReceiptNotActiveError(error)) {
+        if (isReceiptNotActiveError(error) || apiErrorCode(error) === "not_active") {
           handleNotActive();
           throw new Error("This receipt is no longer valid.", { cause: error });
         }
         if (isFinalRefusal(error)) {
           reissueKeyRef.current = newIdempotencyKey();
-        }
-        if (apiErrorCode(error) === "not_active") {
-          refreshInBackground();
         }
         throw new Error(describeReceiptError(error, "Couldn't reissue the receipt. Try again."), {
           cause: error,
@@ -319,6 +351,7 @@ export function ReceiptsPage() {
             <PeriodKindTabs value={activeKind} onChange={setSelectedKind} />
             <PeriodList
               periods={visiblePeriods}
+              busyKey={openingPeriodKey}
               onSelect={(period) => {
                 void openPeriod(period);
               }}
@@ -328,6 +361,7 @@ export function ReceiptsPage() {
 
           <ReceiptList
             items={state.receipts}
+            busyId={openingReceiptId}
             onOpen={(id) => {
               void openReceipt(id);
             }}
@@ -348,6 +382,7 @@ export function ReceiptsPage() {
           initialPayer={{ name: issueState.preview.payerDefaults.name }}
           validatePersonnummer={validatePersonnummer}
           rememberPayer
+          memberId={memberId}
           onSubmit={submitIssue}
           onClose={() => {
             setIssueState(null);
@@ -377,6 +412,7 @@ export function ReceiptsPage() {
           lines={reissueReceipt.lines}
           initialPayer={reissueReceipt.payer}
           validatePersonnummer={validatePersonnummer}
+          rememberPayer={false}
           onSubmit={submitReissue}
           onClose={() => {
             setReissueReceipt(null);

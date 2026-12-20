@@ -22,6 +22,7 @@ function setup(over: Partial<IssueReceiptSheetProps> = {}) {
     alreadyOnReceipts: [{ number: "20270004", count: 3 }],
     initialPayer: { name: "Anna Lindqvist" },
     validatePersonnummer: stubValidatePersonnummer,
+    memberId: "m1",
     onSubmit,
     onClose,
     ...over,
@@ -52,7 +53,7 @@ describe("IssueReceiptSheet — issue mode copy (§8.1 C)", () => {
     expect(address().placeholder).toBe("Street, postcode and town");
     expect(address().rows).toBe(3);
     expect(pnr().placeholder).toBe("YYYYMMDD-XXXX");
-    expect(pnr().getAttribute("inputmode")).toBe("numeric");
+    expect(pnr().getAttribute("inputmode")).toBe("text");
     expect(screen.getByText("Remember on This Device")).toBeTruthy();
     expect(screen.getByText("Address and personnummer stay on this phone only.")).toBeTruthy();
     expect(
@@ -102,38 +103,40 @@ describe("IssueReceiptSheet — issue mode copy (§8.1 C)", () => {
 });
 
 describe("IssueReceiptSheet — validation", () => {
-  it("disables Issue until the name is valid (1–80 chars after trimming)", () => {
+  it("shows an inline error when Name or a line description is cleared", () => {
     setup();
     expect(issueBtn().disabled).toBe(false);
     fireEvent.change(name(), { target: { value: "   " } });
     expect(issueBtn().disabled).toBe(true);
+    expect(name().getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByText("Enter a name (1–80 characters).")).toBeTruthy();
     fireEvent.change(name(), { target: { value: "" } });
     expect(issueBtn().disabled).toBe(true);
     fireEvent.change(name(), { target: { value: "Bo" } });
     expect(issueBtn().disabled).toBe(false);
+    expect(screen.queryByText("Enter a name (1–80 characters).")).toBeNull();
     fireEvent.change(name(), { target: { value: "x".repeat(81) } });
     expect(issueBtn().disabled).toBe(true);
   });
 
-  it("shows 'Check the personnummer' on blur for an invalid value, and clears it when fixed", () => {
+  it("shows invalid personnummer error on blur with role=alert, and clears it when fixed", () => {
     setup();
-    expect(screen.queryByText("Check the personnummer")).toBeNull();
+    expect(screen.queryByText(/Invalid personnummer/)).toBeNull();
     fireEvent.change(pnr(), { target: { value: "1234" } });
     fireEvent.blur(pnr());
-    expect(screen.getByText("Check the personnummer")).toBeTruthy();
+    const err = screen.getByText("Invalid personnummer. Use YYYYMMDD-XXXX or YYMMDD-XXXX.");
+    expect(err.getAttribute("role")).toBe("alert");
     expect(pnr().getAttribute("aria-invalid")).toBe("true");
-    expect(pnr().getAttribute("aria-describedby")).toContain(
-      screen.getByText("Check the personnummer").id,
-    );
+    expect(pnr().getAttribute("aria-describedby")).toContain(err.id);
     fireEvent.change(pnr(), { target: { value: "19850314-1234" } });
-    expect(screen.queryByText("Check the personnummer")).toBeNull();
+    expect(screen.queryByText(/Invalid personnummer/)).toBeNull();
   });
 
   it("accepts an empty personnummer (optional)", () => {
     setup();
     fireEvent.focus(pnr());
     fireEvent.blur(pnr());
-    expect(screen.queryByText("Check the personnummer")).toBeNull();
+    expect(screen.queryByText(/Invalid personnummer/)).toBeNull();
   });
 
   it("tapping Issue with an invalid personnummer shows the error and does not submit", () => {
@@ -141,7 +144,9 @@ describe("IssueReceiptSheet — validation", () => {
     fireEvent.change(pnr(), { target: { value: "1234" } });
     fireEvent.click(issueBtn());
     expect(onSubmit).not.toHaveBeenCalled();
-    expect(screen.getByText("Check the personnummer")).toBeTruthy();
+    expect(
+      screen.getByText("Invalid personnummer. Use YYYYMMDD-XXXX or YYMMDD-XXXX."),
+    ).toBeTruthy();
     expect(document.activeElement).toBe(pnr());
   });
 
@@ -178,9 +183,10 @@ describe("IssueReceiptSheet — validation", () => {
     expect(first.value).toBe("Medlemsavgift Vårtermin 2027");
   });
 
-  it("blocks an empty description", () => {
+  it("blocks an empty description and shows an inline error", () => {
     setup();
     fireEvent.change(screen.getByLabelText("Line 2 Description"), { target: { value: "  " } });
+    expect(screen.getByText("Enter an item description.")).toBeTruthy();
     expect(issueBtn().disabled).toBe(true);
   });
 
@@ -190,13 +196,31 @@ describe("IssueReceiptSheet — validation", () => {
     expect(screen.queryByRole("spinbutton")).toBeNull();
   });
 
-  it("limits the address to 3 lines and 160 characters", () => {
+  it("limits the address to 3 lines and 160 characters, normalizing CR and warning on truncation", () => {
     setup();
-    fireEvent.change(address(), { target: { value: "a\nb\nc" } });
+    fireEvent.change(address(), { target: { value: "a\r\nb\rc" } });
     expect(address().value).toBe("a\nb\nc");
+    expect(screen.queryByText(/Extra lines were removed/)).toBeNull();
     fireEvent.change(address(), { target: { value: "a\nb\nc\nd" } });
     expect(address().value).toBe("a\nb\nc");
+    expect(
+      screen.getByText("Address can have up to 3 lines. Extra lines were removed."),
+    ).toBeTruthy();
     expect(address().maxLength).toBe(160);
+  });
+
+  it("keeps edits independent for duplicate lines sharing description and unit price", () => {
+    setup({
+      lines: [
+        { description: "Drop-in", unitPriceSek: 120, quantity: 1, sumSek: 120 },
+        { description: "Drop-in", unitPriceSek: 120, quantity: 1, sumSek: 120 },
+      ],
+    });
+    const line1 = screen.getByLabelText<HTMLTextAreaElement>("Line 1 Description");
+    const line2 = screen.getByLabelText<HTMLTextAreaElement>("Line 2 Description");
+    fireEvent.change(line2, { target: { value: "Drop-in Guest" } });
+    expect(line1.value).toBe("Drop-in");
+    expect(line2.value).toBe("Drop-in Guest");
   });
 });
 
@@ -247,6 +271,7 @@ describe("IssueReceiptSheet — submit and remembering", () => {
     });
     expect(onSubmit).toHaveBeenCalled();
     expect(JSON.parse(window.localStorage.getItem(REMEMBERED_PAYER_KEY) ?? "null")).toEqual({
+      memberId: "m1",
       address: "Storgatan 12",
       personnummer: "19850314-1234",
     });
@@ -255,7 +280,7 @@ describe("IssueReceiptSheet — submit and remembering", () => {
   it("with the toggle off, a successful issue clears storage", async () => {
     window.localStorage.setItem(
       REMEMBERED_PAYER_KEY,
-      JSON.stringify({ address: "Old", personnummer: "19850314-1234" }),
+      JSON.stringify({ memberId: "m1", address: "Old", personnummer: "19850314-1234" }),
     );
     setup();
     fireEvent.click(screen.getByRole("switch", { name: /Remember on This Device/ }));
@@ -268,26 +293,51 @@ describe("IssueReceiptSheet — submit and remembering", () => {
   it("does not touch storage when the issue fails", async () => {
     window.localStorage.setItem(
       REMEMBERED_PAYER_KEY,
-      JSON.stringify({ address: "Old", personnummer: "" }),
+      JSON.stringify({ memberId: "m1", address: "Old", personnummer: "" }),
     );
     setup({ onSubmit: vi.fn(() => Promise.reject(new Error("boom"))) });
     fireEvent.change(address(), { target: { value: "New street" } });
     fireEvent.click(issueBtn());
     await screen.findByRole("alert");
     expect(JSON.parse(window.localStorage.getItem(REMEMBERED_PAYER_KEY) ?? "null")).toEqual({
+      memberId: "m1",
       address: "Old",
       personnummer: "",
     });
   });
 
-  it("prefills address and personnummer from this device in issue mode", () => {
+  it("prefills address and personnummer from this device in issue mode for the same member only", () => {
     window.localStorage.setItem(
       REMEMBERED_PAYER_KEY,
-      JSON.stringify({ address: "Storgatan 12", personnummer: "19850314-1234" }),
+      JSON.stringify({ memberId: "m1", address: "Storgatan 12", personnummer: "19850314-1234" }),
     );
-    setup();
+    const { unmount } = setup();
     expect(address().value).toBe("Storgatan 12");
     expect(pnr().value).toBe("19850314-1234");
+    unmount();
+
+    setup({ memberId: "m2" });
+    expect(address().value).toBe("");
+    expect(pnr().value).toBe("");
+    expect(window.localStorage.getItem(REMEMBERED_PAYER_KEY)).toBeNull();
+  });
+
+  it("ignores onClose while submit is busy", async () => {
+    let resolve: () => void = () => undefined;
+    const onSubmit = vi.fn<IssueReceiptSheetProps["onSubmit"]>(
+      () =>
+        new Promise<void>((r) => {
+          resolve = r;
+        }),
+    );
+    const { onClose } = setup({ onSubmit });
+    fireEvent.click(issueBtn());
+    fireEvent.click(screen.getByRole("button", { name: /close/i }));
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => {
+      resolve();
+      await Promise.resolve();
+    });
   });
 
   it("rememberPayer={false}: no toggle, no prefill from storage, no writes", async () => {
@@ -337,7 +387,7 @@ describe("IssueReceiptSheet — submit and remembering", () => {
 });
 
 describe("IssueReceiptSheet — errors and refresh", () => {
-  it("on rejection keeps every typed value, shows the error and Try Again re-submits", async () => {
+  it("on rejection keeps every typed value, shows one error banner without redundant Try Again, and primary button re-submits", async () => {
     const onSubmit = vi
       .fn<IssueReceiptSheetProps["onSubmit"]>()
       .mockRejectedValueOnce(new Error("Couldn't issue the receipt"))
@@ -348,9 +398,10 @@ describe("IssueReceiptSheet — errors and refresh", () => {
     fireEvent.click(issueBtn());
     const alert = await screen.findByRole("alert");
     expect(within(alert).getByText("Couldn't issue the receipt")).toBeTruthy();
+    expect(within(alert).queryByRole("button", { name: "Try Again" })).toBeNull();
     expect(address().value).toBe("Storgatan 12");
     expect(screen.getByLabelText<HTMLTextAreaElement>("Line 1 Description").value).toBe("Edited");
-    fireEvent.click(within(alert).getByRole("button", { name: "Try Again" }));
+    fireEvent.click(issueBtn());
     await waitFor(() => {
       expect(onSubmit).toHaveBeenCalledTimes(2);
     });

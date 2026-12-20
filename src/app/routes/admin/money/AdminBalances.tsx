@@ -420,7 +420,7 @@ export function AdminBalances() {
             href="/admin/money/receipts"
             aria-label={
               state.needsReviewReceiptsCount > 0
-                ? `Receipts (${String(state.needsReviewReceiptsCount)} needs review)`
+                ? `Receipts (${String(state.needsReviewReceiptsCount)} ${state.needsReviewReceiptsCount === 1 ? "Needs Review" : "Need Review"})`
                 : "Receipts"
             }
             onClick={(e) => {

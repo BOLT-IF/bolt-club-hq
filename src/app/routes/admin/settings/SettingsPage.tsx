@@ -5,6 +5,7 @@ import { Button } from "../../../components/ui/Button";
 import { ErrorState, Skeleton } from "../../../components/ui/States";
 import { useToast } from "../../../components/ui/Toast";
 import { cx } from "../../../lib/cx";
+import { isReceiptPrintable } from "../../../lib/receipt-pdf/charset";
 import "./settings.css";
 
 /** Shape of GET/PUT /api/v1/admin/settings (src/worker/settings/model.ts). */
@@ -47,21 +48,44 @@ const RECEIPT_FIELDS = [
   ["reference", "Our Reference", "Full name"],
 ] as const;
 
-/** Mirrors the worker rules (src/worker/settings/validation.ts); the server stays the authority. */
+function luhnValid(tenDigits: string): boolean {
+  let sum = 0;
+  for (let i = 0; i < 10; i += 1) {
+    let digit = Number(tenDigits[i]) * (i % 2 === 0 ? 2 : 1);
+    if (digit > 9) digit -= 9;
+    sum += digit;
+  }
+  return sum % 10 === 0;
+}
+
+/** Mirrors the worker rules (src/worker/settings/validation.ts) plus PDF charset & org.nr Luhn checks. */
 function validateReceiptForm(f: Form): Record<string, string> {
   const out: Record<string, string> = {};
   const get = (k: string) => (f[`receipt.${k}`] ?? "").trim();
-  const length = (k: string, message: string) => {
-    if (get(k).length < 1 || get(k).length > 80) out[`receipt.${k}`] = message;
+  const printableLine = (k: string, message: string) => {
+    const val = get(k);
+    if (val.length < 1 || val.length > 80) {
+      out[`receipt.${k}`] = message;
+    } else if (/[\r\n]/.test(val) || !isReceiptPrintable(val)) {
+      out[`receipt.${k}`] = "Remove line breaks or characters that can't print on a receipt";
+    }
   };
-  length("orgName", "Enter the organisation name (up to 80 characters)");
-  if (!/^\d{6}-\d{4}$/.test(get("orgNr"))) out["receipt.orgNr"] = "Use the format 123456-7890";
-  length("addressLine1", "Enter address line 1 (up to 80 characters)");
-  length("addressLine2", "Enter address line 2 (up to 80 characters)");
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(get("email")) || get("email").length > 254) {
-    out["receipt.email"] = "Enter a valid email address";
+  printableLine("orgName", "Enter the organisation name (up to 80 characters)");
+  const orgNr = get("orgNr");
+  if (!/^\d{6}-\d{4}$/.test(orgNr)) {
+    out["receipt.orgNr"] = "Use the format 123456-7890";
+  } else if (!luhnValid(orgNr.replace("-", ""))) {
+    out["receipt.orgNr"] = "Check the organisation number";
   }
-  length("reference", "Enter the reference (up to 80 characters)");
+  printableLine("addressLine1", "Enter address line 1 (up to 80 characters)");
+  printableLine("addressLine2", "Enter address line 2 (up to 80 characters)");
+  const email = get("email");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+    out["receipt.email"] = "Enter a valid email address";
+  } else if (/[\r\n]/.test(email) || !isReceiptPrintable(email)) {
+    out["receipt.email"] = "Remove line breaks or characters that can't print on a receipt";
+  }
+  printableLine("reference", "Enter the reference (up to 80 characters)");
   return out;
 }
 

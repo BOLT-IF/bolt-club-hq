@@ -1,4 +1,4 @@
-import { useState, type SyntheticEvent } from "react";
+import { useEffect, useId, useRef, useState, type SyntheticEvent } from "react";
 
 import { newIdempotencyKey } from "../../../../api/client";
 import {
@@ -22,7 +22,7 @@ import {
   describeAdminReceiptError,
   getReceiptErrorCode,
   isFinalRefusal,
-  isReceiptNotActiveError,
+  isNotActiveStatus,
   isTouchPrimary,
   isValidPersonnummer,
   keepAdminReceipt,
@@ -89,7 +89,7 @@ function SummaryExtra({ view }: { readonly view: AdminReceiptView }) {
         </div>
       ) : null}
       <div>
-        <dt>Issued by</dt>
+        <dt>Issued By</dt>
         <dd>{view.issuedByName}</dd>
       </div>
     </dl>
@@ -109,6 +109,7 @@ export function AdminReceiptSheet(props: AdminReceiptSheetProps) {
 }
 
 function InactiveAdminReceiptSheet({ open, view, onClose, onOpenReceipt }: AdminReceiptSheetProps) {
+  const trimmedVoidReason = view.voidReason?.trim() ?? "";
   const banner =
     view.status === "replaced" ? (
       view.replacedById && view.replacedByNumber ? (
@@ -119,14 +120,19 @@ function InactiveAdminReceiptSheet({ open, view, onClose, onOpenReceipt }: Admin
             onOpenReceipt(view.replacedById as string);
           }}
         >
-          <span>{`Replaced by ${view.replacedByNumber}`}</span>
+          <span>
+            {"Replaced by "}
+            <span className="bcq-rcpt-num">{view.replacedByNumber}</span>
+          </span>
           <ChevronRightIcon />
         </button>
       ) : (
         <div className="bcq-admin-rcpt-banner">Replaced</div>
       )
     ) : (
-      <div className="bcq-admin-rcpt-banner">{`Voided: ${view.voidReason ?? ""}`}</div>
+      <div className="bcq-admin-rcpt-banner">
+        {trimmedVoidReason ? `Voided: ${trimmedVoidReason}` : "Voided"}
+      </div>
     );
 
   return (
@@ -145,6 +151,10 @@ function InactiveAdminReceiptSheet({ open, view, onClose, onOpenReceipt }: Admin
 
 function ActiveAdminReceiptSheet({ open, view, onClose, onRefresh }: AdminReceiptSheetProps) {
   const toast = useToast();
+  const voidFormId = useId();
+  const voidReasonId = useId();
+  const voidErrorId = `${voidFormId}-reason-error`;
+  const voidCounterId = `${voidFormId}-reason-count`;
   const [menuOpen, setMenuOpen] = useState(false);
   const [reissueOpen, setReissueOpen] = useState(false);
   const [reissueKey, setReissueKey] = useState(newIdempotencyKey);
@@ -155,6 +165,26 @@ function ActiveAdminReceiptSheet({ open, view, onClose, onRefresh }: AdminReceip
   const [voidBusy, setVoidBusy] = useState(false);
   const [keepKey, setKeepKey] = useState(newIdempotencyKey);
   const [keepBusy, setKeepBusy] = useState(false);
+  const [pdfNotice, setPdfNotice] = useState<{
+    readonly text: string;
+    readonly tone: "success" | "danger";
+  } | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
+    },
+    [],
+  );
+
+  const showPdfNotice = (text: string, tone: "success" | "danger") => {
+    if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
+    setPdfNotice({ text, tone });
+    noticeTimerRef.current = setTimeout(() => {
+      setPdfNotice(null);
+    }, 4000);
+  };
 
   const snapshot: ReceiptSnapshot = {
     id: view.id,
@@ -182,8 +212,10 @@ function ActiveAdminReceiptSheet({ open, view, onClose, onRefresh }: AdminReceip
     setReissueOpen(true);
   };
 
+  const hasOverCash = view.reviewDetail.some((d) => d.entryId === "over_cash");
+
   const handleKeep = async () => {
-    if (keepBusy || !view.stateHash) return;
+    if (keepBusy || hasOverCash || !view.stateHash) return;
     setKeepBusy(true);
     try {
       await keepAdminReceipt(view.id, view.stateHash, keepKey);
@@ -194,7 +226,7 @@ function ActiveAdminReceiptSheet({ open, view, onClose, onRefresh }: AdminReceip
       if (isFinalRefusal(error)) setKeepKey(newIdempotencyKey());
       const code = getReceiptErrorCode(error);
       toast.show(describeAdminReceiptError(error), "danger");
-      if (isReceiptNotActiveError(error)) {
+      if (isNotActiveStatus(error)) {
         onClose();
         await onRefresh();
       } else if (code === "over_cash" || code === "review_state_changed") {
@@ -220,12 +252,12 @@ function ActiveAdminReceiptSheet({ open, view, onClose, onRefresh }: AdminReceip
       toast.show(`Reissued as ${next.number}.`, "success");
       await onRefresh(next.id);
     } catch (error: unknown) {
-      if (isReceiptNotActiveError(error)) {
+      if (isNotActiveStatus(error)) {
         toast.show("This receipt is no longer valid.", "danger");
         setReissueOpen(false);
         onClose();
         await onRefresh();
-        return;
+        throw new Error("This receipt is no longer valid.", { cause: error });
       }
       if (isFinalRefusal(error)) setReissueKey(newIdempotencyKey());
       throw new Error(describeAdminReceiptError(error), { cause: error });
@@ -249,7 +281,7 @@ function ActiveAdminReceiptSheet({ open, view, onClose, onRefresh }: AdminReceip
       toast.show(`Voided receipt ${view.number}.`, "success");
       await onRefresh(view.id);
     } catch (error: unknown) {
-      if (isReceiptNotActiveError(error)) {
+      if (isNotActiveStatus(error)) {
         toast.show("This receipt is no longer valid.", "danger");
         setVoidOpen(false);
         onClose();
@@ -264,8 +296,8 @@ function ActiveAdminReceiptSheet({ open, view, onClose, onRefresh }: AdminReceip
   };
 
   const reviewCard = view.needsReview ? (
-    <div className="bcq-admin-rcpt-review" role="region" aria-label="Payments changed since issue">
-      <h3 className="bcq-admin-rcpt-review__title">Payments changed since issue</h3>
+    <div className="bcq-admin-rcpt-review" role="region" aria-label="Payments Changed Since Issue">
+      <h3 className="bcq-admin-rcpt-review__title">Payments Changed Since Issue</h3>
       {view.reviewDetail.length > 0 ? (
         <ul className="bcq-admin-rcpt-review__list">
           {view.reviewDetail.map((d) => (
@@ -273,10 +305,15 @@ function ActiveAdminReceiptSheet({ open, view, onClose, onRefresh }: AdminReceip
           ))}
         </ul>
       ) : null}
+      {hasOverCash ? (
+        <p className="bcq-admin-rcpt-review__note">
+          Receipts exceed cash paid, so this receipt can&apos;t be kept as is. Void a receipt first.
+        </p>
+      ) : null}
       <div className="bcq-admin-rcpt-pair">
         <Button
           variant="tonal"
-          disabled={keepBusy || !view.stateHash}
+          disabled={keepBusy || hasOverCash || !view.stateHash}
           onClick={() => {
             void handleKeep();
           }}
@@ -291,6 +328,10 @@ function ActiveAdminReceiptSheet({ open, view, onClose, onRefresh }: AdminReceip
   ) : undefined;
 
   const trimmedReason = voidReason.trim();
+  const showReasonCounter = voidReason.length >= 450;
+  const voidDescribedBy = [voidError ? voidErrorId : null, showReasonCounter ? voidCounterId : null]
+    .filter(Boolean)
+    .join(" ");
   const sheetVisible = open && !menuOpen && !reissueOpen && !voidOpen;
 
   return (
@@ -302,14 +343,15 @@ function ActiveAdminReceiptSheet({ open, view, onClose, onRefresh }: AdminReceip
         onClose={onClose}
         pdf={{
           status: prepared.status,
+          notice: pdfNotice,
           onSave: () => {
             if (!prepared.bytes) return;
             void savePdf(prepared.bytes, prepared.filename).then(
               (outcome) => {
-                if (outcome === "downloaded") toast.show("Saved", "success");
+                if (outcome === "downloaded") showPdfNotice("Saved", "success");
               },
               () => {
-                toast.show("Couldn't save the PDF. Try again.", "danger");
+                showPdfNotice("Couldn't save the PDF. Try again.", "danger");
               },
             );
           },
@@ -392,36 +434,11 @@ function ActiveAdminReceiptSheet({ open, view, onClose, onRefresh }: AdminReceip
 
       <BottomSheet
         open={open && voidOpen}
-        title={`Void receipt ${view.number}?`}
+        title={`Void Receipt ${view.number}?`}
         onClose={() => {
           if (!voidBusy) setVoidOpen(false);
         }}
-      >
-        <form
-          className="bcq-admin-rcpt-void-form"
-          noValidate
-          onSubmit={(e) => void handleVoidSubmit(e)}
-        >
-          <div className="bcq-rcpt-field">
-            <label className="bcq-rcpt-label" htmlFor="void-receipt-reason">
-              Reason
-            </label>
-            <textarea
-              id="void-receipt-reason"
-              className="bcq-admin-rcpt-textarea"
-              maxLength={500}
-              placeholder="Why is this receipt being voided?"
-              value={voidReason}
-              onChange={(e) => {
-                setVoidReason(e.target.value);
-              }}
-            />
-          </div>
-          {voidError ? (
-            <p className="bcq-rcpt-error" role="alert">
-              {voidError}
-            </p>
-          ) : null}
+        footer={
           <div className="bcq-admin-rcpt-pair">
             <Button
               type="button"
@@ -435,12 +452,51 @@ function ActiveAdminReceiptSheet({ open, view, onClose, onRefresh }: AdminReceip
             </Button>
             <Button
               type="submit"
+              form={voidFormId}
               variant="destructive-solid"
               disabled={voidBusy || trimmedReason === ""}
             >
               {voidBusy ? "Voiding…" : "Void Receipt"}
             </Button>
           </div>
+        }
+      >
+        <form
+          id={voidFormId}
+          className="bcq-admin-rcpt-void-form"
+          noValidate
+          onSubmit={(e) => void handleVoidSubmit(e)}
+        >
+          <div className="bcq-rcpt-field">
+            <label className="bcq-rcpt-label" htmlFor={voidReasonId}>
+              Reason
+            </label>
+            <textarea
+              id={voidReasonId}
+              className="bcq-admin-rcpt-textarea"
+              maxLength={500}
+              placeholder="Why is this receipt being voided?"
+              value={voidReason}
+              aria-invalid={voidError ? "true" : undefined}
+              aria-describedby={voidDescribedBy || undefined}
+              onChange={(e) => {
+                setVoidReason(e.target.value);
+                if (voidError) setVoidError(null);
+              }}
+            />
+            {showReasonCounter ? (
+              <div className="bcq-admin-rcpt-void-foot">
+                <span id={voidCounterId} className="bcq-rcpt-counter">
+                  {`${String(voidReason.length)}/500`}
+                </span>
+              </div>
+            ) : null}
+          </div>
+          {voidError ? (
+            <p id={voidErrorId} className="bcq-rcpt-error" role="alert">
+              {voidError}
+            </p>
+          ) : null}
         </form>
       </BottomSheet>
     </>

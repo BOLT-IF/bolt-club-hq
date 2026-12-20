@@ -474,3 +474,38 @@ describe("IssueReceiptSheet — reissue mode", () => {
     await expectAxeClean(document.body);
   });
 });
+
+describe("IssueReceiptSheet — readOnlyDetails (member mode)", () => {
+  it("renders lines and payer name read-only while keeping Address and Personnummer editable", async () => {
+    const { onSubmit } = setup({ readOnlyDetails: true });
+    expect(screen.queryByLabelText("Name")).toBeNull();
+    expect(screen.queryByLabelText("Line 1 Description")).toBeNull();
+    expect(screen.getByText("Anna Lindqvist")).toBeTruthy();
+    expect(
+      screen.getByText("Uses your profile name. Update it in Profile if needed."),
+    ).toBeTruthy();
+    expect(screen.getByText("Medlemsavgift, Vårtermin 2027")).toBeTruthy();
+    expect(screen.getByText("1 230 kr")).toBeTruthy();
+    // Only Address and Personnummer are textboxes.
+    expect(screen.getAllByRole("textbox")).toHaveLength(2);
+
+    fireEvent.change(address(), { target: { value: "Storgatan 12" } });
+    fireEvent.change(pnr(), { target: { value: "19850314-1234" } });
+    fireEvent.click(issueBtn());
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+    expect(onSubmit).toHaveBeenCalledWith({
+      descriptions: [
+        "Medlemsavgift, Vårtermin 2027",
+        "Terminsavgift för badmintonspel, Vårtermin 2027",
+      ],
+      payer: { name: "Anna Lindqvist", address: "Storgatan 12", personnummer: "19850314-1234" },
+    });
+  });
+
+  it("is axe-clean in read-only details mode", async () => {
+    setup({ readOnlyDetails: true });
+    await expectAxeClean(document.body);
+  });
+});

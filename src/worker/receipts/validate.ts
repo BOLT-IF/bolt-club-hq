@@ -40,6 +40,8 @@ export const UNPRINTABLE_MESSAGES = {
   recipient:
     "The club's receipt details can't be printed. An admin can fix them in Settings under Receipt Details.",
   defaultLine: "This line's text can't be printed. Edit it on the issue sheet.",
+  memberLine: "An item description can't be printed on a receipt. Ask an admin to issue it.",
+  memberName: "Your profile name can't be printed on a receipt. Update it in Profile first.",
 } as const;
 
 const isSingleLinePrintable = (text: string): boolean =>
@@ -74,13 +76,33 @@ const RECIPIENT_FIELDS = [
 ] as const satisfies readonly (keyof ReceiptRecipient)[];
 
 /** Throws `invalid_payer`, `personnummer_invalid` (domain) or `unprintable_text`. */
-export function validPayer(payer: PayerInput, issuedOn: string): ValidPayer {
+export function validPayer(
+  payer: PayerInput,
+  issuedOn: string,
+  options?: { readonly lockedName?: boolean },
+): ValidPayer {
   const name = validatePayerName(payer.name);
   const address = validateAddress(payer.address);
   const personnummer = normalizePersonnummer(payer.personnummer, issuedOn);
-  printable(name, "payer.name");
+  if (options?.lockedName) {
+    if (!isSingleLinePrintable(name)) {
+      throw unfixable("payer.name", UNPRINTABLE_MESSAGES.memberName);
+    }
+  } else {
+    printable(name, "payer.name");
+  }
   printable(address, "payer.address");
   return { name, address, personnummer };
+}
+
+/** Validates canonical server-owned lines (member routes: descriptions are read-only). */
+export function printableLines(lines: readonly ReceiptLine[]): ReceiptLine[] {
+  lines.forEach((line, i) => {
+    if (!isSingleLinePrintable(line.description)) {
+      throw unfixable(`lineDescriptions[${String(i)}]`, UNPRINTABLE_MESSAGES.memberLine);
+    }
+  });
+  return lines.map((line) => ({ ...line }));
 }
 
 /**

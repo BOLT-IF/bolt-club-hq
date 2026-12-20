@@ -25,9 +25,11 @@ export function lineKeys(lines: readonly ReceiptLine[]): string[] {
 
 export interface LineEditorProps {
   readonly lines: readonly ReceiptLine[];
-  /** One description per line, same order as `lines`. */
+  /** One description per line, same order as `lines`. Ignored when `readOnly` is true. */
   readonly descriptions: readonly string[];
   readonly onChange: (index: number, description: string) => void;
+  /** Render lines read-only (member issue/reissue); amounts and descriptions are locked. */
+  readonly readOnly?: boolean;
 }
 
 /** `120 kr × 9 = 1 080 kr`, with plain spaces so it reads the same everywhere. */
@@ -107,10 +109,28 @@ function DescriptionField({ id, value, invalid, describedBy, onChange }: Descrip
  * One white card per receipt line: an editable description and a read-only calculation.
  * Amounts are never editable (D18); only the wording is.
  */
-export function LineEditor({ lines, descriptions, onChange }: LineEditorProps) {
+export function LineEditor({ lines, descriptions, onChange, readOnly = false }: LineEditorProps) {
   const uid = useId();
   const keys = lineKeys(lines);
   const total = lines.reduce((sum, line) => sum + line.sumSek, 0);
+  if (readOnly) {
+    return (
+      <div className="bcq-card bcq-rcpt-lines-readonly">
+        <ul className="bcq-rcpt-lines-readonly__list">
+          {lines.map((line, index) => (
+            <li key={keys[index]} className="bcq-rcpt-lines-readonly__item">
+              <span className="bcq-rcpt-lines-readonly__desc">{line.description}</span>
+              <span className="bcq-rcpt-line__calc bcq-rcpt-money">{lineCalculation(line)}</span>
+            </li>
+          ))}
+        </ul>
+        <div className="bcq-rcpt-total">
+          <span>Total</span>
+          <span className="bcq-rcpt-money">{formatKr(total)}</span>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="bcq-rcpt-lines">
       <ul className="bcq-rcpt-lines__list">

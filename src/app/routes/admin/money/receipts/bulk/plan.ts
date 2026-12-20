@@ -1,8 +1,4 @@
-import {
-  inferClubYearFromDate,
-  resolveTermMembershipPeriod,
-  type TermSeason,
-} from "../../../../../../domain/club-fee";
+import type { TermSeason } from "../../../../../../domain/club-fee";
 import {
   RECEIPT_TEXT,
   normalizePersonnummer,
@@ -131,30 +127,16 @@ export function buildBulkPeriodOptions(
     });
   }
 
-  if (kind === "club_year") {
-    const current = inferClubYearFromDate(now).clubYear;
-    const years = new Set<number>([current, current - 1]);
-    for (const t of terms) {
-      years.add(resolveTermMembershipPeriod(t).clubYear);
-    }
-    return [...years]
-      .sort((a, b) => b - a)
-      .map((year) => {
-        const shortRange = `${String(year)}/${String((year + 1) % 100).padStart(2, "0")}`;
-        return {
-          ref: { kind: "club_year", key: String(year) },
-          label: `Club Year ${shortRange}`,
-          slugSource: `${RECEIPT_TEXT.clubYear} ${shortRange}`,
-        };
-      });
+  if (kind === "calendar_year") {
+    const currentYear = receiptIssueDate(now).year;
+    return [currentYear, currentYear - 1, currentYear - 2].map((year) => ({
+      ref: { kind: "calendar_year", key: String(year) },
+      label: String(year),
+      slugSource: `${RECEIPT_TEXT.calendarYear} ${String(year)}`,
+    }));
   }
 
-  const currentYear = receiptIssueDate(now).year;
-  return [currentYear, currentYear - 1, currentYear - 2].map((year) => ({
-    ref: { kind: "calendar_year", key: String(year) },
-    label: String(year),
-    slugSource: `${RECEIPT_TEXT.calendarYear} ${String(year)}`,
-  }));
+  return [];
 }
 
 /** Deterministic key so re-running the same bulk period never issues duplicate receipts. */

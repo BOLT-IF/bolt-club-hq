@@ -127,7 +127,7 @@ export function parsePeriodRef(
     }
     return { kind, key };
   }
-  if ((kind === "club_year" || kind === "calendar_year") && YEAR_KEY.test(key)) {
+  if (kind === "calendar_year" && YEAR_KEY.test(key)) {
     return { kind, key };
   }
   throw new ReceiptError("invalid_period", `bad period ${kind}:${key}`);

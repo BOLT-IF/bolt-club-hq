@@ -78,12 +78,19 @@ export interface PayerInput {
   personnummer: string | null;
 }
 
-export function parsePayer(value: unknown): PayerInput {
+export function parsePayer(value: unknown, requireName = true): PayerInput {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw invalidBody();
   const raw = value as Record<string, unknown>;
-  if (typeof raw.name !== "string") throw invalidBody();
+  let name = "";
+  if (requireName) {
+    if (typeof raw.name !== "string") throw invalidBody();
+    name = raw.name;
+  } else if (raw.name !== undefined) {
+    if (typeof raw.name !== "string") throw invalidBody();
+    name = raw.name;
+  }
   return {
-    name: raw.name,
+    name,
     address: optionalText(raw.address),
     personnummer: optionalText(raw.personnummer),
   };
@@ -96,16 +103,21 @@ export function parseLineDescriptions(value: unknown): string[] {
   return value;
 }
 
+function parseOptionalLineDescriptions(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  return parseLineDescriptions(value);
+}
+
 export interface IssueBody {
   kind: string;
   key: string;
   previewHash: string;
   payer: PayerInput;
-  lineDescriptions: string[];
+  lineDescriptions: string[] | undefined;
 }
 
-/** `POST /me/receipts` and `POST /admin/members/:memberId/receipts`. */
-export function parseIssueBody(body: Record<string, unknown>): IssueBody {
+/** `POST /me/receipts` (requireDetails=false) and `POST /admin/members/:memberId/receipts` (true). */
+export function parseIssueBody(body: Record<string, unknown>, requireDetails = true): IssueBody {
   const { kind, key, previewHash } = body;
   if (typeof kind !== "string" || typeof key !== "string" || typeof previewHash !== "string") {
     throw invalidBody();
@@ -114,20 +126,27 @@ export function parseIssueBody(body: Record<string, unknown>): IssueBody {
     kind,
     key,
     previewHash,
-    payer: parsePayer(body.payer),
-    lineDescriptions: parseLineDescriptions(body.lineDescriptions),
+    payer: parsePayer(body.payer, requireDetails),
+    lineDescriptions: requireDetails
+      ? parseLineDescriptions(body.lineDescriptions)
+      : parseOptionalLineDescriptions(body.lineDescriptions),
   };
 }
 
 export interface ReissueBody {
   payer: PayerInput;
-  lineDescriptions: string[];
+  lineDescriptions: string[] | undefined;
 }
 
-export function parseReissueBody(body: Record<string, unknown>): ReissueBody {
+export function parseReissueBody(
+  body: Record<string, unknown>,
+  requireDetails = true,
+): ReissueBody {
   return {
-    payer: parsePayer(body.payer),
-    lineDescriptions: parseLineDescriptions(body.lineDescriptions),
+    payer: parsePayer(body.payer, requireDetails),
+    lineDescriptions: requireDetails
+      ? parseLineDescriptions(body.lineDescriptions)
+      : parseOptionalLineDescriptions(body.lineDescriptions),
   };
 }
 

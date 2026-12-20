@@ -8,7 +8,7 @@ import type {
 } from "../../../../domain/receipts/types";
 
 export interface ReceiptPayerBody {
-  readonly name: string;
+  readonly name?: string;
   readonly address: string | null;
   readonly personnummer: string | null;
 }
@@ -18,12 +18,12 @@ export interface IssueReceiptBody {
   readonly key: string;
   readonly previewHash: string;
   readonly payer: ReceiptPayerBody;
-  readonly lineDescriptions: readonly string[];
+  readonly lineDescriptions?: readonly string[];
 }
 
 export interface ReissueReceiptBody {
   readonly payer: ReceiptPayerBody;
-  readonly lineDescriptions: readonly string[];
+  readonly lineDescriptions?: readonly string[];
 }
 
 export function fetchMyReceipts(signal?: AbortSignal): Promise<ReceiptListItem[]> {
@@ -81,8 +81,8 @@ export function reissueMyReceipt(
 }
 
 /**
- * Count of ready items for the `/money` Receipts badge without 3× double-counting across
- * `term`, `club_year` and `calendar_year`. Sums `calendar_year` (every paid charge lands in
+ * Count of ready items for the `/money` Receipts badge without double-counting across
+ * `term` and `calendar_year`. Sums `calendar_year` (every paid charge lands in
  * one calendar year), falling back to the largest kind sum if `calendar_year` is empty.
  */
 export function receiptReadyCount(periods: readonly ReceiptPeriodOption[]): number {

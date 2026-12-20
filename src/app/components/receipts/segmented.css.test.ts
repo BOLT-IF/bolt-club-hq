@@ -15,8 +15,8 @@ const block = (selector: string): string => {
 };
 
 describe("segmented control CSS", () => {
-  it("uses three equal-width columns and never wraps labels", () => {
-    expect(block(".bcq-rcpt-seg")).toContain("repeat(3, minmax(0, 1fr))");
+  it("uses two equal-width columns and never wraps labels", () => {
+    expect(block(".bcq-rcpt-seg")).toContain("repeat(2, minmax(0, 1fr))");
     expect(block(".bcq-rcpt-seg__label")).toContain("white-space: nowrap");
   });
 

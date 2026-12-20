@@ -113,14 +113,14 @@ class FakeReceiptsStore {
   }
 
   issue(body: {
-    payer: { name: string; address: string | null; personnummer: string | null };
-    lineDescriptions: string[];
+    payer: { name?: string; address: string | null; personnummer: string | null };
+    lineDescriptions?: string[];
   }): ReceiptSnapshot {
     this.seq += 1;
     const number = `2027${String(this.seq).padStart(4, "0")}`;
     const lines: ReceiptLine[] = SEED_LINES.map((line, i) => ({
       ...line,
-      description: body.lineDescriptions[i] ?? line.description,
+      description: body.lineDescriptions?.[i] ?? line.description,
     }));
     const stored: StoredReceipt = {
       id: `rcp_${String(this.seq)}`,
@@ -129,7 +129,11 @@ class FakeReceiptsStore {
       periodKind: "calendar_year",
       periodKey: PERIOD_KEY,
       periodLabel: PERIOD_LABEL,
-      payer: body.payer,
+      payer: {
+        name: body.payer.name ?? MEMBER_NAME,
+        address: body.payer.address,
+        personnummer: body.payer.personnummer,
+      },
       recipient: RECIPIENT,
       lines,
       totalSek: SEED_TOTAL,
@@ -311,8 +315,8 @@ async function installMocks(page: Page, store: FakeReceiptsStore, unmocked: stri
     const key = route.request().headers()["idempotency-key"];
     if (key) store.issuedKeys.push(key);
     const body = route.request().postDataJSON() as {
-      payer: { name: string; address: string | null; personnummer: string | null };
-      lineDescriptions: string[];
+      payer: { name?: string; address: string | null; personnummer: string | null };
+      lineDescriptions?: string[];
     };
     const snapshot = store.issue(body);
     return route.fulfill(reply(201, snapshot));
@@ -456,8 +460,10 @@ test("admin voids a receipt, member sees Voided with no Save button, and freed i
   await page.getByRole("button", { name: /2027.*2 items · 280 kr ready/i }).click();
   const sheet = page.getByRole("dialog", { name: "Receipt for 2027" });
   await expect(sheet).toBeVisible();
-  await expect(sheet.getByLabel("Line 1 Description")).toHaveValue("Thursday XD (1 session)");
-  await expect(sheet.getByLabel("Line 2 Description")).toHaveValue("Spring Membership 2027");
+  await expect(sheet.getByText("Thursday XD (1 session)")).toBeVisible();
+  await expect(sheet.getByText("Spring Membership 2027")).toBeVisible();
+  await expect(sheet.getByLabel("Name")).toHaveCount(0);
+  await expect(sheet.getByLabel("Line 1 Description")).toHaveCount(0);
   await expect(sheet.getByText("280 kr")).toBeVisible();
 
   expect(unmocked).toEqual([]);

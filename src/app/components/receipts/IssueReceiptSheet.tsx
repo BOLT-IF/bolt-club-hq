@@ -49,6 +49,11 @@ export interface IssueReceiptSheetProps {
   readonly rememberPayer?: boolean;
   /** Scopes remembered payer storage to the signed-in member so shared devices never leak across accounts. */
   readonly memberId?: string | null;
+  /**
+   * Lock line descriptions and payer name (member issue/reissue). Admins keep both editable.
+   * Defaults to false.
+   */
+  readonly readOnlyDetails?: boolean;
 }
 
 function errorMessage(reason: unknown): string {
@@ -79,6 +84,7 @@ function IssueReceiptForm({
   error = null,
   rememberPayer = true,
   memberId = null,
+  readOnlyDetails = false,
 }: IssueReceiptSheetProps) {
   const uid = useId();
   const itemsHeadingId = `${uid}-items-heading`;
@@ -112,8 +118,12 @@ function IssueReceiptForm({
   }, []);
 
   const keys = lineKeys(lines);
-  const descriptions = lines.map((line, index) => edits[keys[index] ?? ""] ?? line.description);
-  const formValid = isValidName(payer.name) && descriptions.every(isValidDescription);
+  const descriptions = readOnlyDetails
+    ? lines.map((line) => line.description)
+    : lines.map((line, index) => edits[keys[index] ?? ""] ?? line.description);
+  const formValid = readOnlyDetails
+    ? true
+    : isValidName(payer.name) && descriptions.every(isValidDescription);
   const shownError = error ?? submitError;
   const note = alreadyOnReceiptsText(alreadyOnReceipts);
 
@@ -133,7 +143,7 @@ function IssueReceiptForm({
       await onSubmit({
         descriptions: descriptions.map((d) => d.trim()),
         payer: {
-          name: payer.name.trim(),
+          name: (readOnlyDetails ? initialPayer.name : payer.name).trim(),
           address: address === "" ? null : address,
           personnummer: personnummer === "" ? null : personnummer,
         },
@@ -200,6 +210,7 @@ function IssueReceiptForm({
           <LineEditor
             lines={lines}
             descriptions={descriptions}
+            readOnly={readOnlyDetails}
             onChange={(index, value) => {
               const key = keys[index];
               if (key === undefined) return;
@@ -214,11 +225,12 @@ function IssueReceiptForm({
             Payer
           </h3>
           <PayerFields
-            values={payer}
+            values={readOnlyDetails ? { ...payer, name: initialPayer.name } : payer}
             onChange={setPayer}
             validatePersonnummer={validatePersonnummer}
             showErrors={showErrors}
             personnummerRef={pnrRef}
+            readOnlyName={readOnlyDetails}
             {...(canRemember ? { remember: { checked: remember, onChange: setRemember } } : {})}
           />
         </section>

@@ -1,6 +1,6 @@
 /**
- * The period picker (`GET /me/receipts/periods`, plan §6): every term, club year and calendar
- * year with at least one candidate charge (available or already on a receipt).
+ * The period picker (`GET /me/receipts/periods`): every term and calendar year with at least
+ * one candidate charge (available or already on a receipt).
  */
 import type { ReceiptInput } from "./context";
 import { indexContext } from "./context";
@@ -40,12 +40,6 @@ function periodsOf(input: ReceiptInput, attributed: readonly AttributedCharge[])
         lastYear: Number(term.endsOn.slice(0, 4)),
       });
     }
-    const clubYear = String(attribution.clubYear);
-    add({
-      ref: { kind: "club_year", key: clubYear },
-      sortKey: clubYear,
-      lastYear: attribution.clubYear + 1,
-    });
     if (attribution.paidYear !== null) {
       const year = String(attribution.paidYear);
       add({
@@ -58,7 +52,7 @@ function periodsOf(input: ReceiptInput, attributed: readonly AttributedCharge[])
   return [...found.values()];
 }
 
-/** Options grouped by kind (term, club year, calendar year), newest first within each kind. */
+/** Options grouped by kind (term, calendar year), newest first within each kind. */
 export function listPeriodOptions(
   input: ReceiptInput,
   filter: PeriodOptionsFilter = {},

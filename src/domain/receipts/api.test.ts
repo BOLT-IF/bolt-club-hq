@@ -109,16 +109,16 @@ describe("excluded and alreadyOnReceipts", () => {
 
 describe("parsePeriodRef", () => {
   const ctx = baseContext();
-  it("accepts known terms and 4-digit years", () => {
+  it("accepts known terms and 4-digit calendar years", () => {
     expect(parsePeriodRef("term", SPRING_2027.id, ctx)).toEqual(VT27);
-    expect(parsePeriodRef("club_year", "2026", ctx)).toEqual({ kind: "club_year", key: "2026" });
     expect(parsePeriodRef("calendar_year", "2027", ctx)).toEqual({
       kind: "calendar_year",
       key: "2027",
     });
   });
 
-  it("throws invalid_period for unknown terms, bad years and bad kinds", () => {
+  it("throws invalid_period for club_year, unknown terms, bad years and bad kinds", () => {
+    expect(code(() => parsePeriodRef("club_year", "2026", ctx))).toBe("invalid_period");
     expect(code(() => parsePeriodRef("term", "t-nope", ctx))).toBe("invalid_period");
     expect(code(() => parsePeriodRef("club_year", "26", ctx))).toBe("invalid_period");
     expect(code(() => parsePeriodRef("calendar_year", "2027 ", ctx))).toBe("invalid_period");
@@ -189,12 +189,11 @@ describe("listPeriodOptions", () => {
     return L;
   }
 
-  it("lists terms, club years and calendar years, newest first within each kind, with English labels", () => {
+  it("lists terms and calendar years (no club_year), newest first within each kind, with English labels", () => {
     const options = listPeriodOptions(input(multiPeriodLedger().rows));
     expect(options.map((o) => [o.ref.kind, o.ref.key, o.label])).toEqual([
       ["term", SPRING_2027.id, "Spring 2027"],
       ["term", FALL_2026.id, "Fall 2026"],
-      ["club_year", "2026", "Club Year 2026/27"],
       ["calendar_year", "2027", "2027"],
       ["calendar_year", "2026", "2026"],
     ]);
@@ -211,7 +210,6 @@ describe("listPeriodOptions", () => {
     const options = listPeriodOptions(input(multiPeriodLedger().rows), { minYear: 2027 });
     expect(options.map((o) => `${o.ref.kind}:${o.ref.key}`)).toEqual([
       `term:${SPRING_2027.id}`,
-      "club_year:2026",
       "calendar_year:2027",
     ]);
   });
@@ -228,7 +226,6 @@ describe("listPeriodOptions", () => {
     );
     expect(options.map((o) => `${o.ref.kind}:${o.ref.key}`)).toEqual([
       `term:${FALL_2026.id}`,
-      "club_year:2026",
       "calendar_year:2026",
     ]);
     expect(options[0]).toMatchObject({

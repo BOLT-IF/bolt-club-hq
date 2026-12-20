@@ -46,9 +46,11 @@ type PeriodsState =
   | { readonly kind: "ready"; readonly periods: readonly ReceiptPeriodOption[] };
 
 function defaultPeriodKind(periods: readonly ReceiptPeriodOption[]): ReceiptPeriodKind {
-  return periods.some((p) => p.ref.kind === "calendar_year" && p.availableCount > 0)
-    ? "calendar_year"
-    : "term";
+  if (periods.some((p) => p.ref.kind === "term" && p.availableCount > 0)) return "term";
+  if (periods.some((p) => p.ref.kind === "calendar_year" && p.availableCount > 0)) {
+    return "calendar_year";
+  }
+  return "term";
 }
 
 function IssuedReceiptSheet({

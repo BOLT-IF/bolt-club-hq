@@ -4,6 +4,13 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2026-12-20: Receipts — drop Club Year, default to Term, lock member payer name & line descriptions
+
+- **Decision (Ashok, 2026-12-20):**
+  1. **Periods:** Offer **Term** and **Calendar Year** only — drop **Club Year** (`club_year`) from period options (`listPeriodOptions`), period parsing (`parsePeriodRef` rejects `club_year` with `400 invalid_period`), `PeriodKindTabs`, and bulk receipts. Keep `club_year` in the Postgres `receipt_period_kind` enum, `uiPeriodLabel`, and admin register filter for backward compatibility. Default the period picker tab to **Term** (falling back to **Calendar Year** only when terms have 0 ready items and calendar year has ready items).
+  2. **Member read-only line descriptions & locked payer name:** On member routes (`POST /me/receipts`, `POST /me/receipts/:id/reissue`), the server always enforces `payer.name = member.displayName` and canonical server-owned line descriptions (`statement.lines` on issue, frozen `old.lines` on reissue), preventing accidental or intentional friskvårdsbidrag mislabeling (e.g. renaming `Medlemsavgift` or putting another person's name on a receipt). Members edit only optional `address` and `personnummer` in the UI (`IssueReceiptSheet readOnlyDetails`). If a member's profile name or canonical line contains unprintable characters, the server returns `409 unprintable_text` with guidance to update Profile or ask an admin.
+  3. **Admin routes unchanged:** Admins (`POST /admin/members/:memberId/receipts`, `POST /admin/receipts/:id/reissue`) keep editable `payer.name` and `lineDescriptions` for legitimate exceptions (e.g. parent paying for a junior, or cleaning up a manual-charge description).
+
 ## 2026-12-20: Receipt PDF layout v2 (H3 visual sign-off)
 
 - **Decision:** Keep `layouts/v1.ts`, `public/receipts/v1/`, and `golden/v1/` frozen (D22 / §7.5), add `layouts/v2.ts` + `public/receipts/v2/` + `golden/v2/`, and bump `CURRENT_LAYOUT_VERSION` to `2` before turning `FLAG_RECEIPTS` on.

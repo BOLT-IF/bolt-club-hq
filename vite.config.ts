@@ -57,7 +57,26 @@ function pwaHead(): Plugin {
   };
 }
 
+/**
+ * Lazy PDF/ZIP vendor packages loaded only via dynamic `import()` when a receipt sheet opens or
+ * a bulk ZIP is created. Routing them into `assets/pdf-lazy/` lets `globIgnores` exclude them
+ * from the service worker precache without risking excluding app chunks.
+ */
+const PDF_LAZY_MODULE = /[/\\]node_modules[/\\](?:pdf-lib|@pdf-lib|pako|fflate|tslib)[/\\]/;
+
 export default defineConfig({
+  build: {
+    rolldownOptions: {
+      output: {
+        chunkFileNames(chunkInfo) {
+          const isPdfLazy =
+            chunkInfo.moduleIds.length > 0 &&
+            chunkInfo.moduleIds.every((id) => PDF_LAZY_MODULE.test(id));
+          return isPdfLazy ? "assets/pdf-lazy/[name]-[hash].js" : "assets/[name]-[hash].js";
+        },
+      },
+    },
+  },
   plugins: [
     react(),
     // The Worker (src/worker/index.ts) serves /healthz and /api; everything else
@@ -75,7 +94,9 @@ export default defineConfig({
         globPatterns: ["**/*.{js,css,html,png,svg,webmanifest}"],
         // receipts/**: receipt PDF fonts and logo (E12) load on demand when a member opens a
         // receipt; precaching them would cost every install for a rarely used screen.
-        globIgnores: ["**/sw.js", "**/workbox-*.js", "receipts/**"],
+        // assets/pdf-lazy/**: pdf-lib, fontkit, pako and fflate (~1.15 MB raw) are likewise loaded
+        // only via dynamic import() when drawing a PDF or building a ZIP.
+        globIgnores: ["**/sw.js", "**/workbox-*.js", "receipts/**", "assets/pdf-lazy/**"],
       },
       manifest: {
         name: "BOLT HQ",

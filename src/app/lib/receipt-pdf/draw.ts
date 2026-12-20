@@ -25,22 +25,24 @@ export async function drawReceiptPdf(
   const layout = LAYOUTS[snapshot.layoutVersion];
   if (!layout) throw new ReceiptPdfError("unknown_layout_version");
   // Defence in depth: the API validates text up front, but a glyph the font lacks would print
-  // as a blank box on a legal document, so never draw it.
-  if (!printedText(snapshot).every(isReceiptPrintable)) {
+  // as a blank box on a legal document, so never draw it. Only `payer.address` may contain `\n`.
+  if (
+    !isReceiptPrintable(snapshot.payer.address ?? "") ||
+    singleLineText(snapshot).some((t) => !isReceiptPrintable(t) || /\n/.test(t))
+  ) {
     throw new ReceiptPdfError("unprintable_text");
   }
   return layout(snapshot, options.loadAssets ?? fetchAsset);
 }
 
-/** Every string a layout may print (numbers are formatted by the layout from plain integers). */
-function printedText(s: ReceiptSnapshot): string[] {
+/** Every single-line string a layout may print (`payer.address` is checked separately). */
+function singleLineText(s: ReceiptSnapshot): string[] {
   const { payer, recipient: r } = s;
   return [
     s.number,
     s.issuedOn,
     s.periodLabel,
     payer.name,
-    payer.address ?? "",
     payer.personnummer ?? "",
     r.orgName,
     r.orgNr,

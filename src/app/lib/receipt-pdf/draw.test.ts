@@ -96,6 +96,73 @@ describe("drawReceiptPdf", () => {
     }
   });
 
+  it("moves a wrapped multi-line last row onto the next page together with the totals", async () => {
+    const singleLineRow = {
+      description: "Terminsavgift",
+      unitPriceSek: 100,
+      quantity: 1,
+      sumSek: 100,
+    };
+    const wrappedLastRow = {
+      description:
+        "Terminsavgift för badmintonspel inklusive extra hallbokning, fjäderbollar och träningspass under hela höstterminen",
+      unitPriceSek: 100,
+      quantity: 1,
+      sumSek: 100,
+    };
+    // 12 single-line rows fit completely on page 1 with totals; wrapping the 12th pushes it + totals to page 2.
+    const baseLines = [...FORTY_LINES_FIXTURE.lines.slice(0, 11), singleLineRow];
+    const singlePages = await extractPdfText(
+      await draw({
+        ...FORTY_LINES_FIXTURE,
+        lines: baseLines,
+        totalSek: baseLines.reduce((sum, l) => sum + l.sumSek, 0),
+      }),
+    );
+    expect(singlePages).toHaveLength(1);
+
+    const wrappedLines = [...FORTY_LINES_FIXTURE.lines.slice(0, 11), wrappedLastRow];
+    const pages = await extractPdfText(
+      await draw({
+        ...FORTY_LINES_FIXTURE,
+        lines: wrappedLines,
+        totalSek: wrappedLines.reduce((sum, l) => sum + l.sumSek, 0),
+      }),
+    );
+    expect(pages).toHaveLength(2);
+    expect(pages[0]).not.toContain("Betald");
+    expect(pages[1]).toContain("Beskrivning");
+    expect(pages[1]).toContain("Betald");
+    expect(pages[1]?.some((t) => t.startsWith("Terminsavgift för badmintonspel"))).toBe(true);
+    expect(pages[1]).toContain("Sida 2 av 2");
+  });
+
+  it("renders a 3-line max-length (160 char) payer address together with personnummer", async () => {
+    const line1 = "Långa Allégatan 123, lägenhet 45B, c/o Övervakningsföreningen";
+    const line2 = "Byggnad Norra Entrén, uppgång 7, våning 3, postbox 9876";
+    const line3 = "191 37 Sollentuna, Stockholms län, Sverige";
+    const address = `${line1}\n${line2}\n${line3}`.slice(0, 160);
+    expect(address.split("\n")).toHaveLength(3);
+    expect(address.length).toBe(160);
+
+    const pages = await extractPdfText(
+      await draw({
+        ...ONE_LINE_FIXTURE,
+        payer: {
+          name: "Åsa Öberg",
+          address,
+          personnummer: "19900101-1239",
+        },
+      }),
+    );
+    expect(pages).toHaveLength(1);
+    const joined = (pages[0] ?? []).join(" ");
+    expect(joined).toContain("Långa Allégatan 123");
+    expect(joined).toContain("Byggnad Norra Entrén");
+    expect(joined).toContain("191 37 Sollentuna");
+    expect(joined).toContain("Personnummer: 19900101-1239");
+  });
+
   it("throws receipt_not_active for a non-active snapshot (test 4)", async () => {
     const voided = { ...ONE_LINE_FIXTURE, status: "voided" } as unknown as typeof ONE_LINE_FIXTURE;
     await expect(draw(voided)).rejects.toThrow("receipt_not_active");
@@ -113,6 +180,16 @@ describe("drawReceiptPdf", () => {
     ["period label", { periodLabel: "Vårtermin Ω" }],
     ["line description", { lines: [{ ...ONE_LINE_FIXTURE.lines[0]!, description: "Avgift 王" }] }],
     ["recipient", { recipient: { ...ONE_LINE_FIXTURE.recipient, reference: "Ashok \u200d" } }],
+    ["newline in payer name", { payer: { ...ONE_LINE_FIXTURE.payer, name: "Åsa\nÖberg" } }],
+    ["newline in period label", { periodLabel: "Vårtermin\n2027" }],
+    [
+      "newline in line description",
+      { lines: [{ ...ONE_LINE_FIXTURE.lines[0]!, description: "Avgift\nrad 2" }] },
+    ],
+    [
+      "newline in recipient reference",
+      { recipient: { ...ONE_LINE_FIXTURE.recipient, reference: "Ashok\nBommisetti" } },
+    ],
   ])("throws unprintable_text instead of a blank glyph: %s", async (_name, patch) => {
     const err: unknown = await draw({ ...ONE_LINE_FIXTURE, ...patch }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ReceiptPdfError);

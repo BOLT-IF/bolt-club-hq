@@ -57,7 +57,7 @@ describe("issue (S12.5 items 3, 4, 5, 13)", () => {
         key: "2027",
         previewHash: preview.previewHash,
         payer: {
-          name: "  Kim Ek  ",
+          name: "Someone Else",
           address: "Gatan 1\r\n191 37 Sollentuna",
           personnummer: PNR_SHORT,
         },
@@ -68,6 +68,7 @@ describe("issue (S12.5 items 3, 4, 5, 13)", () => {
     expect(res.status).toBe(201);
     const snap = await res.json<ReceiptSnapshot>();
     expect(snap.id).toMatch(/^rcp_[0-9a-f]{32}$/);
+    // Member route locks payer.name to member.displayName and keeps canonical preview lines.
     expect(snap).toEqual({
       id: snap.id,
       number: "20270001",
@@ -75,7 +76,7 @@ describe("issue (S12.5 items 3, 4, 5, 13)", () => {
       periodLabel: preview.periodLabel,
       payer: { name: "Kim Ek", address: "Gatan 1\n191 37 Sollentuna", personnummer: PNR_LONG },
       recipient: DEFAULT_SETTINGS.receipt,
-      lines: preview.lines.map((l, i) => ({ ...l, description: `Rad ${String(i + 1)}` })),
+      lines: preview.lines,
       totalSek: preview.totalSek,
       layoutVersion: CURRENT_LAYOUT_VERSION,
       status: "active",
@@ -195,7 +196,7 @@ describe("issue (S12.5 items 3, 4, 5, 13)", () => {
     expect(await again.res.json()).toMatchObject({ error: "receipt_details_missing" });
   });
 
-  it("maps body and domain errors to their codes", async () => {
+  it("maps body and domain errors to their codes (member locked vs admin editable)", async () => {
     const m = await h.member();
     await h.paid(m, [100, 300]);
     const preview = await h.preview(m);
@@ -206,22 +207,10 @@ describe("issue (S12.5 items 3, 4, 5, 13)", () => {
       payer: { name: "Kim" },
       lineDescriptions: preview.lines.map((l) => l.description),
     };
-    const cases: [unknown, number, string][] = [
-      [{ ...base, payer: { name: "  " } }, 400, "invalid_payer"],
-      [{ ...base, payer: { name: "x".repeat(81) } }, 400, "invalid_payer"],
-      [{ ...base, payer: { name: "Kim", address: "a\nb\nc\nd" } }, 400, "invalid_payer"],
-      [
-        { ...base, payer: { name: "Kim", personnummer: "19811218-9875" } },
-        400,
-        "personnummer_invalid",
-      ],
-      [{ ...base, lineDescriptions: [] }, 400, "invalid_lines"],
-      [{ ...base, lineDescriptions: [...base.lineDescriptions, "extra"] }, 400, "invalid_lines"],
-      [
-        { ...base, lineDescriptions: base.lineDescriptions.map(() => "x".repeat(121)) },
-        400,
-        "invalid_lines",
-      ],
+    const memberCases: [unknown, number, string][] = [
+      [{ ...base, payer: { address: "a\nb\nc\nd" } }, 400, "invalid_payer"],
+      [{ ...base, payer: { personnummer: "19811218-9875" } }, 400, "personnummer_invalid"],
+      [{ ...base, kind: "club_year", key: "2026" }, 400, "invalid_period"],
       [{ ...base, kind: "decade" }, 400, "invalid_period"],
       [{ ...base, kind: "term", key: "t-unknown" }, 400, "invalid_period"],
       [{ ...base, previewHash: "0".repeat(64) }, 409, "preview_stale"],
@@ -229,11 +218,41 @@ describe("issue (S12.5 items 3, 4, 5, 13)", () => {
       [{ ...base, lineDescriptions: "x" }, 400, "invalid_body"],
       [{ ...base, previewHash: 7 }, 400, "invalid_body"],
     ];
-    for (const [body, status, error] of cases) {
+    for (const [body, status, error] of memberCases) {
       const res = await h.post("/me/receipts", body, m);
       expect([res.status, await res.json()]).toEqual([status, { error }]);
     }
+    const adminCases: [unknown, number, string][] = [
+      [{ ...base, payer: { name: "  " } }, 400, "invalid_payer"],
+      [{ ...base, payer: { name: "x".repeat(81) } }, 400, "invalid_payer"],
+      [{ ...base, lineDescriptions: [] }, 400, "invalid_lines"],
+      [{ ...base, lineDescriptions: [...base.lineDescriptions, "extra"] }, 400, "invalid_lines"],
+      [
+        { ...base, lineDescriptions: base.lineDescriptions.map(() => "x".repeat(121)) },
+        400,
+        "invalid_lines",
+      ],
+    ];
+    for (const [body, status, error] of adminCases) {
+      const res = await h.post(`/admin/members/${m.id}/receipts`, body, h.admin);
+      expect([res.status, await res.json()]).toEqual([status, { error }]);
+    }
     expect(await h.lastSeq(2027)).toBe(0);
+
+    // Member can omit payer.name and lineDescriptions completely; admin can customize both.
+    const adminOk = await h.post(
+      `/admin/members/${m.id}/receipts`,
+      {
+        ...base,
+        payer: { name: "  Parent Pay  ", address: null, personnummer: null },
+        lineDescriptions: preview.lines.map((_l, i) => `  Admin Rad ${String(i + 1)}  `),
+      },
+      h.admin,
+    );
+    expect(adminOk.status).toBe(201);
+    const adminSnap = await adminOk.json<ReceiptSnapshot>();
+    expect(adminSnap.payer.name).toBe("Parent Pay");
+    expect(adminSnap.lines.map((l) => l.description)).toEqual(["Admin Rad 1", "Admin Rad 2"]);
   });
 });
 
@@ -296,19 +315,22 @@ describe("reissue, void and non-active reads (S12.5 items 9, 10, 17, 18)", () =>
     const oldEntries = await h.entriesOf(old.id);
 
     h.clock.advance(3_600_000);
+    // Member reissue locks payer.name to member.displayName and preserves frozen line descriptions.
     const res = await h.post(
       `/me/receipts/${old.id}/reissue`,
-      reissueBody(old, "Kim", PNR_SHORT),
+      reissueBody(old, "Someone Else", PNR_SHORT),
       m,
     );
     expect(res.status).toBe(201);
     const fresh = await res.json<ReceiptSnapshot>();
     expect(fresh.number).toBe("20270002");
     expect(fresh.id).not.toBe(old.id);
-    expect(fresh.payer).toEqual({ name: "Kim", address: "Ny gata 2", personnummer: PNR_LONG });
-    expect(fresh.lines).toEqual(
-      old.lines.map((l) => ({ ...l, description: `${l.description} (rättad)` })),
-    );
+    expect(fresh.payer).toEqual({
+      name: m.displayName,
+      address: "Ny gata 2",
+      personnummer: PNR_LONG,
+    });
+    expect(fresh.lines).toEqual(old.lines);
     expect(fresh.totalSek).toBe(old.totalSek);
     expect(fresh.periodLabel).toBe(old.periodLabel);
 
@@ -346,29 +368,42 @@ describe("reissue, void and non-active reads (S12.5 items 9, 10, 17, 18)", () =>
     ]);
   });
 
-  it("9: reissue validates the new payer and line text like issue", async () => {
+  it("9: reissue validates the new payer and line text (member vs admin)", async () => {
     const m = await h.member();
     await h.paid(m, [100]);
     const old = await h.issueOk(m);
-    const cases: [unknown, string][] = [
+    const memberBad = await h.post(
+      `/me/receipts/${old.id}/reissue`,
+      { payer: { personnummer: "123" } },
+      m,
+    );
+    expect([memberBad.status, await memberBad.json()]).toEqual([
+      400,
+      { error: "personnummer_invalid" },
+    ]);
+    const adminCases: [unknown, string][] = [
       [{ ...reissueBody(old), lineDescriptions: [] }, "invalid_lines"],
       [{ ...reissueBody(old), payer: { name: "" } }, "invalid_payer"],
       [{ ...reissueBody(old), payer: { name: "K", personnummer: "123" } }, "personnummer_invalid"],
     ];
-    for (const [body, error] of cases) {
-      const res = await h.post(`/me/receipts/${old.id}/reissue`, body, m);
+    for (const [body, error] of adminCases) {
+      const res = await h.post(`/admin/receipts/${old.id}/reissue`, body, h.admin);
       expect([res.status, await res.json()]).toEqual([400, { error }]);
     }
     expect((await h.receiptRow(old.id)).status).toBe("active");
   });
 
-  it("9: an admin reissues anyone's receipt", async () => {
+  it("9: an admin reissues anyone's receipt with custom payer name and line descriptions", async () => {
     const m = await h.member();
     await h.paid(m, [100]);
     const old = await h.issueOk(m);
     const res = await h.post(`/admin/receipts/${old.id}/reissue`, reissueBody(old), h.admin);
     expect(res.status).toBe(201);
     const fresh = await res.json<ReceiptSnapshot>();
+    expect(fresh.payer.name).toBe("Kim Fixed");
+    expect(fresh.lines).toEqual(
+      old.lines.map((l) => ({ ...l, description: `${l.description} (rättad)` })),
+    );
     expect(await h.receiptRow(fresh.id)).toMatchObject({ issuedBy: h.admin.id, memberId: m.id });
     expect(await h.receiptRow(old.id)).toMatchObject({
       status: "replaced",
@@ -722,7 +757,37 @@ describe("printable text (integrator rule: unprintable_text)", () => {
       payer: { name: "Åsa Öberg-Ñúñez" },
       lineDescriptions: preview.lines.map((l) => l.description),
     };
-    const cases: [unknown, string][] = [
+    // Member address unprintable → 400
+    const badAddr = await h.post("/me/receipts", { ...base, payer: { address: "Gatan → 1" } }, m);
+    expect([badAddr.status, await badAddr.json()]).toEqual([
+      400,
+      { error: "unprintable_text", field: "payer.address" },
+    ]);
+    // Member with unprintable profile displayName → 409 guiding them to Profile
+    const badNameMember = await h.member({ displayName: "Kim 😀" });
+    await h.paid(badNameMember, [100]);
+    const badPreview = await h.preview(badNameMember);
+    const badProfile = await h.post(
+      "/me/receipts",
+      {
+        kind: "calendar_year",
+        key: "2027",
+        previewHash: badPreview.previewHash,
+        payer: {},
+      },
+      badNameMember,
+    );
+    expect([badProfile.status, await badProfile.json()]).toEqual([
+      409,
+      {
+        error: "unprintable_text",
+        field: "payer.name",
+        message: "Your profile name can't be printed on a receipt. Update it in Profile first.",
+      },
+    ]);
+
+    // Admin issue & reissue validate name, address and line descriptions (400).
+    const adminCases: [unknown, string][] = [
       [{ ...base, payer: { name: "Kim 😀" } }, "payer.name"],
       [{ ...base, payer: { name: "Kim", address: "Gatan → 1" } }, "payer.address"],
       [
@@ -734,25 +799,25 @@ describe("printable text (integrator rule: unprintable_text)", () => {
         "lineDescriptions[1]",
       ],
     ];
-    for (const [body, field] of cases) {
-      const res = await h.post("/me/receipts", body, m);
+    for (const [body, field] of adminCases) {
+      const res = await h.post(`/admin/members/${m.id}/receipts`, body, h.admin);
       expect([res.status, await res.json()]).toEqual([400, { error: "unprintable_text", field }]);
     }
     expect(await h.lastSeq(2027)).toBe(0);
 
     // Latin-1/Extended-A names, en dashes and curly quotes are fine.
     const ok = await h.post(
-      "/me/receipts",
+      `/admin/members/${m.id}/receipts`,
       { ...base, lineDescriptions: base.lineDescriptions.map((d) => `${d} – “ok”`) },
-      m,
+      h.admin,
     );
     expect(ok.status).toBe(201);
     const snap = await ok.json<ReceiptSnapshot>();
 
     const reissue = await h.post(
-      `/me/receipts/${snap.id}/reissue`,
+      `/admin/receipts/${snap.id}/reissue`,
       { payer: { name: "Kim ☃" }, lineDescriptions: snap.lines.map((l) => l.description) },
-      m,
+      h.admin,
     );
     expect([reissue.status, await reissue.json()]).toEqual([
       400,
@@ -777,6 +842,8 @@ describe("unprintable label, recipient and default lines (review of #234, fix 4;
   const RECIPIENT_MESSAGE =
     "The club's receipt details can't be printed. An admin can fix them in Settings under Receipt Details.";
   const LINE_MESSAGE = "This line's text can't be printed. Edit it on the issue sheet.";
+  const MEMBER_LINE_MESSAGE =
+    "An item description can't be printed on a receipt. Ask an admin to issue it.";
 
   it("a term named `Sommar 🏸 2027` gives 409 at preview and issue; no number is used", async () => {
     await h.t.db.insert(term).values({
@@ -817,16 +884,26 @@ describe("unprintable label, recipient and default lines (review of #234, fix 4;
     expect(issue.status).toBe(409);
     expect(await h.lastSeq(2027)).toBe(0);
 
-    // The calendar-year statement prints, but its default line carries the term name: sent
-    // back unchanged it is refused with "edit it" guidance; edited, it issues and draws.
+    // The calendar-year statement prints, but its default line carries the term name:
+    // member gets 409 asking an admin to issue; admin gets 409 "edit it" when unchanged and succeeds when edited.
     expect(cal.periodLabel).toBe("Kalenderår 2027");
     expect(cal.lines[0]?.description).toContain("🏸");
-    const { res: dflt } = await h.issue(m);
-    expect([dflt.status, await dflt.json()]).toEqual([
+    const { res: memberDflt } = await h.issue(m);
+    expect([memberDflt.status, await memberDflt.json()]).toEqual([
+      409,
+      { error: "unprintable_text", field: "lineDescriptions[0]", message: MEMBER_LINE_MESSAGE },
+    ]);
+    const { res: adminDflt } = await h.issue(h.admin, {
+      base: `/admin/members/${m.id}/receipts`,
+    });
+    expect([adminDflt.status, await adminDflt.json()]).toEqual([
       409,
       { error: "unprintable_text", field: "lineDescriptions[0]", message: LINE_MESSAGE },
     ]);
-    const snap = await h.issueOk(m, { descriptions: cal.lines.map(() => "Terminsavgift") });
+    const snap = await h.issueOk(h.admin, {
+      base: `/admin/members/${m.id}/receipts`,
+      descriptions: cal.lines.map(() => "Terminsavgift"),
+    });
     const pdf = await drawReceiptPdf(snap, { loadAssets: loadAssetsFromDisk });
     expect(new TextDecoder().decode(pdf.slice(0, 5))).toBe("%PDF-");
   });
@@ -909,15 +986,20 @@ describe("unprintable label, recipient and default lines (review of #234, fix 4;
     } finally {
       await h.t.db.execute(sql`ALTER TABLE receipt ENABLE TRIGGER receipt_immutable`);
     }
-    const line = await h.post(`/me/receipts/${snap.id}/reissue`, body, m);
-    expect([line.status, await line.json()]).toEqual([
+    const memberLine = await h.post(`/me/receipts/${snap.id}/reissue`, body, m);
+    expect([memberLine.status, await memberLine.json()]).toEqual([
+      409,
+      { error: "unprintable_text", field: "lineDescriptions[0]", message: MEMBER_LINE_MESSAGE },
+    ]);
+    const adminLine = await h.post(`/admin/receipts/${snap.id}/reissue`, body, h.admin);
+    expect([adminLine.status, await adminLine.json()]).toEqual([
       409,
       { error: "unprintable_text", field: "lineDescriptions[0]", message: LINE_MESSAGE },
     ]);
     const edited = await h.post(
-      `/me/receipts/${snap.id}/reissue`,
+      `/admin/receipts/${snap.id}/reissue`,
       { ...body, lineDescriptions: ["Avgift"] },
-      m,
+      h.admin,
     );
     expect(edited.status).toBe(201);
   });

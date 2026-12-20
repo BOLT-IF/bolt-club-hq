@@ -208,12 +208,8 @@ describe("buildBulkPeriodOptions", () => {
     expect(options[2]?.slugSource).toBe("Summer Camp 2025");
   });
 
-  it("derives deduplicated club years from terms plus current/previous club year", () => {
-    const options = buildBulkPeriodOptions(TERMS, "club_year", now);
-    // now = 2027-02 (spring 2027) -> current clubYear = 2026, prev = 2025; t_custom -> 2024
-    expect(options.map((o) => o.ref.key)).toEqual(["2026", "2025", "2024"]);
-    expect(options[0]?.label).toBe("Club Year 2026/27");
-    expect(options[0]?.slugSource).toBe("Verksamhetsår 2026/27");
+  it("returns empty list for retired club_year kind", () => {
+    expect(buildBulkPeriodOptions(TERMS, "club_year", now)).toEqual([]);
   });
 
   it("builds last 3 Stockholm calendar years", () => {
@@ -243,8 +239,8 @@ describe("bulkReceiptIdempotencyKey", () => {
     expect(bulkReceiptIdempotencyKey({ kind: "term", key: "t1" }, "m42")).toBe(
       "bulk-receipt:term:t1:m42",
     );
-    expect(bulkReceiptIdempotencyKey({ kind: "club_year", key: "2026" }, "m9")).toBe(
-      "bulk-receipt:club_year:2026:m9",
+    expect(bulkReceiptIdempotencyKey({ kind: "calendar_year", key: "2027" }, "m9")).toBe(
+      "bulk-receipt:calendar_year:2027:m9",
     );
   });
 });

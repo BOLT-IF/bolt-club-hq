@@ -34,6 +34,8 @@ export interface PayerFieldsProps {
   /** Show errors even if the field was not blurred (after a failed submit). */
   readonly showErrors?: boolean;
   readonly personnummerRef?: Ref<HTMLInputElement>;
+  /** Lock Name to the member's profile display name (member issue/reissue). */
+  readonly readOnlyName?: boolean;
   /** Omit to hide the "Remember on This Device" toggle. */
   readonly remember?: { readonly checked: boolean; readonly onChange: (checked: boolean) => void };
 }
@@ -45,6 +47,7 @@ export function PayerFields({
   validatePersonnummer,
   showErrors = false,
   personnummerRef,
+  readOnlyName = false,
   remember,
 }: PayerFieldsProps) {
   const uid = useId();
@@ -63,30 +66,42 @@ export function PayerFields({
   return (
     <div className="bcq-card bcq-rcpt-payer">
       <div className="bcq-rcpt-field">
-        <label className="bcq-rcpt-label" htmlFor={`${uid}-name`}>
-          Name
-        </label>
-        <input
-          id={`${uid}-name`}
-          type="text"
-          className="bcq-rcpt-input"
-          value={values.name}
-          maxLength={MAX_NAME}
-          autoComplete="name"
-          required
-          aria-required="true"
-          aria-invalid={nameError ? "true" : undefined}
-          aria-describedby={nameError ? nameErrorId : undefined}
-          onChange={(event) => {
-            setNameDirty(true);
-            onChange({ ...values, name: event.target.value });
-          }}
-        />
-        {nameError ? (
-          <p id={nameErrorId} className="bcq-rcpt-error" role="alert">
-            Enter a name (1–80 characters).
-          </p>
-        ) : null}
+        {readOnlyName ? (
+          <>
+            <span className="bcq-rcpt-label">Name</span>
+            <div className="bcq-rcpt-static-value">{values.name}</div>
+            <p className="bcq-rcpt-helper bcq-rcpt-helper--flush">
+              Uses your profile name. Update it in Profile if needed.
+            </p>
+          </>
+        ) : (
+          <>
+            <label className="bcq-rcpt-label" htmlFor={`${uid}-name`}>
+              Name
+            </label>
+            <input
+              id={`${uid}-name`}
+              type="text"
+              className="bcq-rcpt-input"
+              value={values.name}
+              maxLength={MAX_NAME}
+              autoComplete="name"
+              required
+              aria-required="true"
+              aria-invalid={nameError ? "true" : undefined}
+              aria-describedby={nameError ? nameErrorId : undefined}
+              onChange={(event) => {
+                setNameDirty(true);
+                onChange({ ...values, name: event.target.value });
+              }}
+            />
+            {nameError ? (
+              <p id={nameErrorId} className="bcq-rcpt-error" role="alert">
+                Enter a name (1–80 characters).
+              </p>
+            ) : null}
+          </>
+        )}
       </div>
 
       <div className="bcq-rcpt-field">

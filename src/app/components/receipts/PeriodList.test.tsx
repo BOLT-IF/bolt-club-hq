@@ -10,26 +10,23 @@ import { expectAxeClean } from "./test-utils";
 afterEach(cleanup);
 
 describe("PeriodKindTabs", () => {
-  it("shows the three kinds as a 44px segmented control and reports changes", () => {
+  it("shows Term and Calendar Year as a 44px segmented control and reports changes", () => {
     const onChange = vi.fn();
-    render(<PeriodKindTabs value="calendar_year" onChange={onChange} />);
+    render(<PeriodKindTabs value="term" onChange={onChange} />);
     const group = screen.getByRole("radiogroup", { name: "Period Type" });
     const radios = within(group).getAllByRole("radio");
     expect(radios.map((r) => (r as HTMLInputElement).labels?.[0]?.textContent)).toEqual([
       "Term",
-      "Club Year",
       "Calendar Year",
     ]);
-    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Calendar Year" }).checked).toBe(
-      true,
-    );
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Term" }).checked).toBe(true);
     for (const r of radios) {
       expect((r as HTMLInputElement).labels?.[0]?.classList.contains("bcq-rcpt-seg__label")).toBe(
         true,
       );
     }
-    fireEvent.click(screen.getByRole("radio", { name: "Club Year" }));
-    expect(onChange).toHaveBeenCalledWith("club_year");
+    fireEvent.click(screen.getByRole("radio", { name: "Calendar Year" }));
+    expect(onChange).toHaveBeenCalledWith("calendar_year");
   });
 });
 

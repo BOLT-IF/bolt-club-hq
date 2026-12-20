@@ -6,7 +6,6 @@ import "./receipts.css";
 
 const KINDS: readonly { readonly kind: ReceiptPeriodKind; readonly label: string }[] = [
   { kind: "term", label: "Term" },
-  { kind: "club_year", label: "Club Year" },
   { kind: "calendar_year", label: "Calendar Year" },
 ];
 
@@ -15,7 +14,7 @@ export interface PeriodKindTabsProps {
   readonly onChange: (kind: ReceiptPeriodKind) => void;
 }
 
-/** Segmented control (3 chips, 44px) for choosing what kind of period to receipt. */
+/** Segmented control (2 chips, 44px) for choosing what kind of period to receipt. */
 export function PeriodKindTabs({ value, onChange }: PeriodKindTabsProps) {
   const name = useId();
   return (

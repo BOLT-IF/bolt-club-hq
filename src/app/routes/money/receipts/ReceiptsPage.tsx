@@ -51,9 +51,11 @@ interface IssueState {
 }
 
 function defaultPeriodKind(periods: readonly ReceiptPeriodOption[]): ReceiptPeriodKind {
-  return periods.some((p) => p.ref.kind === "calendar_year" && p.availableCount > 0)
-    ? "calendar_year"
-    : "term";
+  if (periods.some((p) => p.ref.kind === "term" && p.availableCount > 0)) return "term";
+  if (periods.some((p) => p.ref.kind === "calendar_year" && p.availableCount > 0)) {
+    return "calendar_year";
+  }
+  return "term";
 }
 
 function isOffline(): boolean {
@@ -69,6 +71,7 @@ export function ReceiptsPage() {
 
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [memberId, setMemberId] = useState<string | null>(null);
+  const [memberName, setMemberName] = useState<string | null>(null);
   const [selectedKind, setSelectedKind] = useState<ReceiptPeriodKind | null>(null);
   const [issueState, setIssueState] = useState<IssueState | null>(null);
   const [activeReceipt, setActiveReceipt] = useState<ReceiptSnapshot | null>(null);
@@ -101,13 +104,15 @@ export function ReceiptsPage() {
     return Promise.all([
       fetchMyReceiptPeriods(signal),
       fetchMyReceipts(signal),
-      apiFetch<{ id: string }>("/me", { signal, redirectOnUnauthorized: false })
-        .then((me) => me.id)
-        .catch(() => null),
+      apiFetch<{ id: string; displayName?: string }>("/me", {
+        signal,
+        redirectOnUnauthorized: false,
+      }).catch(() => null),
     ])
-      .then(([periods, receipts, resolvedId]) => {
+      .then(([periods, receipts, me]) => {
         if (signal.aborted || seq !== loadSeqRef.current || !mountedRef.current) return;
-        setMemberId(resolvedId ?? receipts[0]?.memberId ?? null);
+        setMemberId(me?.id ?? receipts[0]?.memberId ?? null);
+        setMemberName(me?.displayName ?? null);
         setState({ status: "ready", periods, receipts });
         setSelectedKind((current) => current ?? defaultPeriodKind(periods));
       })
@@ -216,8 +221,10 @@ export function ReceiptsPage() {
             kind: preview.ref.kind,
             key: preview.ref.key,
             previewHash: preview.previewHash,
-            payer: values.payer,
-            lineDescriptions: values.descriptions,
+            payer: {
+              address: values.payer.address,
+              personnummer: values.payer.personnummer,
+            },
           },
           issueKeyRef.current,
         );
@@ -270,8 +277,10 @@ export function ReceiptsPage() {
         const snapshot = await reissueMyReceipt(
           reissueReceipt.id,
           {
-            payer: values.payer,
-            lineDescriptions: values.descriptions,
+            payer: {
+              address: values.payer.address,
+              personnummer: values.payer.personnummer,
+            },
           },
           reissueKeyRef.current,
         );
@@ -383,6 +392,7 @@ export function ReceiptsPage() {
           validatePersonnummer={validatePersonnummer}
           rememberPayer
           memberId={memberId}
+          readOnlyDetails
           onSubmit={submitIssue}
           onClose={() => {
             setIssueState(null);
@@ -410,9 +420,13 @@ export function ReceiptsPage() {
           receiptNumber={reissueReceipt.number}
           periodLabel={periodLabelForUi(reissueReceipt.periodLabel)}
           lines={reissueReceipt.lines}
-          initialPayer={reissueReceipt.payer}
+          initialPayer={{
+            ...reissueReceipt.payer,
+            name: memberName ?? reissueReceipt.payer.name,
+          }}
           validatePersonnummer={validatePersonnummer}
           rememberPayer={false}
+          readOnlyDetails
           onSubmit={submitReissue}
           onClose={() => {
             setReissueReceipt(null);

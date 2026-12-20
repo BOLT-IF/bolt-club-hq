@@ -7,9 +7,22 @@ import {
   withinCashFromIndex,
 } from "../../domain/receipts";
 import { makeLedger } from "../../domain/receipts/test-fixtures";
-import { jsonBody, parseVoidReason, Refused, respond } from "./http";
+import {
+  jsonBody,
+  parseIssueBody,
+  parseReissueBody,
+  parseVoidReason,
+  Refused,
+  respond,
+} from "./http";
 import { ReceiptWriteError } from "./service";
-import { printablePeriodLabel, printableRecipient } from "./validate";
+import {
+  printableLines,
+  printablePeriodLabel,
+  printableRecipient,
+  UNPRINTABLE_MESSAGES,
+  validPayer,
+} from "./validate";
 import type { AppEnv } from "../types";
 
 const RECIPIENT = {
@@ -113,5 +126,62 @@ describe("receipts hardening (unit)", () => {
     );
     expect(rA.needsReview).toBe(true);
     expect(rBC.needsReview).toBe(false);
+  });
+
+  it("member request parsing allows omitted payer.name and lineDescriptions while admin requires both", () => {
+    expect(
+      parseIssueBody(
+        {
+          kind: "term",
+          key: "t1",
+          previewHash: "abc",
+          payer: { address: "Storgatan 1", personnummer: null },
+        },
+        false,
+      ),
+    ).toEqual({
+      kind: "term",
+      key: "t1",
+      previewHash: "abc",
+      payer: { name: "", address: "Storgatan 1", personnummer: null },
+      lineDescriptions: undefined,
+    });
+    expect(parseReissueBody({ payer: { address: null } }, false)).toEqual({
+      payer: { name: "", address: null, personnummer: null },
+      lineDescriptions: undefined,
+    });
+    expect(() =>
+      parseIssueBody(
+        { kind: "term", key: "t1", previewHash: "abc", payer: { address: "Storgatan 1" } },
+        true,
+      ),
+    ).toThrow(Refused);
+  });
+
+  it("validPayer(lockedName) and printableLines return 409 unprintable_text with actionable guidance", () => {
+    try {
+      validPayer({ name: "Kim 😀", address: null, personnummer: null }, "2027-03-01", {
+        lockedName: true,
+      });
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(Refused);
+      expect((error as Refused).status).toBe(409);
+      expect((error as Refused).extra).toEqual({
+        field: "payer.name",
+        message: UNPRINTABLE_MESSAGES.memberName,
+      });
+    }
+    try {
+      printableLines([{ description: "Avgift 🏸", unitPriceSek: 100, quantity: 1, sumSek: 100 }]);
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(Refused);
+      expect((error as Refused).status).toBe(409);
+      expect((error as Refused).extra).toEqual({
+        field: "lineDescriptions[0]",
+        message: UNPRINTABLE_MESSAGES.memberLine,
+      });
+    }
   });
 });

@@ -72,9 +72,9 @@ Plan §6, mounted at `/api/v1` by `routes.ts` (auto-registered). Files:
 | `GET /me/receipts` | member | `{ receipts: ReceiptListItem[] }`, active first, then replaced/voided, newest first | — |
 | `GET /me/receipts/periods` | member | `{ periods: ReceiptPeriodOption[] }`, last 3 Stockholm years | — |
 | `GET /me/receipts/preview?kind=&key=` | member | `ReceiptPreview` | 400 `invalid_period`, 409 `nothing_to_receipt`, 409 `unprintable_text` (`periodLabel`, `recipient.*`) |
-| `POST /me/receipts` | member + key | 201 `ReceiptSnapshot` | see "Issue errors" (includes 409 `over_cash`) |
+| `POST /me/receipts` | member + key | 201 `ReceiptSnapshot` (locks `payer.name` to `member.displayName` and keeps canonical lines) | see "Issue errors" (includes 409 `over_cash`) |
 | `GET /me/receipts/:id` | member | `ReceiptSnapshot` (active only) | 404; 410 `receipt_not_active` with `{ status, replacedById, replacedByNumber, voidReason }` and never lines, payer or recipient (⚑4) |
-| `POST /me/receipts/:id/reissue` | member + key | 201 new `ReceiptSnapshot` | 404, 409 `not_active`, 409 `over_cash`, payer/line errors |
+| `POST /me/receipts/:id/reissue` | member + key | 201 new `ReceiptSnapshot` (locks `payer.name` to current `member.displayName`, keeps frozen lines; updates address/personnummer) | 404, 409 `not_active`, 409 `over_cash`, payer/line errors |
 | `GET /admin/receipts?status=&q=&kind=&key=` | admin | `{ receipts, needsReviewCount }`; needs review first, then active, then the rest. `needsReviewCount` is club-wide whatever the filter | 400 `invalid_status`, 400 `invalid_kind` |
 | `GET /admin/receipts/:id` | admin | `AdminReceiptView` in any status; `stateHash` and `reviewDetail` only while active | 404 |
 | `GET /admin/members/:memberId/receipts/periods` | admin | as the member route | 404 `member_not_found` |
@@ -94,8 +94,8 @@ Plan §6, mounted at `/api/v1` by `routes.ts` (auto-registered). Files:
 7. 409 `preview_stale` (hash differs);
 8. 409 `nothing_to_receipt`;
 9. 409 `over_cash` (active receipts plus this one would exceed the cash paid);
-10. 400 `invalid_lines` (count ≠ preview lines, or a description outside 1–120 characters); for a line, 409 `unprintable_text` if it is the unchanged default, 400 if the issuer typed it;
-11. 400 `invalid_payer` / `personnummer_invalid`, then 400 `unprintable_text` for the payer;
+10. 400 `invalid_lines` (admin routes: count ≠ preview lines, or a description outside 1–120 characters); for a line, 409 `unprintable_text` if it is an unprintable server/frozen line (on member routes, tells the member to ask an admin; on admin routes, tells the admin to edit it), 400 if an admin typed it;
+11. 400 `invalid_payer` / `personnummer_invalid`, then `unprintable_text` for the payer (400 on editable fields; 409 on member `payer.name` guiding them to Profile);
 12. 409 `receipt_details_missing` (blank `orgName` or `orgNr` in settings);
 13. 409 `preview_stale` again, if a concurrent issue took an entry; 409 `retry` on a database deadlock or serialization failure (nothing written, try again);
 14. 409 `receipt_sequence_exhausted` (past 9999 in a year).

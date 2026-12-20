@@ -747,7 +747,7 @@ describe("BulkReceiptsPage", () => {
     expect(previewSignal?.aborted).toBe(true);
   });
 
-  it("preserves selected club_year period when resizing across 768px", async () => {
+  it("preserves selected calendar_year period when resizing across 768px", async () => {
     let listeners: Array<() => void> = [];
     let isWide = true;
     Object.defineProperty(window, "matchMedia", {
@@ -803,9 +803,10 @@ describe("BulkReceiptsPage", () => {
       const { act } = await import("@testing-library/react");
       renderPage();
       await screen.findByRole("combobox", { name: "Period" });
-      fireEvent.click(screen.getByRole("radio", { name: "Club Year" }));
+      fireEvent.click(screen.getByRole("radio", { name: "Calendar Year" }));
       const select = screen.getByRole<HTMLSelectElement>("combobox", { name: "Period" });
-      expect(select.value).toBe("2026");
+      const selectedYear = select.value;
+      expect(selectedYear).toMatch(/^\d{4}$/);
 
       // Shrink below 768px then widen back above 768px
       act(() => {
@@ -819,9 +820,9 @@ describe("BulkReceiptsPage", () => {
         for (const cb of listeners) cb();
       });
       const restored = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Period" });
-      expect(restored.value).toBe("2026");
+      expect(restored.value).toBe(selectedYear);
 
-      // Proceed to ZIP and verify filename uses the preserved club year
+      // Proceed to ZIP and verify filename uses the preserved calendar year
       fireEvent.click(screen.getByRole("button", { name: "Continue" }));
       fireEvent.click(await screen.findByRole("button", { name: "Continue to Review" }));
       fireEvent.click(await screen.findByRole("button", { name: "Issue 1 Receipt" }));
@@ -830,7 +831,7 @@ describe("BulkReceiptsPage", () => {
       );
       fireEvent.click(await screen.findByRole("button", { name: "Download ZIP" }));
       await waitFor(() => {
-        expect(capturedFilename).toBe("kvitton-verksamhetsar-2026-27.zip");
+        expect(capturedFilename).toBe(`kvitton-kalenderar-${selectedYear}.zip`);
       });
     } finally {
       createUrlSpy.mockRestore();

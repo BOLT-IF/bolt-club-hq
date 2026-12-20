@@ -659,12 +659,15 @@ describe("IssueForMemberSheet", () => {
 
     renderWith(<IssueForMemberSheet open memberId="m2" memberName="Bo Berg" onClose={vi.fn()} />);
 
-    // Default tab is Calendar Year when any is available
-    const calTab = await screen.findByRole("radio", { name: "Calendar Year" });
-    expect((calTab as HTMLInputElement).checked).toBe(true);
+    // Default tab is Term when any term is available
+    const termTab = await screen.findByRole("radio", { name: "Term" });
+    expect((termTab as HTMLInputElement).checked).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: /2027/ }));
-    const issueDialog = await screen.findByRole("dialog", { name: "Receipt for 2027" });
+    fireEvent.click(screen.getByRole("button", { name: /Spring 2027/ }));
+    const issueDialog = await screen.findByRole("dialog", { name: "Receipt for Spring 2027" });
+    // Admins keep editable Name and Line descriptions.
+    expect(within(issueDialog).getByLabelText("Name")).toBeTruthy();
+    expect(within(issueDialog).getByLabelText("Line 1 Description")).toBeTruthy();
     const addressInput = within(issueDialog).getByLabelText<HTMLTextAreaElement>(/address/i);
     expect(addressInput.value).toBe("");
 
@@ -724,8 +727,8 @@ describe("IssueForMemberSheet", () => {
     });
 
     renderWith(<IssueForMemberSheet open memberId="m2" memberName="Bo Berg" onClose={vi.fn()} />);
-    fireEvent.click(await screen.findByRole("button", { name: /2027/ }));
-    const issueDialog = await screen.findByRole("dialog", { name: "Receipt for 2027" });
+    fireEvent.click(await screen.findByRole("button", { name: /Spring 2027/ }));
+    const issueDialog = await screen.findByRole("dialog", { name: "Receipt for Spring 2027" });
     fireEvent.click(within(issueDialog).getByRole("button", { name: "Issue Receipt" }));
 
     expect(await screen.findByRole("dialog", { name: "Receipt for Bo Berg" })).toBeTruthy();
@@ -754,8 +757,8 @@ describe("IssueForMemberSheet", () => {
     });
 
     renderWith(<IssueForMemberSheet open memberId="m2" memberName="Bo Berg" onClose={onClose} />);
-    fireEvent.click(await screen.findByRole("button", { name: /2027/ }));
-    const issueDialog = await screen.findByRole("dialog", { name: "Receipt for 2027" });
+    fireEvent.click(await screen.findByRole("button", { name: /Spring 2027/ }));
+    const issueDialog = await screen.findByRole("dialog", { name: "Receipt for Spring 2027" });
     fireEvent.click(within(issueDialog).getByRole("button", { name: "Issue Receipt" }));
     expect(await screen.findByText("This receipt is no longer valid.")).toBeTruthy();
     expect(onClose).toHaveBeenCalled();

@@ -68,14 +68,6 @@ const PERIODS: ReceiptPeriodOption[] = [
     excluded: { unpaidCount: 1, unpaidSek: 120, partlyPaidCount: 0 },
   },
   {
-    ref: { kind: "club_year", key: "2026" },
-    label: "Club Year 2026/27",
-    availableCount: 3,
-    availableSek: 1440,
-    alreadyOnReceipts: [],
-    excluded: { unpaidCount: 1, unpaidSek: 120, partlyPaidCount: 1 },
-  },
-  {
     ref: { kind: "calendar_year", key: "2027" },
     label: "2027",
     availableCount: 2,
@@ -94,8 +86,8 @@ const PERIODS: ReceiptPeriodOption[] = [
 ];
 
 const PREVIEW: ReceiptPreview = {
-  ref: { kind: "calendar_year", key: "2027" },
-  periodLabel: "Kalenderår 2027",
+  ref: { kind: "term", key: "term_spring_2027" },
+  periodLabel: "Vårtermin 2027",
   lines: [
     {
       description: "Terminsavgift för badmintonspel, Vårtermin 2027",
@@ -295,7 +287,7 @@ describe("member receipts screen (/money/receipts)", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("loads periods and receipts, defaults to Calendar Year when available, sums ExcludedNote without kr, and never calls usePreparedPdf on list view", async () => {
+  it("loads periods and receipts, defaults to Term when available, sums ExcludedNote without kr, and never calls usePreparedPdf on list view", async () => {
     const fetchMock = vi.fn((url: string) => {
       if (url === "/api/v1/me/receipts/periods") return Promise.resolve(json({ periods: PERIODS }));
       if (url === "/api/v1/me/receipts") {
@@ -310,30 +302,30 @@ describe("member receipts screen (/money/receipts)", () => {
 
     expect(await screen.findByText("Get a Receipt")).toBeTruthy();
     expect(screen.getByText("Your Receipts")).toBeTruthy();
-    // Calendar Year radio is default because it has availableCount > 0.
-    const calRadio = screen.getByRole<HTMLInputElement>("radio", { name: "Calendar Year" });
-    expect(calRadio.checked).toBe(true);
+    // Term radio is default because it has availableCount > 0; Club Year is not offered.
+    const termRadio = screen.getByRole<HTMLInputElement>("radio", { name: "Term" });
+    expect(termRadio.checked).toBe(true);
+    expect(screen.queryByRole("radio", { name: "Club Year" })).toBeNull();
 
-    // ExcludedNote sums unpaid + partly paid across Calendar Year periods: (1+1) + (0+0) = 2.
-    expect(
-      screen.getByText("2 items aren't fully paid yet, so they can't go on a receipt."),
-    ).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Open Money" }).getAttribute("href")).toBe("/money");
-    // No kronor amount in ExcludedNote.
-    const noteEl = screen.getByText(/aren't fully paid yet/);
-    expect(noteEl.textContent).not.toMatch(/kr/);
-
-    // Switching to Term shows Term excluded count: 1 item singular.
-    fireEvent.click(screen.getByRole("radio", { name: "Term" }));
+    // ExcludedNote on Term: 1 item singular, no kronor.
     expect(
       screen.getByText("1 item isn't fully paid yet, so it can't go on a receipt."),
+    ).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open Money" }).getAttribute("href")).toBe("/money");
+    const noteEl = screen.getByText(/isn't fully paid yet/);
+    expect(noteEl.textContent).not.toMatch(/kr/);
+
+    // Switching to Calendar Year sums unpaid + partly paid across Calendar Year periods: (1+1) + (0+0) = 2.
+    fireEvent.click(screen.getByRole("radio", { name: "Calendar Year" }));
+    expect(
+      screen.getByText("2 items aren't fully paid yet, so they can't go on a receipt."),
     ).toBeTruthy();
 
     // PDF engine hook must NOT be called just from viewing the receipts list.
     expect(pdfMocks.usePreparedPdf).not.toHaveBeenCalled();
   });
 
-  it("defaults to Term when Calendar Year has no available items", async () => {
+  it("falls back to Calendar Year when Term has no available items but Calendar Year does", async () => {
     const periods: ReceiptPeriodOption[] = [
       {
         ref: { kind: "term", key: "t1" },
@@ -346,8 +338,8 @@ describe("member receipts screen (/money/receipts)", () => {
       {
         ref: { kind: "calendar_year", key: "2027" },
         label: "2027",
-        availableCount: 0,
-        availableSek: 0,
+        availableCount: 1,
+        availableSek: 120,
         alreadyOnReceipts: [],
         excluded: { unpaidCount: 0, unpaidSek: 0, partlyPaidCount: 0 },
       },
@@ -361,20 +353,23 @@ describe("member receipts screen (/money/receipts)", () => {
     });
     renderReceipts();
     await screen.findByText("Get a Receipt");
-    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Term" }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Calendar Year" }).checked).toBe(
+      true,
+    );
   });
 
-  it("issues a receipt end-to-end, swaps to ActiveReceiptSheet, calls savePdf synchronously and toasts Saved on download", async () => {
+  it("issues a receipt end-to-end with locked profile name and read-only lines, swaps to ActiveReceiptSheet, calls savePdf synchronously and toasts Saved on download", async () => {
     setMatchMedia(true);
     let capturedBody: Record<string, unknown> | null = null;
     let capturedKey: string | null = null;
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
-      if (url === "/api/v1/me") return Promise.resolve(json({ id: "m1" }));
+      if (url === "/api/v1/me")
+        return Promise.resolve(json({ id: "m1", displayName: "Anna Andersson" }));
       if (url === "/api/v1/me/receipts/periods") return Promise.resolve(json({ periods: PERIODS }));
       if (url === "/api/v1/me/receipts" && (!init?.method || init.method === "GET")) {
         return Promise.resolve(json({ receipts: [] }));
       }
-      if (url === "/api/v1/me/receipts/preview?kind=calendar_year&key=2027") {
+      if (url === "/api/v1/me/receipts/preview?kind=term&key=term_spring_2027") {
         return Promise.resolve(json(PREVIEW));
       }
       if (url === "/api/v1/me/receipts" && init?.method === "POST") {
@@ -390,9 +385,13 @@ describe("member receipts screen (/money/receipts)", () => {
     configureApiClient({ fetch: fetchMock });
     renderReceipts();
 
-    const row = await screen.findByRole("button", { name: /2027/ });
+    const row = await screen.findByRole("button", { name: /Spring 2027/ });
     fireEvent.click(row);
-    const dialog = await screen.findByRole("dialog", { name: "Receipt for 2027" });
+    const dialog = await screen.findByRole("dialog", { name: "Receipt for Spring 2027" });
+    // Member cannot edit payer name or line descriptions.
+    expect(within(dialog).queryByLabelText("Name")).toBeNull();
+    expect(within(dialog).queryByLabelText("Line 1 Description")).toBeNull();
+    expect(within(dialog).getByText("Anna Andersson")).toBeTruthy();
     fireEvent.change(within(dialog).getByLabelText("Address"), {
       target: { value: "Storgatan 10\n111 22 Stockholm" },
     });
@@ -403,12 +402,11 @@ describe("member receipts screen (/money/receipts)", () => {
 
     const receiptDialog = await screen.findByRole("dialog", { name: "Receipt 20270002" });
     expect(capturedKey).toBeTruthy();
-    expect(capturedBody).toMatchObject({
-      kind: "calendar_year",
-      key: "2027",
+    expect(capturedBody).toEqual({
+      kind: "term",
+      key: "term_spring_2027",
       previewHash: "hash_v1",
       payer: {
-        name: "Anna Andersson",
         address: "Storgatan 10\n111 22 Stockholm",
         personnummer: "19900101-1239",
       },
@@ -426,15 +424,16 @@ describe("member receipts screen (/money/receipts)", () => {
     expect(await screen.findByText("Saved")).toBeTruthy();
   });
 
-  it("handles preview_stale by refreshing preview, keeping typed payer fields & edits, and not writing remembered payer", async () => {
+  it("handles preview_stale by refreshing preview, keeping typed address & personnummer, and not writing remembered payer", async () => {
     let previewCalls = 0;
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
-      if (url === "/api/v1/me") return Promise.resolve(json({ id: "m1" }));
+      if (url === "/api/v1/me")
+        return Promise.resolve(json({ id: "m1", displayName: "Anna Andersson" }));
       if (url === "/api/v1/me/receipts/periods") return Promise.resolve(json({ periods: PERIODS }));
       if (url === "/api/v1/me/receipts" && (!init?.method || init.method === "GET")) {
         return Promise.resolve(json({ receipts: [] }));
       }
-      if (url === "/api/v1/me/receipts/preview?kind=calendar_year&key=2027") {
+      if (url === "/api/v1/me/receipts/preview?kind=term&key=term_spring_2027") {
         previewCalls += 1;
         return Promise.resolve(
           json({
@@ -452,15 +451,12 @@ describe("member receipts screen (/money/receipts)", () => {
     configureApiClient({ fetch: fetchMock });
     renderReceipts();
 
-    fireEvent.click(await screen.findByRole("button", { name: /2027/ }));
-    const dialog = await screen.findByRole("dialog", { name: "Receipt for 2027" });
-    const nameInput = within(dialog).getByLabelText<HTMLInputElement>("Name");
+    fireEvent.click(await screen.findByRole("button", { name: /Spring 2027/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Receipt for Spring 2027" });
     const addressInput = within(dialog).getByLabelText<HTMLTextAreaElement>("Address");
-    const firstDesc = within(dialog).getAllByRole<HTMLTextAreaElement>("textbox")[0];
-    expect(firstDesc).toBeDefined();
-    fireEvent.change(firstDesc ?? nameInput, { target: { value: "Custom badminton fee" } });
-    fireEvent.change(nameInput, { target: { value: "Anna Custom" } });
+    const pnrInput = within(dialog).getByLabelText<HTMLInputElement>("Personnummer");
     fireEvent.change(addressInput, { target: { value: "Nya gatan 5" } });
+    fireEvent.change(pnrInput, { target: { value: "19900101-1239" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Issue Receipt" }));
 
     expect(
@@ -472,20 +468,20 @@ describe("member receipts screen (/money/receipts)", () => {
     await waitFor(() => {
       expect(previewCalls).toBe(2);
     });
-    // Sheet stays mounted with typed values & edits intact.
-    expect(within(dialog).getByLabelText<HTMLInputElement>("Name").value).toBe("Anna Custom");
+    // Sheet stays mounted with typed values intact.
     expect(within(dialog).getByLabelText<HTMLTextAreaElement>("Address").value).toBe("Nya gatan 5");
-    expect(within(dialog).getAllByRole<HTMLTextAreaElement>("textbox")[0]?.value).toBe(
-      "Custom badminton fee",
+    expect(within(dialog).getByLabelText<HTMLInputElement>("Personnummer").value).toBe(
+      "19900101-1239",
     );
     // Remembered payer must NOT be written on failure.
     expect(window.localStorage.getItem(REMEMBERED_PAYER_KEY)).toBeNull();
   });
 
-  it("reissues an active receipt with edited descriptions and swaps to the new snapshot", async () => {
+  it("reissues an active receipt with updated address (lines and name locked) and swaps to the new snapshot", async () => {
     let reissueBody: Record<string, unknown> | null = null;
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
-      if (url === "/api/v1/me") return Promise.resolve(json({ id: "m1" }));
+      if (url === "/api/v1/me")
+        return Promise.resolve(json({ id: "m1", displayName: "Anna Updated" }));
       if (url === "/api/v1/me/receipts/periods") return Promise.resolve(json({ periods: PERIODS }));
       if (url === "/api/v1/me/receipts")
         return Promise.resolve(json({ receipts: [ACTIVE_LIST_ITEM] }));
@@ -507,15 +503,21 @@ describe("member receipts screen (/money/receipts)", () => {
     fireEvent.click(within(sheet).getByRole("button", { name: "Fix Details" }));
 
     const fixSheet = await screen.findByRole("dialog", { name: "Fix Receipt 20270001" });
-    const desc = within(fixSheet).getAllByRole<HTMLTextAreaElement>("textbox")[0];
-    expect(desc).toBeDefined();
-    if (!desc) throw new Error("missing description field");
-    fireEvent.change(desc, { target: { value: "Fixed term fee description" } });
+    // Shows current profile name read-only; no editable Name or line description fields.
+    expect(within(fixSheet).getByText("Anna Updated")).toBeTruthy();
+    expect(within(fixSheet).queryByLabelText("Name")).toBeNull();
+    expect(within(fixSheet).queryByLabelText("Line 1 Description")).toBeNull();
+    fireEvent.change(within(fixSheet).getByLabelText("Address"), {
+      target: { value: "Ny gata 9" },
+    });
     fireEvent.click(within(fixSheet).getByRole("button", { name: "Reissue Receipt" }));
 
     await screen.findByRole("dialog", { name: "Receipt 20270009" });
-    expect(reissueBody).toMatchObject({
-      lineDescriptions: ["Fixed term fee description"],
+    expect(reissueBody).toEqual({
+      payer: {
+        address: "Ny gata 9",
+        personnummer: "19900101-1239",
+      },
     });
   });
 
@@ -580,7 +582,7 @@ describe("member receipts screen (/money/receipts)", () => {
         listCalls += 1;
         return Promise.resolve(json({ receipts: [] }));
       }
-      if (url === "/api/v1/me/receipts/preview?kind=calendar_year&key=2027") {
+      if (url === "/api/v1/me/receipts/preview?kind=term&key=term_spring_2027") {
         return Promise.resolve(json(PREVIEW));
       }
       if (url === "/api/v1/me/receipts" && init?.method === "POST") {
@@ -591,8 +593,8 @@ describe("member receipts screen (/money/receipts)", () => {
     configureApiClient({ fetch: fetchMock });
     renderReceipts();
 
-    fireEvent.click(await screen.findByRole("button", { name: /2027/ }));
-    const dialog = await screen.findByRole("dialog", { name: "Receipt for 2027" });
+    fireEvent.click(await screen.findByRole("button", { name: /Spring 2027/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Receipt for Spring 2027" });
     fireEvent.change(within(dialog).getByLabelText("Address"), {
       target: { value: "Storgatan 1" },
     });
@@ -614,7 +616,7 @@ describe("member receipts screen (/money/receipts)", () => {
       if (url === "/api/v1/me/receipts" && (!init?.method || init.method === "GET")) {
         return Promise.resolve(json({ receipts: [] }));
       }
-      if (url === "/api/v1/me/receipts/preview?kind=calendar_year&key=2027") {
+      if (url === "/api/v1/me/receipts/preview?kind=term&key=term_spring_2027") {
         previewCalls += 1;
         return previewCalls === 1
           ? Promise.resolve(json(PREVIEW))
@@ -628,8 +630,8 @@ describe("member receipts screen (/money/receipts)", () => {
     configureApiClient({ fetch: fetchMock });
     renderReceipts();
 
-    fireEvent.click(await screen.findByRole("button", { name: /2027/ }));
-    const dialog = await screen.findByRole("dialog", { name: "Receipt for 2027" });
+    fireEvent.click(await screen.findByRole("button", { name: /Spring 2027/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Receipt for Spring 2027" });
     fireEvent.change(within(dialog).getByLabelText("Address"), {
       target: { value: "Storgatan 1" },
     });
@@ -749,7 +751,7 @@ describe("member receipts screen (/money/receipts)", () => {
       if (url === "/api/v1/me/receipts" && (!init?.method || init.method === "GET")) {
         return Promise.resolve(json({ receipts: [] }));
       }
-      if (url === "/api/v1/me/receipts/preview?kind=calendar_year&key=2027") {
+      if (url === "/api/v1/me/receipts/preview?kind=term&key=term_spring_2027") {
         return mode === "preview_unprintable"
           ? Promise.resolve(
               json(
@@ -767,12 +769,12 @@ describe("member receipts screen (/money/receipts)", () => {
     configureApiClient({ fetch: fetchMock });
     renderReceipts();
 
-    fireEvent.click(await screen.findByRole("button", { name: /2027/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Spring 2027/ }));
     expect(await screen.findByText(serverMsg)).toBeTruthy();
 
     mode = "over_cash";
-    fireEvent.click(screen.getByRole("button", { name: /2027/ }));
-    const dialog = await screen.findByRole("dialog", { name: "Receipt for 2027" });
+    fireEvent.click(screen.getByRole("button", { name: /Spring 2027/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Receipt for Spring 2027" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Issue Receipt" }));
     expect(
       await within(dialog).findByText(
@@ -814,7 +816,7 @@ describe("member receipts screen (/money/receipts)", () => {
       if (url === "/api/v1/me/receipts" && (!init?.method || init.method === "GET")) {
         return Promise.resolve(json({ receipts: [] }));
       }
-      if (url === "/api/v1/me/receipts/preview?kind=calendar_year&key=2027") {
+      if (url === "/api/v1/me/receipts/preview?kind=term&key=term_spring_2027") {
         return Promise.resolve(json(PREVIEW));
       }
       if (url === "/api/v1/me/receipts" && init?.method === "POST") {
@@ -829,8 +831,8 @@ describe("member receipts screen (/money/receipts)", () => {
     configureApiClient({ fetch: fetchMock });
     renderReceipts();
 
-    fireEvent.click(await screen.findByRole("button", { name: /2027/ }));
-    const dialog = await screen.findByRole("dialog", { name: "Receipt for 2027" });
+    fireEvent.click(await screen.findByRole("button", { name: /Spring 2027/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Receipt for Spring 2027" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Issue Receipt" }));
     await within(dialog).findByRole("alert");
 

@@ -71,7 +71,13 @@ import {
   type ReceiptRow,
 } from "./read";
 import { issueReceipt, keepReceipt, receiptKeys, reissueReceipt, voidReceipt } from "./service";
-import { describedLines, printablePeriodLabel, printableRecipient, validPayer } from "./validate";
+import {
+  describedLines,
+  printableLines,
+  printablePeriodLabel,
+  printableRecipient,
+  validPayer,
+} from "./validate";
 
 /**
  * Both flags on, else 404. Runs right after the guard, so signed-out (401) and pending (403)
@@ -207,9 +213,17 @@ function receiptReply(
     : c.json(notActiveBody(row, replacement), 410);
 }
 
-/** Plan §6.1, in order. Steps 1–3 and validation here; 4–9 in `issueReceipt`. */
-async function issue(c: Context<AppEnv>, memberId: string): Promise<Response> {
-  const body = parseIssueBody(await jsonBody(c));
+/**
+ * Plan §6.1, in order. Steps 1–3 and validation here; 4–9 in `issueReceipt`.
+ * Member routes (`allowCustomDetails = false`) lock payer name to `member.displayName` and keep
+ * canonical server-generated line descriptions; admin routes allow editing both.
+ */
+async function issue(
+  c: Context<AppEnv>,
+  memberId: string,
+  allowCustomDetails: boolean,
+): Promise<Response> {
+  const body = parseIssueBody(await jsonBody(c), allowCustomDetails);
   const actor = requireActor(c);
   const keys = await receiptKeys(actor.id, `POST ${c.req.path}`, idempotencyKeyOf(c));
   const replay = await existingReply(c, keys.idempotencyKey);
@@ -237,9 +251,21 @@ async function issue(c: Context<AppEnv>, memberId: string): Promise<Response> {
   if (!memberReceiptedWithinCash(data.input.rows, withNew).ok) {
     throw new Refused(409, "over_cash");
   }
-  // 3. Descriptions onto the server's lines (amounts never come from the client).
-  const lines = describedLines(statement.lines, body.lineDescriptions);
-  const payer = validPayer(body.payer, today);
+  // 3. Lines & payer: members get locked profile name and canonical lines; admins can edit both.
+  const lines = allowCustomDetails
+    ? describedLines(statement.lines, body.lineDescriptions ?? [])
+    : printableLines(statement.lines);
+  const payer = allowCustomDetails
+    ? validPayer(body.payer, today)
+    : validPayer(
+        {
+          name: data.member.displayName,
+          address: body.payer.address,
+          personnummer: body.payer.personnummer,
+        },
+        today,
+        { lockedName: true },
+      );
   if (recipient.orgName.trim() === "" || recipient.orgNr.trim() === "") {
     throw new Refused(409, "receipt_details_missing");
   }
@@ -263,10 +289,13 @@ async function issue(c: Context<AppEnv>, memberId: string): Promise<Response> {
 }
 
 /**
- * Reissue: the old receipt's frozen lines with new descriptions; payer re-validated. The
- * receipt is resolved before the body is read, so another member's id is 404 whatever is sent.
+ * Reissue: same frozen entries & amounts, new receipt number. Member routes (`ownerId !== null`)
+ * lock payer name to the member's current profile name and keep existing line descriptions; admin
+ * routes (`ownerId === null`) allow editing both. The receipt is resolved before the body is read,
+ * so another member's id is 404 whatever is sent.
  */
 async function reissue(c: Context<AppEnv>, ownerId: string | null): Promise<Response> {
+  const allowCustomDetails = ownerId === null;
   const actor = requireActor(c);
   // The key embeds the actor and the receipt id, so a stored answer is always the caller's own.
   const keys = await receiptKeys(actor.id, `POST ${c.req.path}`, idempotencyKeyOf(c));
@@ -281,9 +310,11 @@ async function reissue(c: Context<AppEnv>, ownerId: string | null): Promise<Resp
     if (row.status !== "active") return { old: row, active: false as const };
     const rows = (await ledgerSummaryRowsOf(tx, [row.memberId])).get(row.memberId) ?? [];
     const active = await activeEntriesOf(tx, row.memberId);
+    const owner = allowCustomDetails ? null : await findMember(tx, row.memberId);
     return {
       old: row,
       active: true as const,
+      owner,
       recipient: await loadRecipient(tx),
       cash: { rows, active },
     };
@@ -291,16 +322,29 @@ async function reissue(c: Context<AppEnv>, ownerId: string | null): Promise<Resp
   if (!found) {
     throw new Refused(404, "receipt_not_found");
   }
-  const body = parseReissueBody(await jsonBody(c));
+  const body = parseReissueBody(await jsonBody(c), allowCustomDetails);
   if (!found.active) throw new Refused(409, "not_active");
-  const { old, recipient, cash } = found;
+  const { old, owner, recipient, cash } = found;
   printableRecipient(recipient);
   printablePeriodLabel(old.periodLabel, true);
   // Same guard as Keep As Is: an over-stated set of receipts can't be refreshed into a clean
   // new number. A receipt that is only flagged (within cash) may be reissued; it stays flagged.
   if (!memberReceiptedWithinCash(cash.rows, cash.active).ok) throw new Refused(409, "over_cash");
-  const lines = describedLines(old.lines as ReceiptLine[], body.lineDescriptions);
-  const payer = validPayer(body.payer, receiptIssueDate(now).issuedOn);
+  const lines = allowCustomDetails
+    ? describedLines(old.lines as ReceiptLine[], body.lineDescriptions ?? [])
+    : printableLines(old.lines as ReceiptLine[]);
+  const issuedOnToday = receiptIssueDate(now).issuedOn;
+  const payer = allowCustomDetails
+    ? validPayer(body.payer, issuedOnToday)
+    : validPayer(
+        {
+          name: owner?.displayName ?? old.payerName,
+          address: body.payer.address,
+          personnummer: body.payer.personnummer,
+        },
+        issuedOnToday,
+        { lockedName: true },
+      );
   if (recipient.orgName.trim() === "" || recipient.orgNr.trim() === "") {
     throw new Refused(409, "receipt_details_missing");
   }
@@ -396,7 +440,7 @@ receiptsRoutes.get("/me/receipts/preview", memberGuard, flagGate, (c) =>
 );
 
 receiptsRoutes.post("/me/receipts", memberGuard, flagGate, idempotent, (c) =>
-  respond(c, () => issue(c, requireActor(c).id)),
+  respond(c, () => issue(c, requireActor(c).id, false)),
 );
 
 /** Active only (⚑4). Non-active: 410 with status fields and no drawable data. */
@@ -530,7 +574,7 @@ receiptsRoutes.get("/admin/members/:memberId/receipts/preview", adminGuard, flag
 );
 
 receiptsRoutes.post("/admin/members/:memberId/receipts", adminGuard, flagGate, idempotent, (c) =>
-  respond(c, () => issue(c, c.req.param("memberId"))),
+  respond(c, () => issue(c, c.req.param("memberId"), true)),
 );
 
 receiptsRoutes.post("/admin/receipts/:id/reissue", adminGuard, flagGate, idempotent, (c) =>

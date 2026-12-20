@@ -28,9 +28,13 @@ vi.mock("../../../lib/receipt-pdf/usePreparedPdf", () => ({
   usePreparedPdf: (snapshot: ReceiptSnapshot) => pdfMocks.usePreparedPdf(snapshot) as unknown,
 }));
 
-vi.mock("../../../lib/receipt-pdf/savePdf", () => ({
-  savePdf: (bytes: Uint8Array, filename: string) => pdfMocks.savePdf(bytes, filename) as unknown,
-}));
+vi.mock("../../../lib/receipt-pdf/savePdf", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../lib/receipt-pdf/savePdf")>();
+  return {
+    ...actual,
+    savePdf: (bytes: Uint8Array, filename: string) => pdfMocks.savePdf(bytes, filename) as unknown,
+  };
+});
 
 vi.mock("@clerk/react", () => ({
   ClerkProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,

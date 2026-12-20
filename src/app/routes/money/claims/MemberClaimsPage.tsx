@@ -3,7 +3,7 @@ import "../money.css";
 import "./claims.css";
 import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from "react";
 
-import { ApiError, apiFetch, newIdempotencyKey } from "../../../api/client";
+import { ApiError, apiFetch, isFinalRefusal, newIdempotencyKey } from "../../../api/client";
 import {
   Button,
   DisclosureSection,
@@ -55,11 +55,6 @@ function isValidCalendarDay(value: string): boolean {
 function formatDay(day: string): string {
   if (!isValidCalendarDay(day)) return day;
   return claimDayFmt.format(new Date(`${day}T00:00:00Z`));
-}
-
-function isFinalRefusal(error: unknown): boolean {
-  if (!(error instanceof ApiError) || error.status < 400 || error.status >= 500) return false;
-  return (error.body as { error?: unknown } | null)?.error !== "idempotency_key_in_progress";
 }
 
 const CLAIM_ERROR_MESSAGES: Record<string, string> = {

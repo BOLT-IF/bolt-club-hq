@@ -173,11 +173,7 @@ export function isNotActiveStatus(error: unknown): boolean {
   );
 }
 
-/** True for 4xx refusals that should rotate the Idempotency-Key before retrying. */
-export function isFinalRefusal(error: unknown): boolean {
-  if (!(error instanceof ApiError) || error.status < 400 || error.status >= 500) return false;
-  return getReceiptErrorCode(error) !== "idempotency_key_in_progress";
-}
+export { isFinalRefusal } from "../../../../api/client";
 
 const ERROR_MESSAGES: Record<string, string> = {
   preview_stale: "This member's payments changed. We've refreshed the receipt.",
@@ -225,8 +221,4 @@ export function isValidPersonnummer(raw: string): boolean {
   } catch {
     return false;
   }
-}
-
-export function isTouchPrimary(): boolean {
-  return typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 }

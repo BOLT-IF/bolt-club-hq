@@ -142,7 +142,15 @@ const hasBadChars = (value: string): boolean => value.includes("\u0000") || !isW
 async function periods(c: Context<AppEnv>, memberId: string): Promise<Response> {
   const data = await loadMemberData(c.var.db, memberId);
   if (!data) throw new Refused(404, "member_not_found");
-  return c.json({ periods: listPeriodOptions(data.input, { minYear: minYear(c) }) });
+  const cash = memberReceiptedWithinCash(data.input.rows, data.activeEntries);
+  const options = listPeriodOptions(data.input, { minYear: minYear(c) }).map((option) => {
+    if (option.availableCount === 0) return option;
+    if (!cash.ok || cash.receiptedSek + option.availableSek > cash.cashSek) {
+      return { ...option, availableCount: 0, availableSek: 0 };
+    }
+    return option;
+  });
+  return c.json({ periods: options });
 }
 
 async function preview(c: Context<AppEnv>, memberId: string): Promise<Response> {

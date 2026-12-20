@@ -1,8 +1,8 @@
 # Receipts (Kvitto), epic E12
 
-Period receipts ("Kvitto") for fees a member has fully paid, replacing the separate KvittoMaker app. The full spec is in [`docs/plans/RECEIPTS-PLAN-v6.md`](../plans/RECEIPTS-PLAN-v6.md); section numbers below refer to it. Decisions are in `docs/DECISIONS.md` (2026-12-17). Flag: `receipts` (`FLAG_RECEIPTS`). It is `"off"` in production and preview until the treasurer check (H2) and real-device QA (H4) pass, and receipts also need `FLAG_MONEY`.
+Period receipts ("Kvitto") for fees a member has fully paid, replacing the separate KvittoMaker app. The full spec is in [`docs/plans/RECEIPTS-PLAN-v6.md`](../plans/RECEIPTS-PLAN-v6.md); section numbers below refer to it. Decisions are in `docs/DECISIONS.md` (2026-12-17 through 2026-12-20). Flag: `receipts` (`FLAG_RECEIPTS`), `"on"` in production (`"off"` in preview), and receipts also need `FLAG_MONEY`.
 
-**Status:** All E12 stories (`S12.0`–`S12.9`) built and merged (`S12.9` adds E2E coverage, H4 checklist, and completes this doc). `FLAG_RECEIPTS` remains `"off"` in `wrangler.jsonc` until human gates **H2** (treasurer review) and **H4** (real-device QA) pass (see [`docs/LAUNCH.md`](../LAUNCH.md#11-receipts-kvitto--h4)).
+**Status:** All E12 stories (`S12.0`–`S12.9`), hardening (`0015_receipts_hardening.sql`), and PDF layout `v2` (Plus Jakarta Sans, ISO dates) are merged, and `FLAG_RECEIPTS` is `"on"` in `wrangler.jsonc` for production. Real-device QA checklist lives in [`docs/LAUNCH.md`](../LAUNCH.md#11-receipts-kvitto--h4).
 
 ## Data (migration `0013_receipts`, `db/schema/receipts.ts`)
 - `receipt`: one issued receipt, frozen at issue. Only `status`, `status_changed_*`, `void_reason` and `review_ack_*` change afterwards. Rows are never deleted. `layout_version` records which PDF layout draws it (§7.5).

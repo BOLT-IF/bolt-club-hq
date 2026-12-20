@@ -150,11 +150,7 @@ const MESSAGES: Record<string, string> = {
   idempotency_conflict: "This was already saved with different details. Reload the page.",
 };
 
-/** A 4xx other than "still running": nothing was written, and the key now replays this answer. */
-export function isFinalRefusal(error: unknown): boolean {
-  if (!(error instanceof ApiError) || error.status < 400 || error.status >= 500) return false;
-  return (error.body as { error?: unknown } | null)?.error !== "idempotency_key_in_progress";
-}
+export { isFinalRefusal } from "../../../api/client";
 
 /** Plain-words message for a failed admin money call. */
 export function describeError(error: unknown): string {

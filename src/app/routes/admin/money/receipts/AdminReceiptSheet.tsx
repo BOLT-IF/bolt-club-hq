@@ -15,7 +15,7 @@ import {
   OverflowButton,
   useToast,
 } from "../../../../components/ui";
-import { savePdf } from "../../../../lib/receipt-pdf/savePdf";
+import { isTouchPrimary, savePdf } from "../../../../lib/receipt-pdf/savePdf";
 import { usePreparedPdf } from "../../../../lib/receipt-pdf/usePreparedPdf";
 import type { AdminReceiptView, ReceiptSnapshot } from "../../../../../domain/receipts/types";
 import {
@@ -23,7 +23,6 @@ import {
   getReceiptErrorCode,
   isFinalRefusal,
   isNotActiveStatus,
-  isTouchPrimary,
   isValidPersonnummer,
   keepAdminReceipt,
   reissueAdminReceipt,
@@ -343,6 +342,7 @@ function ActiveAdminReceiptSheet({ open, view, onClose, onRefresh }: AdminReceip
         onClose={onClose}
         pdf={{
           status: prepared.status,
+          errorCode: prepared.errorCode,
           notice: pdfNotice,
           onSave: () => {
             if (!prepared.bytes) return;

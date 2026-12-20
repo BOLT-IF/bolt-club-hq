@@ -16,3 +16,4 @@ export { CopyButton } from "./CopyButton";
 export { ToastProvider, useToast, type ToastTone } from "./Toast";
 export { EmptyState, ErrorState, Skeleton } from "./States";
 export { ConfirmDialog, type ConfirmDialogProps } from "./ConfirmDialog";
+export { ClearIcon, ReceiptIcon, SearchIcon } from "./Icons";

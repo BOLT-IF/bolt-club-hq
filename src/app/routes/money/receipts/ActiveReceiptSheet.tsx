@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { ReceiptSnapshot } from "../../../../domain/receipts/types";
 import { ReceiptSheet } from "../../../components/receipts";
-import { savePdf } from "../../../lib/receipt-pdf/savePdf";
+import { isTouchPrimary, savePdf } from "../../../lib/receipt-pdf/savePdf";
 import { usePreparedPdf } from "../../../lib/receipt-pdf/usePreparedPdf";
 
 export interface ActiveReceiptSheetProps {
@@ -38,11 +38,6 @@ export function ActiveReceiptSheet({ receipt, onFixDetails, onClose }: ActiveRec
     }, 4000);
   };
 
-  const touch =
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(pointer: coarse)").matches;
-
   const onSave = () => {
     if (!prepared.bytes) return;
     // Called synchronously inside the tap handler (iOS user-gesture rule, plan §7.4).
@@ -60,8 +55,14 @@ export function ActiveReceiptSheet({ receipt, onFixDetails, onClose }: ActiveRec
     <ReceiptSheet
       open
       receipt={receipt}
-      touch={touch}
-      pdf={{ status: prepared.status, onSave, onRetry: prepared.retry, notice }}
+      touch={isTouchPrimary()}
+      pdf={{
+        status: prepared.status,
+        errorCode: prepared.errorCode,
+        onSave,
+        onRetry: prepared.retry,
+        notice,
+      }}
       onFixDetails={onFixDetails}
       onClose={onClose}
     />

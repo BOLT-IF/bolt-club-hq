@@ -75,9 +75,13 @@ describe("join requests and approval (S1.3)", () => {
   }
 
   async function addEvent(createdBy: string) {
-    await t.db
-      .insert(term)
-      .values({ id: "t1", name: "Spring", startsOn: "2027-01-01", endsOn: "2027-06-01" });
+    await t.db.insert(term).values({
+      id: "t1",
+      name: "Spring",
+      startsOn: "2027-01-01",
+      endsOn: "2027-06-01",
+      status: "active",
+    });
     await t.db.insert(series).values({
       id: "ser_1",
       termId: "t1",

@@ -1,9 +1,14 @@
 import { eq } from "drizzle-orm";
 
-import { series } from "../../../db/schema";
+import { series, term } from "../../../db/schema";
 import { systemClock, type Clock } from "../core/clock";
 import type { Db } from "../core/db/client";
-import { getEventBySlug, nextOpenEventForSeries, type EventRow } from "../events/model";
+import {
+  getEventBySlug,
+  isEventInDraftTerm,
+  nextOpenEventForSeries,
+  type EventRow,
+} from "../events/model";
 import type { OgEventData } from "./og";
 
 export interface SeriesNextResult {
@@ -40,7 +45,8 @@ const defaults: ShareDeps = {
     const db = await deps.db(env);
     try {
       const row = await getEventBySlug(db, slug);
-      return row ? toOgEventData(row) : null;
+      if (!row || (await isEventInDraftTerm(db, row))) return null;
+      return toOgEventData(row);
     } finally {
       await deps.release(db);
     }
@@ -49,10 +55,11 @@ const defaults: ShareDeps = {
     const db = await deps.db(env);
     try {
       const [found] = await db
-        .select({ id: series.id, name: series.name })
+        .select({ id: series.id, name: series.name, termStatus: term.status })
         .from(series)
+        .innerJoin(term, eq(series.termId, term.id))
         .where(eq(series.shareSlug, slug));
-      if (!found) return { exists: false, event: null };
+      if (!found || found.termStatus === "draft") return { exists: false, event: null };
       const next = await nextOpenEventForSeries(db, found.id, deps.clock.now());
       return {
         exists: true,

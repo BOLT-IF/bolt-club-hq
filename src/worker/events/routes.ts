@@ -14,6 +14,7 @@ import rosterLinkRoutes from "./roster-link";
 import {
   getEventById,
   getEventBySlug,
+  isEventInDraftTerm,
   listEvents,
   nextOpenEvent,
   type EventPatch,
@@ -59,7 +60,10 @@ async function resolveAudienceLabel(c: Context<AppEnv>, row: EventRow): Promise<
   return null;
 }
 
+const notFound = (c: Context<AppEnv>) => c.json({ error: "not_found" }, 404);
+
 async function detail(c: Context<AppEnv>, row: EventRow) {
+  if (await isEventInDraftTerm(c.var.db, row)) return notFound(c);
   const actor = c.var.actor ?? null;
   if (!(await canAccessEvent(c.var.db, actor, row))) {
     return c.json({ error: "not_eligible" }, 403);
@@ -70,8 +74,6 @@ async function detail(c: Context<AppEnv>, row: EventRow) {
     viewer: { canManage: canManageEvent(actor, row), canSeeAttendees: canSeeAttendees(actor) },
   });
 }
-
-const notFound = (c: Context<AppEnv>) => c.json({ error: "not_found" }, 404);
 
 /** Only these fields are editable here. Anything else is rejected, never silently dropped. */
 function parsePatch(body: unknown): EventPatch | null {

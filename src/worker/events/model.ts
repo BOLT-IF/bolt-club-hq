@@ -120,7 +120,8 @@ export async function getEventBySlug(db: Db, slug: string): Promise<EventRow | n
   return row ?? null;
 }
 
-const LIST_LIMIT = 50;
+const UPCOMING_LIST_LIMIT = 120;
+const PAST_LIST_LIMIT = 50;
 
 /** Upcoming: not yet ended, soonest first (cancelled ones stay visible). Past: ended or completed, newest first. */
 export async function listEvents(
@@ -143,14 +144,14 @@ export async function listEvents(
         ),
       )
       .orderBy(asc(event.startsAt))
-      .limit(LIST_LIMIT);
+      .limit(UPCOMING_LIST_LIMIT);
   }
   return db
     .select()
     .from(event)
     .where(or(lte(event.endsAt, now), eq(event.status, "completed")))
     .orderBy(desc(event.startsAt))
-    .limit(LIST_LIMIT);
+    .limit(PAST_LIST_LIMIT);
 }
 
 /** The series' earliest event that is still open for RSVPs, or null (also for an unknown series slug). */

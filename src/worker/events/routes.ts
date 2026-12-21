@@ -1,7 +1,7 @@
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 
-import { series } from "../../../db/schema";
+import { pass, rsvp, series } from "../../../db/schema";
 import { contextMiddleware } from "../core/context";
 import { requireGuard } from "../core/permissions";
 import { closeDueEvents } from "../rsvp/close";
@@ -100,9 +100,43 @@ export default new Hono<AppEnv>()
     await closeDueEvents(c.var.db, c.var.clock);
     const scope = c.req.query("scope") === "past" ? "past" : "upcoming";
     const now = c.var.clock.now();
+    const actor = c.var.actor ?? null;
     const rows = await listEvents(c.var.db, now, scope);
-    const visible = await filterAccessibleEvents(c.var.db, c.var.actor ?? null, rows);
-    return c.json({ events: visible.map((row) => toDto(row, now)) });
+    const visible = await filterAccessibleEvents(c.var.db, actor, rows);
+    const rsvpByEvent = new Map<string, typeof rsvp.$inferSelect.status>();
+    let myPassSeriesIds: string[] = [];
+    if (actor && actor.status === "active") {
+      const [myRsvpRows, myPassRows] = await Promise.all([
+        visible.length > 0
+          ? c.var.db
+              .select({ eventId: rsvp.eventId, status: rsvp.status })
+              .from(rsvp)
+              .where(
+                and(
+                  eq(rsvp.memberId, actor.id),
+                  inArray(
+                    rsvp.eventId,
+                    visible.map((r) => r.id),
+                  ),
+                ),
+              )
+          : Promise.resolve([]),
+        c.var.db
+          .select({ seriesId: pass.seriesId })
+          .from(pass)
+          .where(and(eq(pass.memberId, actor.id), eq(pass.status, "active"))),
+      ]);
+      for (const row of myRsvpRows) rsvpByEvent.set(row.eventId, row.status);
+      myPassSeriesIds = [...new Set(myPassRows.map((p) => p.seriesId))].sort();
+    }
+    return c.json({
+      events: visible.map((row) => ({
+        ...toDto(row, now),
+        myRsvpStatus: rsvpByEvent.get(row.id) ?? null,
+      })),
+      myPassSeriesIds,
+      now: now.toISOString(),
+    });
   })
   .get("/events/by-slug/:slug", requireGuard("member"), async (c) => {
     const slug = c.req.param("slug");

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ApiError, apiFetch } from "../../../../api/client";
 import {
@@ -9,6 +9,7 @@ import {
   StatusChip,
   useToast,
 } from "../../../../components/ui";
+import { cx } from "../../../../lib/cx";
 import { useBackTarget } from "../../../../shell/AppShell";
 import { useRouteParams } from "../../../registry";
 import { AreaGate, Loaded, TextField, WEEKDAYS, errorMessage, toWhole, useLoad } from "../shared";
@@ -16,6 +17,9 @@ import "../terms.css";
 
 /** Club time zone (PLAN A1). Display only; the server does all date maths. */
 const ZONE = "Europe/Stockholm";
+const MAX_TITLE_LEN = 120;
+const MAX_LOCATION_LEN = 200;
+const MAX_ADHOC_FEE = 100_000;
 
 function LockIcon() {
   return (
@@ -36,12 +40,32 @@ function LockIcon() {
   );
 }
 
+function CheckMarkIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M20 6 9 17l-5-5" />
+    </svg>
+  );
+}
+
 interface OccurrenceEvent {
   id: string;
+  title?: string;
   startsAt: string;
   location: string | null;
   capacity: number;
   maxGuestsPerMember: number;
+  adhocFee?: number;
   status: "scheduled" | "closed" | "cancelled" | "completed";
 }
 
@@ -58,10 +82,12 @@ interface Listing {
     name: string;
     weekday: number;
     startTime: string;
+    adhocFee?: number;
     skipDates: string[];
     skipDatesLocked: boolean;
   };
   occurrences: Occurrence[];
+  canEditAdminFields?: boolean;
 }
 
 const STATUS: Record<OccurrenceEvent["status"], string> = {
@@ -86,6 +112,8 @@ const localTime = (iso: string) =>
     minute: "2-digit",
     hourCycle: "h23",
   }).format(new Date(iso));
+
+const formatFee = (fee: number) => (fee === 0 ? "Free" : `${String(fee)} kr`);
 
 const codeOf = (error: unknown) =>
   error instanceof ApiError ? (error.body as Record<string, unknown> | null) : null;
@@ -119,6 +147,35 @@ function setsEqual(a: ReadonlySet<string>, b: readonly string[]): boolean {
   return b.every((item) => a.has(item));
 }
 
+function OccurrenceMeta({
+  event,
+  seriesAdhocFee,
+}: {
+  readonly event: OccurrenceEvent;
+  readonly seriesAdhocFee: number | undefined;
+}) {
+  const isCustomFee =
+    seriesAdhocFee !== undefined &&
+    event.adhocFee !== undefined &&
+    event.adhocFee !== seriesAdhocFee;
+
+  return (
+    <span className="bcq-card__meta">
+      {`${event.location ?? "No location"} · ${String(event.capacity)} spots`}
+      {event.adhocFee !== undefined ? (
+        <>
+          {" · "}
+          {isCustomFee ? (
+            <span className="bcq-occ-fee--custom">{formatFee(event.adhocFee)}</span>
+          ) : (
+            formatFee(event.adhocFee)
+          )}
+        </>
+      ) : null}
+    </span>
+  );
+}
+
 function ScheduleBody({
   base,
   data,
@@ -130,14 +187,39 @@ function ScheduleBody({
 }) {
   const toast = useToast();
   const { series, occurrences } = data;
+  const canEditAdminFields = data.canEditAdminFields ?? true;
   const [skip, setSkip] = useState<ReadonlySet<string>>(() => new Set(series.skipDates));
   const [lockBlocked, setLockBlocked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<OccurrenceEvent | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [batchOpen, setBatchOpen] = useState(false);
 
   useBackTarget({ label: series.name, fallback: `/admin/terms/series/${series.id}` });
 
   const hasSkipChanges = !setsEqual(skip, series.skipDates);
+  const scheduledEvents = occurrences.flatMap((o) =>
+    o.event?.status === "scheduled" ? [o.event] : [],
+  );
+  const canBatchSelect = canEditAdminFields && scheduledEvents.length >= 2;
+  const allSelected = scheduledEvents.length > 0 && selectedIds.size === scheduledEvents.length;
+  const selectedEvents = scheduledEvents.filter((e) => selectedIds.has(e.id));
+
+  function toggleSelected(eventId: string) {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(eventId)) next.delete(eventId);
+      else next.add(eventId);
+      return next;
+    });
+  }
+
+  function exitSelectMode() {
+    setBatchOpen(false);
+    setSelectMode(false);
+    setSelectedIds(new Set());
+  }
 
   async function generate() {
     setBusy(true);
@@ -207,72 +289,158 @@ function ScheduleBody({
         </p>
       ) : null}
 
-      <h2 className="bcq-terms-sec-label">Occurrences ({occurrences.length})</h2>
+      <div className="bcq-terms-sec-head">
+        <h2 className="bcq-terms-sec-label">Occurrences ({occurrences.length})</h2>
+        {canBatchSelect ? (
+          selectMode ? (
+            <div className="bcq-occ-sec-actions">
+              <Button
+                type="button"
+                variant="tonal"
+                className="bcq-btn--compact"
+                disabled={busy}
+                onClick={() => {
+                  setSelectedIds(
+                    allSelected ? new Set() : new Set(scheduledEvents.map((e) => e.id)),
+                  );
+                }}
+              >
+                {allSelected ? "Clear" : "Select All"}
+              </Button>
+              <Button
+                type="button"
+                variant="tonal"
+                className="bcq-btn--compact"
+                disabled={busy}
+                onClick={exitSelectMode}
+              >
+                Done
+              </Button>
+            </div>
+          ) : (
+            <Button
+              type="button"
+              variant="tonal"
+              className="bcq-btn--compact"
+              disabled={busy}
+              onClick={() => {
+                setSelectMode(true);
+                setSelectedIds(new Set());
+              }}
+            >
+              Select
+            </Button>
+          )
+        ) : null}
+      </div>
+
       {occurrences.length === 0 ? (
         <EmptyState title="No Dates">This term has no dates for this weekday</EmptyState>
       ) : (
-        <ul className="bcq-list">
-          {occurrences.map((o) => (
-            <li key={o.date} className="bcq-card">
-              <div className="bcq-card__row">
-                <span className="bcq-card__title bcq-terms-input--tabular">
-                  {dayLabel(o.date)}
-                  {o.event ? ` · ${localTime(o.event.startsAt)}` : ""}
-                </span>
-                {o.event ? (
-                  <StatusChip tone={o.event.status === "cancelled" ? "danger" : "success"}>
-                    {STATUS[o.event.status]}
-                  </StatusChip>
-                ) : o.skipped ? (
-                  <StatusChip tone="warning">Skipped</StatusChip>
-                ) : (
-                  <StatusChip>Not Generated</StatusChip>
-                )}
-              </div>
-              {o.event ? (
-                <div className="bcq-card__row">
-                  <span className="bcq-card__meta">
-                    {`${o.event.location ?? "No location"} · ${String(o.event.capacity)} spots`}
-                  </span>
-                  {o.event.status === "scheduled" ? (
-                    <Button
-                      variant="tonal"
-                      className="bcq-btn--compact bcq-occ-edit-btn"
-                      aria-label={`Edit ${dayLabel(o.date)}`}
-                      onClick={() => {
-                        setEditing(o.event);
-                      }}
-                    >
-                      Edit
-                    </Button>
-                  ) : null}
-                </div>
-              ) : (
-                <div className="bcq-occ-switch-row">
-                  <span className="bcq-occ-switch-row__label">Skip this date</span>
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    className="bcq-switch"
-                    checked={skip.has(o.date)}
-                    aria-label={`Skip ${dayLabel(o.date)}`}
-                    onChange={(e) => {
-                      setSkip((current) => {
-                        const next = new Set(current);
-                        if (e.target.checked) next.add(o.date);
-                        else next.delete(o.date);
-                        return next;
-                      });
+        <ul
+          className={cx(
+            "bcq-list",
+            selectMode && selectedEvents.length > 0 && "bcq-occ-list--selecting",
+          )}
+        >
+          {occurrences.map((o) => {
+            const event = o.event;
+            const customTitle = event?.title && event.title !== series.name ? event.title : null;
+            const selectable = selectMode && event !== null && event.status === "scheduled";
+
+            if (selectable) {
+              const isSelected = selectedIds.has(event.id);
+              return (
+                <li key={o.date}>
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={isSelected}
+                    className={cx("bcq-card bcq-occ-select-card", isSelected && "is-selected")}
+                    onClick={() => {
+                      toggleSelected(event.id);
                     }}
-                  />
+                  >
+                    <span className="bcq-occ-select-card__check" aria-hidden="true">
+                      {isSelected ? <CheckMarkIcon /> : null}
+                    </span>
+                    <span className="bcq-occ-select-card__body">
+                      <span className="bcq-card__row">
+                        <span className="bcq-card__title bcq-terms-input--tabular">
+                          {`${dayLabel(o.date)} · ${localTime(event.startsAt)}`}
+                        </span>
+                        <StatusChip tone="success">{STATUS[event.status]}</StatusChip>
+                      </span>
+                      {customTitle ? <span className="bcq-occ-title">{customTitle}</span> : null}
+                      <OccurrenceMeta event={event} seriesAdhocFee={series.adhocFee} />
+                    </span>
+                  </button>
+                </li>
+              );
+            }
+
+            return (
+              <li key={o.date} className={cx("bcq-card", selectMode && "bcq-occ-card--muted")}>
+                <div className="bcq-card__row">
+                  <span className="bcq-card__title bcq-terms-input--tabular">
+                    {dayLabel(o.date)}
+                    {event ? ` · ${localTime(event.startsAt)}` : ""}
+                  </span>
+                  {event ? (
+                    <StatusChip tone={event.status === "cancelled" ? "danger" : "success"}>
+                      {STATUS[event.status]}
+                    </StatusChip>
+                  ) : o.skipped ? (
+                    <StatusChip tone="warning">Skipped</StatusChip>
+                  ) : (
+                    <StatusChip>Not Generated</StatusChip>
+                  )}
                 </div>
-              )}
-            </li>
-          ))}
+                {customTitle ? <p className="bcq-occ-title">{customTitle}</p> : null}
+                {event ? (
+                  <div className="bcq-card__row">
+                    <OccurrenceMeta event={event} seriesAdhocFee={series.adhocFee} />
+                    {!selectMode && event.status === "scheduled" ? (
+                      <Button
+                        variant="tonal"
+                        className="bcq-btn--compact bcq-occ-edit-btn"
+                        aria-label={`Edit ${dayLabel(o.date)}`}
+                        onClick={() => {
+                          setEditing(event);
+                        }}
+                      >
+                        Edit
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="bcq-occ-switch-row">
+                    <span className="bcq-occ-switch-row__label">Skip this date</span>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      className="bcq-switch"
+                      disabled={selectMode}
+                      checked={skip.has(o.date)}
+                      aria-label={`Skip ${dayLabel(o.date)}`}
+                      onChange={(e) => {
+                        setSkip((current) => {
+                          const next = new Set(current);
+                          if (e.target.checked) next.add(o.date);
+                          else next.delete(o.date);
+                          return next;
+                        });
+                      }}
+                    />
+                  </div>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
 
-      {!series.skipDatesLocked || hasSkipChanges ? (
+      {!selectMode && (!series.skipDatesLocked || hasSkipChanges) ? (
         <Button
           variant="tonal"
           disabled={busy || !hasSkipChanges}
@@ -280,6 +448,26 @@ function ScheduleBody({
         >
           Save Skip-Dates
         </Button>
+      ) : null}
+
+      {selectMode && selectedEvents.length > 0 ? (
+        <div className="bcq-occ-sticky-bar" role="region" aria-label="Selected occurrences">
+          <div className="bcq-occ-sticky-bar__inner">
+            <span className="bcq-occ-sticky-bar__count">
+              {`${String(selectedEvents.length)} ${selectedEvents.length === 1 ? "Night Selected" : "Nights Selected"}`}
+            </span>
+            <Button
+              type="button"
+              className="bcq-btn--compact"
+              disabled={busy}
+              onClick={() => {
+                setBatchOpen(true);
+              }}
+            >
+              Edit Selected
+            </Button>
+          </div>
+        </div>
       ) : null}
 
       <ConfirmDialog
@@ -297,12 +485,29 @@ function ScheduleBody({
       <EditSheet
         base={base}
         event={editing}
+        seriesName={series.name}
+        seriesAdhocFee={series.adhocFee}
+        canEditAdminFields={canEditAdminFields}
         onClose={() => {
           setEditing(null);
         }}
         onSaved={() => {
           setEditing(null);
           toast.show("Occurrence saved", "success");
+          reload();
+        }}
+      />
+
+      <BatchEditSheet
+        open={batchOpen}
+        base={base}
+        seriesName={series.name}
+        events={selectedEvents}
+        onClose={() => {
+          setBatchOpen(false);
+        }}
+        onDone={() => {
+          exitSelectMode();
           reload();
         }}
       />
@@ -313,36 +518,59 @@ function ScheduleBody({
 function EditSheet({
   base,
   event,
+  seriesName,
+  seriesAdhocFee,
+  canEditAdminFields,
   onClose,
   onSaved,
 }: {
   readonly base: string;
   readonly event: OccurrenceEvent | null;
+  readonly seriesName: string;
+  readonly seriesAdhocFee: number | undefined;
+  readonly canEditAdminFields: boolean;
   readonly onClose: () => void;
   readonly onSaved: () => void;
 }) {
   return event ? (
-    <EditForm key={event.id} base={base} event={event} onClose={onClose} onSaved={onSaved} />
+    <EditForm
+      key={event.id}
+      base={base}
+      event={event}
+      seriesName={seriesName}
+      seriesAdhocFee={seriesAdhocFee}
+      canEditAdminFields={canEditAdminFields}
+      onClose={onClose}
+      onSaved={onSaved}
+    />
   ) : null;
 }
 
 function EditForm({
   base,
   event,
+  seriesName,
+  seriesAdhocFee,
+  canEditAdminFields,
   onClose,
   onSaved,
 }: {
   readonly base: string;
   readonly event: OccurrenceEvent;
+  readonly seriesName: string;
+  readonly seriesAdhocFee: number | undefined;
+  readonly canEditAdminFields: boolean;
   readonly onClose: () => void;
   readonly onSaved: () => void;
 }) {
   const toast = useToast();
   const formRef = useRef<HTMLFormElement>(null);
   const initial = {
+    title: event.title ?? seriesName,
     location: event.location ?? "",
-    capacity: String(event.capacity),
     startTime: localTime(event.startsAt),
+    adhocFee: String(event.adhocFee ?? seriesAdhocFee ?? 0),
+    capacity: String(event.capacity),
     guests: String(event.maxGuestsPerMember),
   };
   const [form, setForm] = useState(initial);
@@ -353,20 +581,60 @@ function EditForm({
   } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  function changes(): Record<string, unknown> | null {
+  const isDirty = canEditAdminFields
+    ? form.title !== initial.title ||
+      form.location !== initial.location ||
+      form.startTime !== initial.startTime ||
+      form.adhocFee !== initial.adhocFee ||
+      form.capacity !== initial.capacity ||
+      form.guests !== initial.guests
+    : form.location !== initial.location || form.guests !== initial.guests;
+
+  function changes():
+    | { readonly ok: true; readonly body: Record<string, unknown> }
+    | { readonly ok: false; readonly error: string } {
     const out: Record<string, unknown> = {};
-    if (form.location !== initial.location) out.location = form.location.trim() || null;
-    if (form.startTime !== initial.startTime) out.startTime = form.startTime;
-    for (const [key, field] of [
-      ["capacity", "capacity"],
-      ["maxGuestsPerMember", "guests"],
-    ] as const) {
-      if (form[field] === initial[field]) continue;
-      const n = toWhole(form[field]);
-      if (n === null) return null;
-      out[key] = n;
+    if (canEditAdminFields) {
+      const trimmedTitle = form.title.trim();
+      if (trimmedTitle.length < 1 || trimmedTitle.length > MAX_TITLE_LEN) {
+        return { ok: false, error: "Title must be 1 to 120 characters." };
+      }
+      if (trimmedTitle !== initial.title.trim()) {
+        out.title = trimmedTitle;
+      }
+      if (form.startTime !== initial.startTime) {
+        out.startTime = form.startTime;
+      }
+      if (form.adhocFee !== initial.adhocFee) {
+        const fee = toWhole(form.adhocFee);
+        if (fee === null || fee > MAX_ADHOC_FEE) {
+          return { ok: false, error: "Drop-in fee must be a whole number up to 100 000 kr." };
+        }
+        out.adhocFee = fee;
+      }
+      if (form.capacity !== initial.capacity) {
+        const cap = toWhole(form.capacity);
+        if (cap === null) {
+          return { ok: false, error: "Capacity and guests must be whole numbers." };
+        }
+        out.capacity = cap;
+      }
     }
-    return out;
+    if (form.location !== initial.location) {
+      const trimmedLocation = form.location.trim();
+      if (trimmedLocation.length > MAX_LOCATION_LEN) {
+        return { ok: false, error: "Location must be 200 characters or fewer." };
+      }
+      out.location = trimmedLocation || null;
+    }
+    if (form.guests !== initial.guests) {
+      const guests = toWhole(form.guests);
+      if (guests === null) {
+        return { ok: false, error: "Capacity and guests must be whole numbers." };
+      }
+      out.maxGuestsPerMember = guests;
+    }
+    return { ok: true, body: out };
   }
 
   async function save(body: Record<string, unknown>) {
@@ -395,15 +663,15 @@ function EditForm({
   }
 
   function runSubmit() {
-    if (formRef.current?.reportValidity() === false) return;
-    const body = changes();
-    if (body === null) {
-      toast.show("Capacity and guests must be whole numbers.", "danger");
+    const result = changes();
+    if (!result.ok) {
+      toast.show(result.error, "danger");
       return;
     }
-    if (Object.keys(body).length === 0) return;
+    if (formRef.current?.reportValidity() === false) return;
+    if (Object.keys(result.body).length === 0) return;
     setBlocked(null);
-    void save(body);
+    void save(result.body);
   }
 
   const set = (key: keyof typeof form) => (value: string) => {
@@ -420,9 +688,6 @@ function EditForm({
         }}
         footer={
           <div className="bcq-terms-sheet-footer">
-            <Button type="button" disabled={busy} onClick={runSubmit}>
-              {busy ? "Saving…" : "Save"}
-            </Button>
             <Button
               type="button"
               variant="tonal"
@@ -433,6 +698,9 @@ function EditForm({
             >
               Cancel
             </Button>
+            <Button type="button" disabled={busy || !isDirty} onClick={runSubmit}>
+              {busy ? "Saving…" : "Save"}
+            </Button>
           </div>
         }
       >
@@ -441,31 +709,72 @@ function EditForm({
           className="bcq-form"
           onSubmit={(e) => {
             e.preventDefault();
-            runSubmit();
+            if (!busy && isDirty) runSubmit();
           }}
         >
-          <TextField label="Location" value={form.location} onChange={set("location")} />
-          <TextField
-            label="Start Time"
-            type="time"
-            value={form.startTime}
-            onChange={set("startTime")}
-            hint="Stockholm time. The RSVP close time moves with it."
-          />
-          <div className="bcq-terms-grid-2">
-            <TextField
-              label="Capacity"
-              type="number"
-              value={form.capacity}
-              onChange={set("capacity")}
-            />
-            <TextField
-              label="Guests Per Member"
-              type="number"
-              value={form.guests}
-              onChange={set("guests")}
-            />
-          </div>
+          {canEditAdminFields ? (
+            <>
+              <TextField
+                label="Title"
+                value={form.title}
+                onChange={set("title")}
+                maxLength={MAX_TITLE_LEN}
+                required
+              />
+              <TextField
+                label="Location"
+                value={form.location}
+                onChange={set("location")}
+                maxLength={MAX_LOCATION_LEN}
+              />
+              <div className="bcq-terms-grid-2">
+                <TextField
+                  label="Start Time"
+                  type="time"
+                  value={form.startTime}
+                  onChange={set("startTime")}
+                />
+                <TextField
+                  label="Drop-In Fee (kr)"
+                  type="number"
+                  value={form.adhocFee}
+                  onChange={set("adhocFee")}
+                />
+              </div>
+              <p className="bcq-terms-field__hint bcq-occ-grid-hint">
+                Start time is in Stockholm time. The RSVP close time moves with it.
+              </p>
+              <div className="bcq-terms-grid-2">
+                <TextField
+                  label="Capacity"
+                  type="number"
+                  value={form.capacity}
+                  onChange={set("capacity")}
+                />
+                <TextField
+                  label="Guests Per Member"
+                  type="number"
+                  value={form.guests}
+                  onChange={set("guests")}
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              <TextField
+                label="Location"
+                value={form.location}
+                onChange={set("location")}
+                maxLength={MAX_LOCATION_LEN}
+              />
+              <TextField
+                label="Guests Per Member"
+                type="number"
+                value={form.guests}
+                onChange={set("guests")}
+              />
+            </>
+          )}
         </form>
       </BottomSheet>
 
@@ -489,5 +798,197 @@ function EditForm({
         }}
       />
     </>
+  );
+}
+
+function BatchEditSheet({
+  open,
+  base,
+  seriesName,
+  events,
+  onClose,
+  onDone,
+}: {
+  readonly open: boolean;
+  readonly base: string;
+  readonly seriesName: string;
+  readonly events: readonly OccurrenceEvent[];
+  readonly onClose: () => void;
+  readonly onDone: () => void;
+}) {
+  return open && events.length > 0 ? (
+    <BatchEditForm
+      base={base}
+      seriesName={seriesName}
+      events={events}
+      onClose={onClose}
+      onDone={onDone}
+    />
+  ) : null;
+}
+
+function BatchEditForm({
+  base,
+  seriesName,
+  events,
+  onClose,
+  onDone,
+}: {
+  readonly base: string;
+  readonly seriesName: string;
+  readonly events: readonly OccurrenceEvent[];
+  readonly onClose: () => void;
+  readonly onDone: () => void;
+}) {
+  const toast = useToast();
+  const mountedRef = useRef(true);
+  const [title, setTitle] = useState("");
+  const [adhocFee, setAdhocFee] = useState("");
+  const [location, setLocation] = useState("");
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const saving = progress !== null;
+  const count = events.length;
+  const nightWord = count === 1 ? "Night" : "Nights";
+  const hasInput = title.trim() !== "" || adhocFee.trim() !== "" || location.trim() !== "";
+
+  async function runBatch() {
+    const body: Record<string, unknown> = {};
+    const trimmedTitle = title.trim();
+    if (trimmedTitle !== "") {
+      if (trimmedTitle.length > MAX_TITLE_LEN) {
+        toast.show("Title must be 1 to 120 characters.", "danger");
+        return;
+      }
+      body.title = trimmedTitle;
+    }
+    if (adhocFee.trim() !== "") {
+      const fee = toWhole(adhocFee);
+      if (fee === null || fee > MAX_ADHOC_FEE) {
+        toast.show("Drop-in fee must be a whole number up to 100 000 kr.", "danger");
+        return;
+      }
+      body.adhocFee = fee;
+    }
+    const trimmedLocation = location.trim();
+    if (trimmedLocation !== "") {
+      if (trimmedLocation.length > MAX_LOCATION_LEN) {
+        toast.show("Location must be 200 characters or fewer.", "danger");
+        return;
+      }
+      body.location = trimmedLocation;
+    }
+    if (Object.keys(body).length === 0) return;
+
+    const total = events.length;
+    setProgress({ done: 0, total });
+    let succeeded = 0;
+    let failed = 0;
+
+    for (let i = 0; i < total; i += 1) {
+      const target = events[i];
+      if (!target) continue;
+      try {
+        await apiFetch(`${base}/occurrences/${encodeURIComponent(target.id)}`, {
+          method: "PATCH",
+          body,
+        });
+        succeeded += 1;
+      } catch {
+        failed += 1;
+      }
+      if (!mountedRef.current) return;
+      setProgress({ done: i + 1, total });
+    }
+
+    if (!mountedRef.current) return;
+    setProgress(null);
+    if (failed === 0) {
+      toast.show(
+        succeeded === 1 ? "Updated 1 night" : `Updated ${String(succeeded)} nights`,
+        "success",
+      );
+    } else {
+      toast.show(
+        `Updated ${String(succeeded)} of ${String(total)} nights; ${String(failed)} couldn't be updated`,
+        "danger",
+      );
+    }
+    onDone();
+  }
+
+  return (
+    <BottomSheet
+      open
+      title={`Edit ${String(count)} ${nightWord}`}
+      onClose={() => {
+        if (!saving) onClose();
+      }}
+      footer={
+        <div className="bcq-terms-sheet-footer">
+          <Button
+            type="button"
+            variant="tonal"
+            disabled={saving}
+            onClick={() => {
+              if (!saving) onClose();
+            }}
+          >
+            Cancel
+          </Button>
+          <Button type="button" disabled={saving || !hasInput} onClick={() => void runBatch()}>
+            {progress
+              ? `Updating ${String(progress.done)}/${String(progress.total)}…`
+              : `Update ${String(count)} ${nightWord}`}
+          </Button>
+        </div>
+      }
+    >
+      <form
+        className="bcq-form"
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!saving && hasInput) void runBatch();
+        }}
+      >
+        <p className="bcq-occ-batch-note">
+          Leave a field blank to keep each night&apos;s current value.
+        </p>
+        <TextField
+          label="Title"
+          value={title}
+          onChange={setTitle}
+          maxLength={MAX_TITLE_LEN}
+          placeholder={`Keep current (e.g. ${seriesName})`}
+          disabled={saving}
+        />
+        <div className="bcq-terms-grid-2">
+          <TextField
+            label="Drop-In Fee (kr)"
+            type="number"
+            value={adhocFee}
+            onChange={setAdhocFee}
+            placeholder="Keep current"
+            disabled={saving}
+          />
+          <TextField
+            label="Location"
+            value={location}
+            onChange={setLocation}
+            maxLength={MAX_LOCATION_LEN}
+            placeholder="Keep current"
+            disabled={saving}
+          />
+        </div>
+      </form>
+    </BottomSheet>
   );
 }

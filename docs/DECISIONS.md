@@ -4,6 +4,10 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2026-12-21: Mixed-type series via per-occurrence title & drop-in fee editing
+
+- **Decision (Ashok, 2026-12-21):** Support alternating night types within a single series (e.g. 2 weeks Nylon / 2 weeks Feather with different drop-in fees) without adding recurrence-pattern columns or schema migrations. Extend existing `PATCH /series/:id/occurrences/:eventId` with admin-only `title` (1–120 chars) and `adhocFee` (`0..100 000` kr) — audited with before/after and triggering OG refresh — and add `canEditAdminFields` to `GET /series/:id/occurrences`. On `SchedulePage`, display non-default titles and inline drop-in fees (highlighting overrides), expose `Title` and `Drop-In Fee (kr)` in `Edit Occurrence`, and add an admin-only `Select` → sticky bar → `Edit N Nights` batch sheet that calls the existing single-occurrence `PATCH` sequentially.
+
 ## 2026-12-20: Receipts — drop Club Year, default to Term, lock member payer name & line descriptions
 
 - **Decision (Ashok, 2026-12-20):**

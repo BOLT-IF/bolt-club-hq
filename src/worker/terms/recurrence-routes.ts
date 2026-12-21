@@ -124,6 +124,8 @@ const whole = (v: unknown, min: number, max: number): v is number =>
   typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
 
 interface OccurrencePatch {
+  title?: string;
+  adhocFee?: number;
   location?: string | null;
   maxGuestsPerMember?: number;
   rsvpCloseOffsetMin?: number;
@@ -132,7 +134,7 @@ interface OccurrencePatch {
   durationMin?: number;
 }
 
-/** Captains run nights; capacity and timing stay with admins (same split as series, DECISIONS S3.1). */
+/** Captains run nights; title, fee, capacity and timing stay with admins (same split as series, DECISIONS S3.1). */
 const CAPTAIN_FIELDS: ReadonlyArray<keyof OccurrencePatch> = [
   "location",
   "maxGuestsPerMember",
@@ -148,7 +150,16 @@ function parseOccurrencePatch(
   const patch: OccurrencePatch = {};
   let override = false;
   for (const [key, v] of Object.entries(input as Record<string, unknown>)) {
-    if (key === "location" && (v === null || (typeof v === "string" && v.length <= 200))) {
+    if (
+      key === "title" &&
+      typeof v === "string" &&
+      v.trim().length >= 1 &&
+      v.trim().length <= 120
+    ) {
+      patch.title = v.trim();
+    } else if (key === "adhocFee" && whole(v, 0, 100_000)) {
+      patch.adhocFee = v;
+    } else if (key === "location" && (v === null || (typeof v === "string" && v.length <= 200))) {
       patch.location = v === null || v.trim() === "" ? null : v.trim();
     } else if (key === "maxGuestsPerMember" && whole(v, 0, 20)) patch.maxGuestsPerMember = v;
     else if (key === "rsvpCloseOffsetMin" && whole(v, 0, 60 * 24 * 30))
@@ -191,7 +202,12 @@ export default new Hono<AppEnv>()
         skipped: skipped.has(date),
         event: byDate.get(date) ?? null,
       }));
-      return c.json({ series: found.series, term: found.term, occurrences });
+      return c.json({
+        series: found.series,
+        term: found.term,
+        occurrences,
+        canEditAdminFields: actorOf(c).role === "admin",
+      });
     },
   )
 
@@ -392,6 +408,8 @@ export default new Hono<AppEnv>()
         }
 
         const changes = {
+          ...(patch.title !== undefined ? { title: patch.title } : {}),
+          ...(patch.adhocFee !== undefined ? { adhocFee: patch.adhocFee } : {}),
           ...(patch.location !== undefined ? { location: patch.location } : {}),
           ...(patch.maxGuestsPerMember !== undefined
             ? { maxGuestsPerMember: patch.maxGuestsPerMember }
@@ -419,6 +437,8 @@ export default new Hono<AppEnv>()
             entity: "event",
             entityId: eventId,
             before: {
+              title: row.title,
+              adhocFee: row.adhocFee,
               location: row.location,
               maxGuestsPerMember: row.maxGuestsPerMember,
               capacity: row.capacity,

@@ -19,10 +19,10 @@ Flag: `FLAG_EVENTS` (`"on"` in production `wrangler.jsonc`, `"off"` in previews)
 | `DELETE /series/:id` | admin | no events or passes |
 | `PUT /series/:id/captains` | admin | `{ memberIds }` replaces the set; active members only |
 | `PUT /series/:id/discount-eligible` | admin | `{ memberIds }` replaces returning-member discount eligibility (`0002_series_discount.sql`, `#82`) |
-| `GET /series/:id/occurrences` | admin or captain of it | term dates for the weekday, `skipped` flag, `event` once generated (S3.2) |
+| `GET /series/:id/occurrences` | admin or captain of it | term dates for the weekday, `skipped` flag, `event` once generated, `canEditAdminFields` flag (S3.2) |
 | `PUT /series/:id/skip-dates` | admin | `{ skipDates, overrideLock? }`; 409 `skip_dates_locked`, `skip_date_has_event` (S3.2) |
 | `POST /series/:id/generate-events` | admin | idempotent; creates missing future dates only; returns `{ created, events }` (S3.2) |
-| `PATCH /series/:id/occurrences/:eventId` | admin; captain (`location`, `maxGuestsPerMember`, `rsvpCloseOffsetMin`) | before RSVP close only; `capacity`/`startTime`/`durationMin` admin; cap-below-sold needs `overrideCapBelowSold` (S3.2) |
+| `PATCH /series/:id/occurrences/:eventId` | admin; captain (`location`, `maxGuestsPerMember`, `rsvpCloseOffsetMin`) | before RSVP close only; `title`/`adhocFee`/`capacity`/`startTime`/`durationMin` admin; cap-below-sold needs `overrideCapBelowSold` (S3.2) |
 
 Every mutation writes an `audit_log` row in the same transaction.
 

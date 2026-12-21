@@ -7,8 +7,11 @@ import { localParts } from "../../domain/recurrence";
 import { FixedClock } from "../core/clock";
 import { configureRequestDeps } from "../core/context";
 import { TEST_IDENTITY_HEADER } from "../core/test-identity";
+import { configureEventsDeps } from "../events/deps";
+import { eventOgKey } from "../events/rules";
 import { createTestDatabase, type TestDatabase } from "../test-support/database";
 import { makeMember } from "../test-support/factories";
+import { FakePublishOg } from "../test-support/fakes";
 import routes from "./routes";
 
 const testEnv = { ENV: "test" } as unknown as Cloudflare.Env;
@@ -17,6 +20,7 @@ type Member = Awaited<ReturnType<typeof makeMember>>;
 describe("recurrence, skip-dates, occurrence edits (S3.2)", () => {
   let t: TestDatabase;
   let clock: FixedClock;
+  let og: FakePublishOg;
   let admin: Member;
   let captain: Member;
   let plain: Member;
@@ -24,13 +28,16 @@ describe("recurrence, skip-dates, occurrence edits (S3.2)", () => {
   beforeEach(async () => {
     t = await createTestDatabase();
     clock = new FixedClock("2027-02-01T09:00:00Z");
+    og = new FakePublishOg();
     configureRequestDeps({ db: () => Promise.resolve(t.db), clock });
+    configureEventsDeps({ publishOg: () => og });
     admin = await makeMember(t.db, { role: "admin" });
     captain = await makeMember(t.db);
     plain = await makeMember(t.db);
   });
 
   afterEach(async () => {
+    configureEventsDeps({});
     configureRequestDeps({});
     await t.close();
   });
@@ -188,6 +195,23 @@ describe("recurrence, skip-dates, occurrence edits (S3.2)", () => {
       const generated = res.body.occurrences.find((o: { date: string }) => o.date === "2027-03-07");
       expect(generated.event).toMatchObject({ capacity: 16, status: "scheduled" });
     });
+
+    it("reports canEditAdminFields true for admin and false for captain", async () => {
+      await seed();
+      await call(admin, "POST", "/series/s1/generate-events");
+      const asAdmin = await call(admin, "GET", "/series/s1/occurrences");
+      expect(asAdmin.status).toBe(200);
+      expect(asAdmin.body.canEditAdminFields).toBe(true);
+      expect(asAdmin.body.series.adhocFee).toBe(120);
+      expect(asAdmin.body.occurrences[0].event).toMatchObject({
+        title: "Sunday XD",
+        adhocFee: 120,
+      });
+
+      const asCaptain = await call(captain, "GET", "/series/s1/occurrences");
+      expect(asCaptain.status).toBe(200);
+      expect(asCaptain.body.canEditAdminFields).toBe(false);
+    });
   });
 
   describe("skip-date lock", () => {
@@ -326,6 +350,86 @@ describe("recurrence, skip-dates, occurrence edits (S3.2)", () => {
         location: "x",
       });
       expect(other.status).toBe(404);
+    });
+
+    it("lets an admin edit title and adhocFee (including 0), records audit before/after, and refreshes OG", async () => {
+      await seed();
+      await call(admin, "POST", "/series/s1/generate-events");
+      const [first] = await eventsOf();
+      const res = await call(admin, "PATCH", `/series/s1/occurrences/${first!.id}`, {
+        title: "  Easter Special  ",
+        adhocFee: 0,
+      });
+      expect(res.status).toBe(200);
+      expect(res.body.event).toMatchObject({ title: "Easter Special", adhocFee: 0 });
+
+      const [updated] = await eventsOf();
+      expect(updated).toMatchObject({ id: first!.id, title: "Easter Special", adhocFee: 0 });
+
+      const audits = await t.db
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.action, "event.occurrence_update"));
+      expect(audits).toHaveLength(1);
+      expect(JSON.parse(audits[0]!.before ?? "{}")).toMatchObject({
+        title: "Sunday XD",
+        adhocFee: 120,
+      });
+      expect(JSON.parse(audits[0]!.after ?? "{}")).toMatchObject({
+        title: "Easter Special",
+        adhocFee: 0,
+      });
+
+      const published = og.store.get(eventOgKey(first!.shareSlug));
+      expect(published).toBeDefined();
+      expect(JSON.parse(published!)).toMatchObject({ title: "Easter Special" });
+    });
+
+    it("denies captains from editing title or adhocFee", async () => {
+      await seed();
+      await call(admin, "POST", "/series/s1/generate-events");
+      const [first] = await eventsOf();
+      const path = `/series/s1/occurrences/${first!.id}`;
+
+      const byTitle = await call(captain, "PATCH", path, { title: "New Title" });
+      expect(byTitle.status).toBe(403);
+      expect(byTitle.body).toEqual({ error: "forbidden_field", fields: ["title"] });
+
+      const byFee = await call(captain, "PATCH", path, { adhocFee: 150 });
+      expect(byFee.status).toBe(403);
+      expect(byFee.body).toEqual({ error: "forbidden_field", fields: ["adhocFee"] });
+    });
+
+    it("rejects invalid title and adhocFee inputs with 422", async () => {
+      await seed();
+      await call(admin, "POST", "/series/s1/generate-events");
+      const [first] = await eventsOf();
+      const path = `/series/s1/occurrences/${first!.id}`;
+
+      for (const bad of [
+        { title: "   " },
+        { title: "x".repeat(121) },
+        { adhocFee: -1 },
+        { adhocFee: 12.5 },
+        { adhocFee: 100_001 },
+      ]) {
+        const res = await call(admin, "PATCH", path, bad);
+        expect(res.status).toBe(422);
+        expect(res.body.error).toBe("invalid_input");
+      }
+    });
+
+    it("refuses title and adhocFee edits once RSVPs have closed", async () => {
+      await seed();
+      await call(admin, "POST", "/series/s1/generate-events");
+      const [first] = await eventsOf();
+      clock.set(first!.rsvpCloseAt);
+      const res = await call(admin, "PATCH", `/series/s1/occurrences/${first!.id}`, {
+        title: "Too Late",
+        adhocFee: 50,
+      });
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe("event_closed");
     });
   });
 });

@@ -276,6 +276,8 @@ export function TextField({
   placeholder,
   hint,
   required = false,
+  disabled = false,
+  maxLength,
 }: {
   readonly label: string;
   readonly value: string;
@@ -284,6 +286,8 @@ export function TextField({
   readonly placeholder?: string;
   readonly hint?: string;
   readonly required?: boolean;
+  readonly disabled?: boolean;
+  readonly maxLength?: number;
 }) {
   return (
     <label className="bcq-terms-field">
@@ -297,6 +301,8 @@ export function TextField({
         value={value}
         placeholder={placeholder}
         required={required}
+        disabled={disabled}
+        maxLength={maxLength}
         inputMode={type === "number" ? "numeric" : undefined}
         min={type === "number" ? 0 : undefined}
         onChange={(event) => {

@@ -6,6 +6,7 @@ import {
   auditLog,
   event,
   notification,
+  pass,
   rsvp,
   series,
   seriesCaptain,
@@ -166,6 +167,145 @@ describe("events routes (S3.0)", () => {
         events: Array<{ id: string }>;
       }>();
       expect(history.events.map((e) => e.id)).toEqual([past.id]);
+    });
+
+    it("returns each event's myRsvpStatus scoped strictly to the requesting member", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const viewer = await makeMember(t.db);
+      const other = await makeMember(t.db);
+      const confirmedEvent = await addEvent(admin.id, { startsInHours: 24 });
+      const declinedEvent = await addEvent(admin.id, { startsInHours: 48 });
+      const unrespondedEvent = await addEvent(admin.id, { startsInHours: 72 });
+
+      await t.db.insert(rsvp).values([
+        {
+          id: "rsv_viewer_confirmed",
+          eventId: confirmedEvent.id,
+          memberId: viewer.id,
+          status: "confirmed",
+          tier: 1,
+          requestedAt: at(-2),
+        },
+        {
+          id: "rsv_viewer_declined",
+          eventId: declinedEvent.id,
+          memberId: viewer.id,
+          status: "declined",
+          tier: 2,
+          requestedAt: at(-2),
+        },
+        {
+          id: "rsv_other_confirmed",
+          eventId: unrespondedEvent.id,
+          memberId: other.id,
+          status: "confirmed",
+          tier: 1,
+          requestedAt: at(-2),
+        },
+        {
+          id: "rsv_other_declined",
+          eventId: confirmedEvent.id,
+          memberId: other.id,
+          status: "declined",
+          tier: 2,
+          requestedAt: at(-2),
+        },
+      ]);
+
+      const res = await get("/events", viewer.clerkUserId);
+      expect(res.status).toBe(200);
+      const body = await res.json<{
+        events: Array<{ id: string; myRsvpStatus: string | null }>;
+      }>();
+      const statusByEvent = new Map(body.events.map((e) => [e.id, e.myRsvpStatus]));
+      expect(statusByEvent.get(confirmedEvent.id)).toBe("confirmed");
+      expect(statusByEvent.get(declinedEvent.id)).toBe("declined");
+      expect(statusByEvent.get(unrespondedEvent.id)).toBeNull();
+    });
+
+    it("returns only the requesting member's active myPassSeriesIds and clock now", async () => {
+      const viewer = await makeMember(t.db);
+      const other = await makeMember(t.db);
+
+      await t.db.insert(pass).values([
+        {
+          id: "pass_viewer_active",
+          memberId: viewer.id,
+          seriesId: "ser_1",
+          priceCharged: 1200,
+          eventsCovered: 10,
+          status: "active",
+          purchasedAt: at(-24),
+        },
+        {
+          id: "pass_viewer_revoked",
+          memberId: viewer.id,
+          seriesId: "ser_2",
+          priceCharged: 1200,
+          eventsCovered: 10,
+          status: "revoked",
+          purchasedAt: at(-48),
+          revokedAt: at(-12),
+        },
+        {
+          id: "pass_other_active",
+          memberId: other.id,
+          seriesId: "ser_2",
+          priceCharged: 1200,
+          eventsCovered: 10,
+          status: "active",
+          purchasedAt: at(-24),
+        },
+      ]);
+
+      const viewerRes = await get("/events", viewer.clerkUserId);
+      expect(viewerRes.status).toBe(200);
+      const viewerBody = await viewerRes.json<{
+        events: unknown[];
+        myPassSeriesIds: string[];
+        now: string;
+      }>();
+      expect(viewerBody.myPassSeriesIds).toEqual(["ser_1"]);
+      expect(viewerBody.now).toBe(new Date(NOW).toISOString());
+
+      const otherRes = await get("/events", other.clerkUserId);
+      expect(otherRes.status).toBe(200);
+      const otherBody = await otherRes.json<{
+        myPassSeriesIds: string[];
+        now: string;
+      }>();
+      expect(otherBody.myPassSeriesIds).toEqual(["ser_2"]);
+      expect(otherBody.now).toBe(new Date(NOW).toISOString());
+    });
+
+    it("returns more than 50 upcoming events up to the bumped upcoming limit", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const viewer = await makeMember(t.db);
+
+      await t.db.insert(event).values(
+        Array.from({ length: 55 }, (_, i) => ({
+          id: `evt_many_${String(i + 1)}`,
+          seriesId: "ser_1",
+          kind: "series" as const,
+          createdBy: admin.id,
+          title: `Upcoming ${String(i + 1)}`,
+          format: "Open" as const,
+          startsAt: at(24 + i * 24),
+          endsAt: at(25.5 + i * 24),
+          location: "Hall X",
+          capacity: 12,
+          adhocFee: 0,
+          maxGuestsPerMember: 1,
+          rsvpCloseAt: at(23 + i * 24),
+          allocationMode: "tiered" as const,
+          shareSlug: `many-slug-${String(i + 1)}`,
+        })),
+      );
+
+      const res = await get("/events?scope=upcoming", viewer.clerkUserId);
+      expect(res.status).toBe(200);
+      const body = await res.json<{ events: Array<{ id: string }> }>();
+      expect(body.events).toHaveLength(55);
     });
 
     it("looks an event up by slug and by id, with viewer flags", async () => {

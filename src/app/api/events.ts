@@ -2,6 +2,15 @@ import { apiFetch } from "./client";
 
 export type AdhocFeeMode = "per_person" | "total";
 
+export type MyRsvpStatus =
+  | "requested"
+  | "confirmed"
+  | "waitlisted"
+  | "offered"
+  | "cancelled"
+  | "late_cancelled"
+  | "declined";
+
 export interface EventDetail {
   readonly id: string;
   readonly slug: string;
@@ -25,6 +34,13 @@ export interface EventDetail {
   readonly status: "scheduled" | "closed" | "cancelled" | "completed";
   /** Past events cannot be edited. */
   readonly readOnly: boolean;
+  readonly myRsvpStatus?: MyRsvpStatus | null;
+}
+
+export interface EventListResponse {
+  readonly events: EventDetail[];
+  readonly myPassSeriesIds: string[];
+  readonly now: string | null;
 }
 
 export interface EventViewer {
@@ -37,9 +53,24 @@ export interface EventWithViewer {
   readonly viewer: EventViewer;
 }
 
-export async function listEvents(scope: "upcoming" | "past" = "upcoming"): Promise<EventDetail[]> {
+export async function listEventsWithMeta(
+  scope: "upcoming" | "past" = "upcoming",
+): Promise<EventListResponse> {
   const path = scope === "past" ? "/events?scope=past" : "/events";
-  return (await apiFetch<{ events: EventDetail[] }>(path)).events;
+  const res = await apiFetch<{
+    events: EventDetail[];
+    myPassSeriesIds?: string[];
+    now?: string | null;
+  }>(path);
+  return {
+    events: res.events,
+    myPassSeriesIds: res.myPassSeriesIds ?? [],
+    now: res.now ?? null,
+  };
+}
+
+export async function listEvents(scope: "upcoming" | "past" = "upcoming"): Promise<EventDetail[]> {
+  return (await listEventsWithMeta(scope)).events;
 }
 
 export function getEventBySlug(slug: string, signal?: AbortSignal): Promise<EventWithViewer> {

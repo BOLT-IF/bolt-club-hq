@@ -6,7 +6,7 @@ Flag: `FLAG_EVENTS` (`"on"` in production `wrangler.jsonc`, `"off"` in previews)
 
 | Route (under `/api/v1`) | Guard | Notes |
 |---|---|---|
-| `GET /events?scope=upcoming\|past` | member | Upcoming: not ended, soonest first (filtered by audience eligibility). Past: ended or completed, newest first. Max 50. Triggers close-on-read (up to 5 due events). |
+| `GET /events?scope=upcoming\|past` | member | Upcoming: not ended, soonest first (filtered by audience eligibility). Past: ended or completed, newest first. Max 120 upcoming / 50 past. Returns `{ events, myPassSeriesIds, now }` with per-event `myRsvpStatus` scoped to the viewer. Triggers close-on-read (up to 5 due events). |
 | `GET /events/by-slug/:slug` | member | `{ event, viewer: { canManage, canSeeAttendees } }`. Exposes `adhocFeeMode` (`per_person` \| `total`) and `settledShareSek` (`null` until closed with confirmed seats > 0). Returns `403 not_eligible` if restricted audience excludes the viewer. Triggers close-on-read. |
 | `GET /events/:id` | member | Same shape and eligibility check. Triggers close-on-read. |
 | `GET /series/by-slug/:slug/next` | member | Earliest event that is `scheduled`, RSVP window open, not ended. 404 when none. Triggers close-on-read. |

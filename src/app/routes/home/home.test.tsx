@@ -77,10 +77,9 @@ describe("home route registration", () => {
 
 describe("HomePage", () => {
   it("renders dashboard for a new member", async () => {
-    stubApi({
+    const calls = stubApi({
       "/me": { body: { id: "mem_new", role: "member", status: "active", seriesIds: [] } },
-      "/events": { body: { events: [sampleEvent()] } },
-      "/events/evt_1/rsvp": { body: { rsvp: null } },
+      "/events": { body: { events: [sampleEvent({ myRsvpStatus: null })] } },
       "/me/ledger": { body: { balanceSek: 0, owedSek: 0, creditSek: 0, items: [] } },
       "/me/payment-claims": { body: { claims: [] } },
       "/passes/offers": {
@@ -152,10 +151,12 @@ describe("HomePage", () => {
     expect(pollLink.getAttribute("href")).toBe("/polls/pol_1");
     expect(screen.getByText("Needs Your Vote")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Admin Tasks" })).toBeNull();
+    expect(calls.some((c) => /\/events\/.+\/rsvp/.test(c))).toBe(false);
   });
 
-  it("caps Unanswered Events to 2 items with a footer link and caps Next RSVPs to 3", async () => {
-    const closingSoonAt = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+  it("caps Unanswered Events to 1 active prompt and advances the queue on answer", async () => {
+    const nowIso = "2027-03-08T10:00:00.000Z";
+    const closingSoonAt = "2027-03-10T10:00:00.000Z";
     const events = [
       sampleEvent({
         id: "e1",
@@ -163,18 +164,39 @@ describe("HomePage", () => {
         title: "Session 1",
         location: "Sollentuna Rackethall",
         rsvpCloseAt: closingSoonAt,
+        myRsvpStatus: null,
       }),
-      sampleEvent({ id: "e2", slug: "e2", title: "Session 2", location: "Sollentuna Rackethall" }),
-      sampleEvent({ id: "e3", slug: "e3", title: "Session 3", location: "Sollentuna Rackethall" }),
-      sampleEvent({ id: "e4", slug: "e4", title: "Session 4", location: "Sollentuna Rackethall" }),
+      sampleEvent({
+        id: "e2",
+        slug: "e2",
+        title: "Session 2",
+        location: "Sollentuna Rackethall",
+        rsvpCloseAt: "2027-03-20T18:00:00.000Z",
+        myRsvpStatus: null,
+      }),
+      sampleEvent({
+        id: "e3",
+        slug: "e3",
+        title: "Session 3",
+        location: "Sollentuna Rackethall",
+        rsvpCloseAt: "2027-03-20T18:00:00.000Z",
+        myRsvpStatus: null,
+      }),
+      sampleEvent({
+        id: "e4",
+        slug: "e4",
+        title: "Session 4",
+        location: "Sollentuna Rackethall",
+        rsvpCloseAt: "2027-03-20T18:00:00.000Z",
+        myRsvpStatus: null,
+      }),
     ];
     stubApi({
       "/me": { body: { id: "mem_cap", role: "member", status: "active", seriesIds: [] } },
-      "/events": { body: { events } },
-      "/events/e1/rsvp": { body: { rsvp: null } },
-      "/events/e2/rsvp": { body: { rsvp: null } },
-      "/events/e3/rsvp": { body: { rsvp: null } },
-      "/events/e4/rsvp": { body: { rsvp: null } },
+      "/events": { body: { events, myPassSeriesIds: [], now: nowIso } },
+      "/events/e1/rsvp/decline": {
+        body: { rsvp: { id: "r1", status: "declined", tier: 2, guests: [] } },
+      },
       "/me/ledger": { body: { balanceSek: 0, owedSek: 0, creditSek: 0, items: [] } },
       "/me/payment-claims": { body: { claims: [] } },
       "/passes/offers": { body: { offers: [], passes: [] } },
@@ -184,13 +206,21 @@ describe("HomePage", () => {
     renderHome();
 
     expect(await screen.findByText("Session 1")).toBeTruthy();
-    expect(screen.getByText("Session 2")).toBeTruthy();
+    expect(screen.queryByText("Session 2")).toBeNull();
     expect(screen.queryByText("Session 3")).toBeNull();
     expect(screen.queryByText("Session 4")).toBeNull();
     expect(screen.getAllByText("Closes Soon")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Going to Session 1" })).toBeTruthy();
-    const moreLink = screen.getByRole("link", { name: /\+2 More in Events/ });
+    expect(screen.getByRole("button", { name: "Not Going to Session 1" })).toBeTruthy();
+    const moreLink = screen.getByRole("link", { name: /\+3 More in Events/ });
     expect(moreLink.getAttribute("href")).toBe("/events");
+
+    fireEvent.click(screen.getByRole("button", { name: "Not Going to Session 1" }));
+
+    expect(await screen.findByText("Session 2")).toBeTruthy();
+    expect(screen.queryByText("Session 1")).toBeNull();
+    expect(screen.getByRole("button", { name: "Going to Session 2" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: /\+2 More in Events/ })).toBeTruthy();
   });
 
   it("shows 'No upcoming RSVPs' when both confirmed and unanswered lists are empty", async () => {
@@ -212,9 +242,12 @@ describe("HomePage", () => {
   it("renders dashboard for a prepaid member", async () => {
     stubApi({
       "/me": { body: { id: "mem_prepaid", role: "member", status: "active", seriesIds: [] } },
-      "/events": { body: { events: [sampleEvent()] } },
-      "/events/evt_1/rsvp": {
-        body: { rsvp: { id: "rsvp_1", status: "confirmed", tier: 1, guests: [] } },
+      "/events": {
+        body: {
+          events: [sampleEvent({ myRsvpStatus: "confirmed" })],
+          myPassSeriesIds: ["ser_1"],
+          now: "2027-03-08T10:00:00.000Z",
+        },
       },
       "/me/ledger": { body: { balanceSek: 0, owedSek: 0, creditSek: 0, items: [] } },
       "/me/payment-claims": { body: { claims: [] } },
@@ -373,11 +406,15 @@ describe("HomePage", () => {
         }
         if (path === "/events") {
           return Promise.resolve(
-            new Response(JSON.stringify({ events: [sampleEvent()] }), { status: 200 }),
+            new Response(
+              JSON.stringify({
+                events: [sampleEvent({ myRsvpStatus: null })],
+                myPassSeriesIds: [],
+                now: "2027-03-08T10:00:00.000Z",
+              }),
+              { status: 200 },
+            ),
           );
-        }
-        if (path === "/events/evt_1/rsvp" && method === "GET") {
-          return Promise.resolve(new Response(JSON.stringify({ rsvp: null }), { status: 200 }));
         }
         if (path === "/events/evt_1/rsvp/decline" && method === "POST") {
           return Promise.resolve(
@@ -398,5 +435,118 @@ describe("HomePage", () => {
       expect(screen.queryByRole("heading", { name: "Unanswered Events" })).toBeNull();
     });
     expect(calls).toContain("POST /api/v1/events/evt_1/rsvp/decline");
+    expect(calls.some((c) => c.startsWith("GET /api/v1/events/") && c.endsWith("/rsvp"))).toBe(
+      false,
+    );
+  });
+
+  it("makes zero per-event RSVP GETs and finds confirmed RSVPs beyond index 6", async () => {
+    const events = [
+      ...Array.from({ length: 7 }, (_, i) =>
+        sampleEvent({
+          id: `evt_unans_${String(i)}`,
+          slug: `u${String(i)}`,
+          seriesId: "ser_other",
+          title: `Other Session ${String(i + 1)}`,
+          startsAt: `2027-03-${String(9 + i).padStart(2, "0")}T18:00:00.000Z`,
+          endsAt: `2027-03-${String(9 + i).padStart(2, "0")}T19:30:00.000Z`,
+          myRsvpStatus: null,
+        }),
+      ),
+      sampleEvent({
+        id: "evt_deep_confirmed",
+        slug: "deep-rsvp",
+        seriesId: "ser_dropin",
+        title: "Deep Confirmed Session",
+        startsAt: "2027-04-15T18:00:00.000Z",
+        endsAt: "2027-04-15T19:30:00.000Z",
+        myRsvpStatus: "confirmed",
+      }),
+    ];
+
+    const calls = stubApi({
+      "/me": { body: { id: "mem_deep", role: "member", status: "active", seriesIds: [] } },
+      "/events": {
+        body: { events, myPassSeriesIds: ["ser_pass"], now: "2027-03-08T10:00:00.000Z" },
+      },
+    });
+
+    renderHome({ events: true, money: false, inbox: false, polls: false });
+
+    const rsvpLink = await screen.findByRole("link", {
+      name: /Deep Confirmed Session.*Confirmed/,
+    });
+    expect(rsvpLink.getAttribute("href")).toBe("/events/deep-rsvp");
+    expect(calls.some((c) => /\/events\/.+\/rsvp$/.test(c))).toBe(false);
+  });
+
+  it("scopes Unanswered Events for pass holders to This Week + Next Week pass series and one-offs", async () => {
+    stubApi({
+      "/me": { body: { id: "mem_pass", role: "member", status: "active", seriesIds: [] } },
+      "/events": {
+        body: {
+          now: "2027-03-08T10:00:00.000Z", // Mon 8 Mar -> This Week ends 14 Mar, Next Week ends 21 Mar
+          myPassSeriesIds: ["ser_pass"],
+          events: [
+            sampleEvent({
+              id: "e_other_near",
+              slug: "other-near",
+              seriesId: "ser_other",
+              title: "Other Series This Week",
+              startsAt: "2027-03-10T18:00:00.000Z",
+              endsAt: "2027-03-10T19:30:00.000Z",
+              myRsvpStatus: null,
+            }),
+            sampleEvent({
+              id: "e_pass_this_week",
+              slug: "pass-tw",
+              seriesId: "ser_pass",
+              title: "My Pass This Week",
+              startsAt: "2027-03-11T18:00:00.000Z",
+              endsAt: "2027-03-11T19:30:00.000Z",
+              myRsvpStatus: null,
+            }),
+            sampleEvent({
+              id: "e_oneoff_next_week",
+              slug: "oneoff-nw",
+              seriesId: null,
+              kind: "member_oneoff",
+              title: "Weekend One-off Next Week",
+              startsAt: "2027-03-20T14:00:00.000Z",
+              endsAt: "2027-03-20T15:30:00.000Z",
+              myRsvpStatus: null,
+            }),
+            sampleEvent({
+              id: "e_pass_far",
+              slug: "pass-far",
+              seriesId: "ser_pass",
+              title: "My Pass Four Weeks Out",
+              startsAt: "2027-04-08T18:00:00.000Z",
+              endsAt: "2027-04-08T19:30:00.000Z",
+              myRsvpStatus: null,
+            }),
+          ],
+        },
+      },
+      "/events/e_pass_this_week/rsvp": {
+        body: { rsvp: { id: "r1", status: "confirmed", tier: 1, guests: [] } },
+      },
+    });
+
+    renderHome({ events: true, money: false, inbox: false, polls: false });
+
+    expect(await screen.findByText("My Pass This Week")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /\+1 More in Events/ })).toBeTruthy();
+    expect(screen.queryByText("Other Series This Week")).toBeNull();
+    expect(screen.queryByText("My Pass Four Weeks Out")).toBeNull();
+    expect(screen.queryByText("Weekend One-off Next Week")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Going to My Pass This Week" }));
+
+    expect(await screen.findByText("Weekend One-off Next Week")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /My Pass This Week.*Confirmed/ })).toBeTruthy();
+    expect(screen.queryByText("Other Series This Week")).toBeNull();
+    expect(screen.queryByText("My Pass Four Weeks Out")).toBeNull();
+    expect(screen.queryByText(/More in Events/)).toBeNull();
   });
 });

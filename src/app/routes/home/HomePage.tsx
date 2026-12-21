@@ -1,15 +1,9 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 
 import { ApiError, apiFetch } from "../../api/client";
-import { listEvents, type EventDetail } from "../../api/events";
+import { listEventsWithMeta, type EventDetail, type MyRsvpStatus } from "../../api/events";
 import { fetchMyLedger, type MyLedger } from "../../api/ledger";
-import {
-  declineRsvp,
-  getMyRsvp,
-  putRsvp,
-  type RsvpStatus,
-  type RsvpView,
-} from "../../components/rsvp/api";
+import { declineRsvp, putRsvp } from "../../components/rsvp/api";
 import {
   AppLink,
   Button,
@@ -21,6 +15,7 @@ import {
 } from "../../components/ui";
 import { useFeatureFlag } from "../../lib/flags";
 import { formatWhen } from "../events/format";
+import { groupUpcomingEvents } from "../events/grouping";
 import { fetchPassOffers, type MemberPass } from "../money/passes/passesApi";
 import { listPolls, type Poll } from "../polls/api";
 import "./home.css";
@@ -285,13 +280,14 @@ interface PaymentClaimSummary {
 
 interface EventWithRsvp {
   readonly event: EventDetail;
-  readonly rsvp: RsvpView | null;
+  readonly status: MyRsvpStatus;
 }
 
 interface HomeData {
   readonly actor: ActorSummary;
   readonly rsvps: readonly EventWithRsvp[];
   readonly unanswered: readonly EventDetail[];
+  readonly nowMs: number;
   readonly ledger: MyLedger | null;
   readonly pendingClaims: readonly PaymentClaimSummary[];
   readonly activePasses: readonly MemberPass[];
@@ -309,20 +305,35 @@ type LoadState =
   | { readonly kind: "error" }
   | { readonly kind: "ready"; readonly data: HomeData };
 
-const MAX_EVENT_LOOKUPS = 6;
 const MAX_HOME_RSVPS = 3;
-const MAX_HOME_UNANSWERED = 2;
+const MAX_HOME_UNANSWERED = 1;
 const CLOSE_SOON_MS = 5 * 24 * 60 * 60 * 1000;
 
-function isRsvpClosingSoon(rsvpCloseAt: string, nowMs: number = Date.now()): boolean {
+function resolveNow(iso: string | null): Date {
+  if (iso) {
+    const parsed = new Date(iso);
+    if (!Number.isNaN(parsed.getTime())) return parsed;
+  }
+  return new Date();
+}
+
+function isRsvpClosingSoon(rsvpCloseAt: string, nowMs: number): boolean {
   const closeMs = Date.parse(rsvpCloseAt);
   return Number.isFinite(closeMs) && closeMs > nowMs && closeMs <= nowMs + CLOSE_SOON_MS;
 }
 
-const RSVP_CHIP: Record<
-  Exclude<RsvpStatus, "cancelled" | "late_cancelled" | "declined">,
-  { readonly tone: StatusTone; readonly label: string }
-> = {
+type ActiveRsvpStatus = Exclude<MyRsvpStatus, "cancelled" | "late_cancelled" | "declined">;
+
+function isActiveRsvpStatus(status: MyRsvpStatus | null | undefined): status is ActiveRsvpStatus {
+  return (
+    status === "confirmed" ||
+    status === "requested" ||
+    status === "waitlisted" ||
+    status === "offered"
+  );
+}
+
+const RSVP_CHIP: Record<ActiveRsvpStatus, { readonly tone: StatusTone; readonly label: string }> = {
   confirmed: { tone: "success", label: "Confirmed" },
   requested: { tone: "info", label: "Requested" },
   waitlisted: { tone: "warning", label: "Waitlisted" },
@@ -336,31 +347,30 @@ function settledValue<T>(result: PromiseSettledResult<T>, fallback: T): T {
 async function loadEventsSection(): Promise<{
   rsvps: EventWithRsvp[];
   unanswered: EventDetail[];
+  nowMs: number;
 }> {
-  const all = await listEvents("upcoming");
-  const upcoming = all
-    .filter((e) => !e.readOnly && e.status !== "cancelled")
-    .slice(0, MAX_EVENT_LOOKUPS);
-  const rsvpResults = await Promise.allSettled(upcoming.map((e) => getMyRsvp(e.id)));
+  const res = await listEventsWithMeta("upcoming");
+  const now = resolveNow(res.now);
+  const active = res.events.filter((e) => !e.readOnly && e.status !== "cancelled");
 
   const rsvps: EventWithRsvp[] = [];
-  const unanswered: EventDetail[] = [];
-
-  for (const [i, event] of upcoming.entries()) {
-    const res = rsvpResults[i];
-    const rsvp = res && res.status === "fulfilled" ? res.value : null;
-    if (
-      rsvp &&
-      rsvp.status !== "cancelled" &&
-      rsvp.status !== "late_cancelled" &&
-      rsvp.status !== "declined"
-    ) {
-      rsvps.push({ event, rsvp });
-    } else if (event.status === "scheduled" && rsvp?.status !== "declined") {
-      unanswered.push(event);
+  for (const event of active) {
+    if (isActiveRsvpStatus(event.myRsvpStatus)) {
+      rsvps.push({ event, status: event.myRsvpStatus });
     }
   }
-  return { rsvps, unanswered };
+
+  const passSet = new Set(res.myPassSeriesIds);
+  const nearHorizon = groupUpcomingEvents(active, now).visibleGroups.flatMap((g) => g.events);
+  const unanswered: EventDetail[] = [];
+  for (const event of nearHorizon) {
+    if (event.status !== "scheduled") continue;
+    if (isActiveRsvpStatus(event.myRsvpStatus) || event.myRsvpStatus === "declined") continue;
+    if (passSet.size > 0 && event.seriesId !== null && !passSet.has(event.seriesId)) continue;
+    unanswered.push(event);
+  }
+
+  return { rsvps, unanswered, nowMs: now.getTime() };
 }
 
 function balanceSummary(ledger: MyLedger): { tone: StatusTone; text: string } {
@@ -401,6 +411,7 @@ export function HomePage() {
             actor,
             rsvps: [],
             unanswered: [],
+            nowMs: 0,
             ledger: null,
             pendingClaims: [],
             activePasses: [],
@@ -416,7 +427,11 @@ export function HomePage() {
         await Promise.allSettled([
           eventsOn && isActive
             ? loadEventsSection()
-            : Promise.resolve({ rsvps: [] as EventWithRsvp[], unanswered: [] as EventDetail[] }),
+            : Promise.resolve({
+                rsvps: [] as EventWithRsvp[],
+                unanswered: [] as EventDetail[],
+                nowMs: 0,
+              }),
           moneyOn ? fetchMyLedger() : Promise.resolve(null),
           moneyOn
             ? apiFetch<{ claims: PaymentClaimSummary[] }>("/me/payment-claims", {
@@ -439,7 +454,7 @@ export function HomePage() {
             : Promise.resolve(null),
         ]);
 
-      const eventsData = settledValue(eventsRes, { rsvps: [], unanswered: [] });
+      const eventsData = settledValue(eventsRes, { rsvps: [], unanswered: [], nowMs: 0 });
       const claims = settledValue(claimsRes, { claims: [] }).claims;
       const passesData = settledValue(passesRes, { offers: [], passes: [] });
       const polls = settledValue(pollsRes, []);
@@ -452,6 +467,7 @@ export function HomePage() {
           actor,
           rsvps: eventsData.rsvps,
           unanswered: eventsData.unanswered,
+          nowMs: eventsData.nowMs,
           ledger: settledValue(ledgerRes, null),
           pendingClaims: claims.filter((c) => c.status === "pending"),
           activePasses: passesData.passes.filter((p) => p.status === "active"),
@@ -652,14 +668,8 @@ export function HomePage() {
                 }
               />
               <ul className="bcq-home__divided-list">
-                {data.rsvps.slice(0, MAX_HOME_RSVPS).map(({ event, rsvp }) => {
-                  const chip =
-                    rsvp &&
-                    rsvp.status !== "cancelled" &&
-                    rsvp.status !== "late_cancelled" &&
-                    rsvp.status !== "declined"
-                      ? RSVP_CHIP[rsvp.status]
-                      : null;
+                {data.rsvps.slice(0, MAX_HOME_RSVPS).map(({ event, status }) => {
+                  const chip = isActiveRsvpStatus(status) ? RSVP_CHIP[status] : null;
                   return (
                     <li key={event.id}>
                       <AppLink href={`/events/${event.slug}`} className="bcq-home__divided-row">
@@ -720,7 +730,10 @@ export function HomePage() {
                               );
                               const nextRsvps =
                                 action === "going"
-                                  ? [...prev.data.rsvps, { event, rsvp: saved }]
+                                  ? [...prev.data.rsvps, { event, status: saved.status }].sort(
+                                      (a, b) =>
+                                        Date.parse(a.event.startsAt) - Date.parse(b.event.startsAt),
+                                    )
                                   : prev.data.rsvps;
                               return {
                                 kind: "ready",
@@ -744,7 +757,7 @@ export function HomePage() {
                             <span className="bcq-home__row-main">
                               <span className="bcq-home__row-title-line">
                                 <span className="bcq-home__row-title">{event.title}</span>
-                                {isRsvpClosingSoon(event.rsvpCloseAt) ? (
+                                {isRsvpClosingSoon(event.rsvpCloseAt, data.nowMs) ? (
                                   <StatusChip tone="warning">Closes Soon</StatusChip>
                                 ) : null}
                               </span>

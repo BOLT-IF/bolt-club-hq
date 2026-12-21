@@ -306,7 +306,7 @@ type LoadState =
   | { readonly kind: "ready"; readonly data: HomeData };
 
 const MAX_HOME_RSVPS = 3;
-const MAX_HOME_UNANSWERED = 2;
+const MAX_HOME_UNANSWERED = 1;
 const CLOSE_SOON_MS = 5 * 24 * 60 * 60 * 1000;
 
 function resolveNow(iso: string | null): Date {

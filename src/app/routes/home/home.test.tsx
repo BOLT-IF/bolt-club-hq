@@ -154,7 +154,7 @@ describe("HomePage", () => {
     expect(calls.some((c) => /\/events\/.+\/rsvp/.test(c))).toBe(false);
   });
 
-  it("caps Unanswered Events to 2 items with a footer link and caps Next RSVPs to 3", async () => {
+  it("caps Unanswered Events to 1 active prompt and advances the queue on answer", async () => {
     const nowIso = "2027-03-08T10:00:00.000Z";
     const closingSoonAt = "2027-03-10T10:00:00.000Z";
     const events = [
@@ -194,6 +194,9 @@ describe("HomePage", () => {
     stubApi({
       "/me": { body: { id: "mem_cap", role: "member", status: "active", seriesIds: [] } },
       "/events": { body: { events, myPassSeriesIds: [], now: nowIso } },
+      "/events/e1/rsvp/decline": {
+        body: { rsvp: { id: "r1", status: "declined", tier: 2, guests: [] } },
+      },
       "/me/ledger": { body: { balanceSek: 0, owedSek: 0, creditSek: 0, items: [] } },
       "/me/payment-claims": { body: { claims: [] } },
       "/passes/offers": { body: { offers: [], passes: [] } },
@@ -203,13 +206,21 @@ describe("HomePage", () => {
     renderHome();
 
     expect(await screen.findByText("Session 1")).toBeTruthy();
-    expect(screen.getByText("Session 2")).toBeTruthy();
+    expect(screen.queryByText("Session 2")).toBeNull();
     expect(screen.queryByText("Session 3")).toBeNull();
     expect(screen.queryByText("Session 4")).toBeNull();
     expect(screen.getAllByText("Closes Soon")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Going to Session 1" })).toBeTruthy();
-    const moreLink = screen.getByRole("link", { name: /\+2 More in Events/ });
+    expect(screen.getByRole("button", { name: "Not Going to Session 1" })).toBeTruthy();
+    const moreLink = screen.getByRole("link", { name: /\+3 More in Events/ });
     expect(moreLink.getAttribute("href")).toBe("/events");
+
+    fireEvent.click(screen.getByRole("button", { name: "Not Going to Session 1" }));
+
+    expect(await screen.findByText("Session 2")).toBeTruthy();
+    expect(screen.queryByText("Session 1")).toBeNull();
+    expect(screen.getByRole("button", { name: "Going to Session 2" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: /\+2 More in Events/ })).toBeTruthy();
   });
 
   it("shows 'No upcoming RSVPs' when both confirmed and unanswered lists are empty", async () => {
@@ -517,12 +528,23 @@ describe("HomePage", () => {
           ],
         },
       },
+      "/events/e_pass_this_week/rsvp": {
+        body: { rsvp: { id: "r1", status: "confirmed", tier: 1, guests: [] } },
+      },
     });
 
     renderHome({ events: true, money: false, inbox: false, polls: false });
 
     expect(await screen.findByText("My Pass This Week")).toBeTruthy();
-    expect(screen.getByText("Weekend One-off Next Week")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /\+1 More in Events/ })).toBeTruthy();
+    expect(screen.queryByText("Other Series This Week")).toBeNull();
+    expect(screen.queryByText("My Pass Four Weeks Out")).toBeNull();
+    expect(screen.queryByText("Weekend One-off Next Week")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Going to My Pass This Week" }));
+
+    expect(await screen.findByText("Weekend One-off Next Week")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /My Pass This Week.*Confirmed/ })).toBeTruthy();
     expect(screen.queryByText("Other Series This Week")).toBeNull();
     expect(screen.queryByText("My Pass Four Weeks Out")).toBeNull();
     expect(screen.queryByText(/More in Events/)).toBeNull();

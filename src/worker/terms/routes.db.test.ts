@@ -6,6 +6,7 @@ import { auditLog, event, member, pass, series, seriesCaptain, term } from "../.
 import { FixedClock } from "../core/clock";
 import { configureRequestDeps } from "../core/context";
 import { TEST_IDENTITY_HEADER } from "../core/test-identity";
+import { NEXT_DUE_KEY } from "../scheduler/schedule";
 import { createTestDatabase, type TestDatabase } from "../test-support/database";
 import { makeMember } from "../test-support/factories";
 import routes from "./routes";
@@ -209,6 +210,36 @@ describe("terms, series, captains, clone (S3.1)", () => {
       const rows = await t.db.select().from(series);
       const locked = Object.fromEntries(rows.map((r) => [r.id, r.skipDatesLocked]));
       expect(locked).toEqual({ s1: true, s2: true, s3: false });
+    });
+
+    it("opening for passes marks KV scheduler due with the earliest unclosed scheduled event", async () => {
+      await seedTerm("t1");
+      await seedSeries("s1", "t1");
+      await seedEvent("s1", "e1", 16, "scheduled");
+
+      const store = new Map<string, string>();
+      const kv = {
+        get: (k: string) => Promise.resolve(store.get(k) ?? null),
+        put: (k: string, v: string) => {
+          store.set(k, v);
+          return Promise.resolve();
+        },
+      } as unknown as KVNamespace;
+
+      const res = await routes.request(
+        "/terms/t1",
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            [TEST_IDENTITY_HEADER]: admin.clerkUserId,
+          },
+          body: JSON.stringify({ status: "open_for_passes" }),
+        },
+        { ENV: "test", KV: kv },
+      );
+      expect(res.status).toBe(200);
+      expect(store.get(NEXT_DUE_KEY)).toBe(String(new Date("2027-02-03T18:00:00Z").getTime()));
     });
 
     it("dates can change only while the term is a draft; the name always can", async () => {

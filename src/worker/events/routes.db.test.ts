@@ -61,9 +61,13 @@ describe("events routes (S3.0)", () => {
     );
 
   async function seed() {
-    await t.db
-      .insert(term)
-      .values({ id: "t1", name: "Spring", startsOn: "2027-01-01", endsOn: "2027-06-01" });
+    await t.db.insert(term).values({
+      id: "t1",
+      name: "Spring",
+      startsOn: "2027-01-01",
+      endsOn: "2027-06-01",
+      status: "active",
+    });
     for (const id of ["ser_1", "ser_2"]) {
       await t.db.insert(series).values({
         id,
@@ -406,6 +410,84 @@ describe("events routes (S3.0)", () => {
         404,
       );
       expect((await get("/series/by-slug/missing/next", admin.clerkUserId)).status).toBe(404);
+    });
+
+    it("hides draft-term events from lists, details, and series next while keeping one-offs visible, and reveals them once open_for_passes", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const viewer = await makeMember(t.db);
+      await t.db.insert(term).values({
+        id: "t_draft",
+        name: "Autumn Draft",
+        startsOn: "2027-08-01",
+        endsOn: "2027-12-01",
+        status: "draft",
+      });
+      await t.db.insert(series).values({
+        id: "ser_draft",
+        termId: "t_draft",
+        name: "Draft Thu",
+        format: "Open",
+        weekday: 4,
+        startTime: "19:00",
+        durationMin: 90,
+        capacity: 12,
+        passPrice: 1200,
+        adhocFee: 120,
+        shareSlug: "series-slug-draft",
+        passCap: 10,
+      });
+
+      const draftUpcoming = await addEvent(admin.id, { seriesId: "ser_draft", startsInHours: 24 });
+      const draftPast = await addEvent(admin.id, {
+        seriesId: "ser_draft",
+        startsInHours: -48,
+        rsvpCloseAt: at(-72),
+      });
+      const oneoff = await addEvent(admin.id, {
+        seriesId: null,
+        kind: "member_oneoff",
+        startsInHours: 48,
+      });
+
+      const upcomingDraft = await (
+        await get("/events?scope=upcoming", viewer.clerkUserId)
+      ).json<{ events: Array<{ id: string }> }>();
+      expect(upcomingDraft.events.map((e) => e.id)).toEqual([oneoff.id]);
+
+      const pastDraft = await (
+        await get("/events?scope=past", viewer.clerkUserId)
+      ).json<{ events: Array<{ id: string }> }>();
+      expect(pastDraft.events).toEqual([]);
+
+      expect((await get(`/events/${draftUpcoming.id}`, viewer.clerkUserId)).status).toBe(404);
+      expect((await get(`/events/${draftUpcoming.id}`, admin.clerkUserId)).status).toBe(404);
+      expect(
+        (await get(`/events/by-slug/${draftUpcoming.shareSlug}`, viewer.clerkUserId)).status,
+      ).toBe(404);
+      expect((await get("/series/by-slug/series-slug-draft/next", viewer.clerkUserId)).status).toBe(
+        404,
+      );
+
+      // Opening the term for passes reveals its events across all member reads.
+      await t.db.update(term).set({ status: "open_for_passes" }).where(eq(term.id, "t_draft"));
+
+      const upcomingOpen = await (
+        await get("/events?scope=upcoming", viewer.clerkUserId)
+      ).json<{ events: Array<{ id: string }> }>();
+      expect(upcomingOpen.events.map((e) => e.id)).toEqual([draftUpcoming.id, oneoff.id]);
+
+      const pastOpen = await (
+        await get("/events?scope=past", viewer.clerkUserId)
+      ).json<{ events: Array<{ id: string }> }>();
+      expect(pastOpen.events.map((e) => e.id)).toEqual([draftPast.id]);
+
+      expect((await get(`/events/${draftUpcoming.id}`, viewer.clerkUserId)).status).toBe(200);
+      expect(
+        (await get(`/events/by-slug/${draftUpcoming.shareSlug}`, viewer.clerkUserId)).status,
+      ).toBe(200);
+      const nextRes = await get("/series/by-slug/series-slug-draft/next", viewer.clerkUserId);
+      expect(nextRes.status).toBe(200);
+      expect((await nextRes.json<{ event: { id: string } }>()).event.id).toBe(draftUpcoming.id);
     });
   });
 

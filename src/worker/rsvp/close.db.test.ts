@@ -27,7 +27,7 @@ import { createTestDatabase, type TestDatabase } from "../test-support/database"
 import { makeMember } from "../test-support/factories";
 import { FakePrepaid, FakePublishOg } from "../test-support/fakes";
 import type { AppEnv } from "../types";
-import { closeDueEvents, closeEvent } from "./close";
+import { closeDueEvents, closeEvent, nextCloseDueAt } from "./close";
 import { CLOSE_TICK_HOOK, runCloseTick } from "./close-tick";
 import { configureRsvpDeps } from "./deps";
 import rsvpRoutes from "./routes";
@@ -87,9 +87,13 @@ describe("close processing + charges (S4.3)", () => {
     send("PUT", `/events/${eventId}/rsvp`, clerkUserId, { body: { guests } });
 
   async function seedSeries() {
-    await t.db
-      .insert(term)
-      .values({ id: "t1", name: "Spring", startsOn: "2027-01-01", endsOn: "2027-06-30" });
+    await t.db.insert(term).values({
+      id: "t1",
+      name: "Spring",
+      startsOn: "2027-01-01",
+      endsOn: "2027-06-30",
+      status: "active",
+    });
     await t.db.insert(series).values({
       id: "ser_1",
       termId: "t1",
@@ -461,6 +465,63 @@ describe("close processing + charges (S4.3)", () => {
       expect(await closeEvent(t.db, clock, future.id)).toBe(false);
       expect(await closeEvent(t.db, clock, cancelled.id)).toBe(false);
       expect(await closeDueEvents(t.db, clock)).toBe(0);
+    });
+
+    it("ignores due and future events belonging to a draft term in closeDueEvents and nextCloseDueAt", async () => {
+      await t.db.insert(term).values({
+        id: "t_draft",
+        name: "Autumn Draft",
+        startsOn: "2027-08-01",
+        endsOn: "2027-12-01",
+        status: "draft",
+      });
+      await t.db.insert(series).values({
+        id: "ser_draft",
+        termId: "t_draft",
+        name: "Draft Thu",
+        format: "Mixed Doubles",
+        weekday: 4,
+        startTime: "19:00",
+        durationMin: 90,
+        capacity: 4,
+        passPrice: 1200,
+        adhocFee: 120,
+        shareSlug: "ser-slug-draft",
+        passCap: 4,
+      });
+
+      const draftDue = await addEvent({
+        seriesId: "ser_draft",
+        rsvpCloseAt: at(-1),
+        startsAt: at(10),
+        endsAt: at(12),
+      });
+      await addEvent({
+        seriesId: "ser_draft",
+        rsvpCloseAt: at(5),
+        startsAt: at(20),
+        endsAt: at(22),
+      });
+
+      expect(await closeDueEvents(t.db, clock)).toBe(0);
+      expect(await closeDueEvents(t.db, clock, { targetEventId: draftDue.id })).toBe(0);
+      expect(await closeDueEvents(t.db, clock, { targetSlug: draftDue.shareSlug })).toBe(0);
+      expect(await nextCloseDueAt(t.db)).toBeNull();
+
+      const [stillOpen] = await t.db.select().from(event).where(eq(event.id, draftDue.id));
+      expect(stillOpen?.status).toBe("scheduled");
+      expect(stillOpen?.closedProcessedAt).toBeNull();
+
+      // An active-term event later than the draft event is what nextCloseDueAt returns.
+      const activeFuture = await addEvent({
+        seriesId: "ser_1",
+        rsvpCloseAt: at(12),
+        startsAt: at(30),
+        endsAt: at(32),
+      });
+      expect((await nextCloseDueAt(t.db))?.toISOString()).toBe(
+        activeFuture.rsvpCloseAt.toISOString(),
+      );
     });
   });
 

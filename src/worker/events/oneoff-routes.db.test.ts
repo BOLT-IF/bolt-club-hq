@@ -213,9 +213,13 @@ describe("one-off events (S3.3)", () => {
   });
 
   it("only the owner, a captain of its series or an admin can edit", async () => {
-    await t.db
-      .insert(term)
-      .values({ id: "t1", name: "Spring", startsOn: "2027-01-01", endsOn: "2027-06-01" });
+    await t.db.insert(term).values({
+      id: "t1",
+      name: "Spring",
+      startsOn: "2027-01-01",
+      endsOn: "2027-06-01",
+      status: "active",
+    });
     await t.db.insert(series).values({
       id: "ser_1",
       termId: "t1",

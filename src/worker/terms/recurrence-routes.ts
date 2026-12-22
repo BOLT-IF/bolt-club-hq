@@ -24,6 +24,8 @@ import { derivePassCap } from "./rules";
 type SeriesRow = typeof series.$inferSelect;
 type TermRow = typeof term.$inferSelect;
 type Out<T> = { ok: true; value: T } | { ok: false; status: ContentfulStatusCode; body: object };
+type GeneratedOut = { events: EventRow[]; isDraft: boolean };
+type UpdatedOut = { event: EventRow; isDraft: boolean };
 
 const ok = <T>(value: T): Out<T> => ({ ok: true, value });
 const fail = (status: ContentfulStatusCode, error: string, extra: object = {}): Out<never> => ({
@@ -282,7 +284,7 @@ export default new Hono<AppEnv>()
     const id = c.req.param("id");
     const now = clock.now();
 
-    const out = await db.transaction(async (tx): Promise<Out<EventRow[]>> => {
+    const out = await db.transaction(async (tx): Promise<Out<GeneratedOut>> => {
       // The series row lock serialises concurrent runs, so a date is never generated twice.
       const found = await loadSeries(tx, id, true);
       if (!found) return fail(404, "not_found");
@@ -339,15 +341,18 @@ export default new Hono<AppEnv>()
         },
         crypto.randomUUID(),
       );
-      return ok(created);
+      return ok({ events: created, isDraft: t.status === "draft" });
     });
     if (!out.ok) return c.json(out.body, out.status);
-    await publishOg(c, out.value);
-    await scheduleClose(
-      c,
-      out.value.map((e) => e.rsvpCloseAt),
-    );
-    return c.json({ created: out.value.length, events: out.value });
+    const { events, isDraft } = out.value;
+    if (!isDraft) {
+      await publishOg(c, events);
+      await scheduleClose(
+        c,
+        events.map((e) => e.rsvpCloseAt),
+      );
+    }
+    return c.json({ created: events.length, events });
   })
 
   .patch(
@@ -371,7 +376,7 @@ export default new Hono<AppEnv>()
       const eventId = c.req.param("eventId");
       const now = clock.now();
 
-      const out = await db.transaction(async (tx): Promise<Out<EventRow>> => {
+      const out = await db.transaction(async (tx): Promise<Out<UpdatedOut>> => {
         const found = await loadSeries(tx, seriesId, true);
         if (!found) return fail(404, "not_found");
         const { series: s, term: t } = found;
@@ -450,11 +455,13 @@ export default new Hono<AppEnv>()
           },
           crypto.randomUUID(),
         );
-        return ok(updated);
+        return ok({ event: updated, isDraft: t.status === "draft" });
       });
       if (!out.ok) return c.json(out.body, out.status);
-      await publishOg(c, [out.value]);
-      await scheduleClose(c, [out.value.rsvpCloseAt]);
-      return c.json({ event: out.value });
+      if (!out.value.isDraft) {
+        await publishOg(c, [out.value.event]);
+        await scheduleClose(c, [out.value.event.rsvpCloseAt]);
+      }
+      return c.json({ event: out.value.event });
     },
   );

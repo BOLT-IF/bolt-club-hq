@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, gt, lte, or } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gt, isNull, lte, ne, or } from "drizzle-orm";
 
-import { event, eventEligibleMember, series } from "../../../db/schema";
+import { event, eventEligibleMember, series, term } from "../../../db/schema";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
 import type { Db } from "../core/db/client";
@@ -110,6 +110,16 @@ export async function updateEvent(
   return row;
 }
 
+export async function isEventInDraftTerm(db: Db, e: { seriesId: string | null }): Promise<boolean> {
+  if (e.seriesId === null) return false;
+  const [row] = await db
+    .select({ status: term.status })
+    .from(series)
+    .innerJoin(term, eq(series.termId, term.id))
+    .where(eq(series.id, e.seriesId));
+  return row?.status === "draft";
+}
+
 export async function getEventById(db: Db, id: string): Promise<EventRow | null> {
   const [row] = await db.select().from(event).where(eq(event.id, id));
   return row ?? null;
@@ -122,6 +132,7 @@ export async function getEventBySlug(db: Db, slug: string): Promise<EventRow | n
 
 const UPCOMING_LIST_LIMIT = 120;
 const PAST_LIST_LIMIT = 50;
+const nonDraftTerm = or(isNull(term.status), ne(term.status, "draft"));
 
 /** Upcoming: not yet ended, soonest first (cancelled ones stay visible). Past: ended or completed, newest first. */
 export async function listEvents(
@@ -131,10 +142,13 @@ export async function listEvents(
 ): Promise<EventRow[]> {
   if (scope === "upcoming") {
     return db
-      .select()
+      .select(getTableColumns(event))
       .from(event)
+      .leftJoin(series, eq(event.seriesId, series.id))
+      .leftJoin(term, eq(series.termId, term.id))
       .where(
         and(
+          nonDraftTerm,
           gt(event.endsAt, now),
           or(
             eq(event.status, "scheduled"),
@@ -147,9 +161,11 @@ export async function listEvents(
       .limit(UPCOMING_LIST_LIMIT);
   }
   return db
-    .select()
+    .select(getTableColumns(event))
     .from(event)
-    .where(or(lte(event.endsAt, now), eq(event.status, "completed")))
+    .leftJoin(series, eq(event.seriesId, series.id))
+    .leftJoin(term, eq(series.termId, term.id))
+    .where(and(nonDraftTerm, or(lte(event.endsAt, now), eq(event.status, "completed"))))
     .orderBy(desc(event.startsAt))
     .limit(PAST_LIST_LIMIT);
 }
@@ -175,9 +191,18 @@ export async function nextOpenEventForSeries(
   now: Date,
 ): Promise<EventRow | null> {
   const candidates = await db
-    .select()
+    .select(getTableColumns(event))
     .from(event)
-    .where(and(eq(event.seriesId, seriesId), eq(event.status, "scheduled"), gt(event.endsAt, now)))
+    .innerJoin(series, eq(event.seriesId, series.id))
+    .innerJoin(term, eq(series.termId, term.id))
+    .where(
+      and(
+        eq(event.seriesId, seriesId),
+        ne(term.status, "draft"),
+        eq(event.status, "scheduled"),
+        gt(event.endsAt, now),
+      ),
+    )
     .orderBy(asc(event.startsAt));
   return candidates.find((e) => isOpenForNext(e, now)) ?? null;
 }

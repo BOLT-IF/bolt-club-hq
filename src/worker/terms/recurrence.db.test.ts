@@ -353,7 +353,7 @@ describe("recurrence, skip-dates, occurrence edits (S3.2)", () => {
     });
 
     it("lets an admin edit title and adhocFee (including 0), records audit before/after, and refreshes OG", async () => {
-      await seed();
+      await seed("open_for_passes");
       await call(admin, "POST", "/series/s1/generate-events");
       const [first] = await eventsOf();
       const res = await call(admin, "PATCH", `/series/s1/occurrences/${first!.id}`, {
@@ -430,6 +430,23 @@ describe("recurrence, skip-dates, occurrence edits (S3.2)", () => {
       });
       expect(res.status).toBe(409);
       expect(res.body.error).toBe("event_closed");
+    });
+
+    it("does not publish OG snapshots when generating or editing occurrences in a draft term", async () => {
+      await seed("draft");
+      const gen = await call(admin, "POST", "/series/s1/generate-events");
+      expect(gen.status).toBe(200);
+      expect(og.calls).toHaveLength(0);
+      expect(og.store.size).toBe(0);
+
+      const [first] = await eventsOf();
+      const edit = await call(admin, "PATCH", `/series/s1/occurrences/${first!.id}`, {
+        title: "Draft Planning Title",
+        adhocFee: 90,
+      });
+      expect(edit.status).toBe(200);
+      expect(og.calls).toHaveLength(0);
+      expect(og.store.size).toBe(0);
     });
   });
 });

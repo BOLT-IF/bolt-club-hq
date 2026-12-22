@@ -100,9 +100,13 @@ describe("rsvp routes (S4.2)", () => {
     prepaid = new FakePrepaid();
     configureRequestDeps({ db: () => Promise.resolve(t.db), clock });
     configureRsvpDeps({ prepaid: () => prepaid });
-    await t.db
-      .insert(term)
-      .values({ id: "t1", name: "Spring", startsOn: "2027-01-01", endsOn: "2027-06-01" });
+    await t.db.insert(term).values({
+      id: "t1",
+      name: "Spring",
+      startsOn: "2027-01-01",
+      endsOn: "2027-06-01",
+      status: "active",
+    });
     await t.db.insert(series).values({
       id: "ser_1",
       termId: "t1",
@@ -332,6 +336,51 @@ describe("rsvp routes (S4.2)", () => {
     it("unknown event is 404", async () => {
       const a = await makeMember(t.db);
       expect((await put("evt_missing", a.clerkUserId)).status).toBe(404);
+    });
+
+    it("draft-term event returns 404 on attendees, GET/PUT rsvp, and decline", async () => {
+      await t.db.insert(term).values({
+        id: "t_draft",
+        name: "Autumn Draft",
+        startsOn: "2027-08-01",
+        endsOn: "2027-12-01",
+        status: "draft",
+      });
+      await t.db.insert(series).values({
+        id: "ser_draft",
+        termId: "t_draft",
+        name: "Draft Thu",
+        format: "Open",
+        weekday: 4,
+        startTime: "19:00",
+        durationMin: 90,
+        capacity: 4,
+        passPrice: 1200,
+        adhocFee: 120,
+        shareSlug: "series-slug-draft",
+        passCap: 4,
+      });
+      const draftEvent = await addEvent({ seriesId: "ser_draft" });
+      const m = await makeMember(t.db);
+
+      const attRes = await app().request(
+        `/events/${draftEvent.id}/attendees`,
+        { headers: { [TEST_IDENTITY_HEADER]: m.clerkUserId } },
+        testEnv,
+      );
+      expect(attRes.status).toBe(404);
+      expect((await send("GET", draftEvent.id, m.clerkUserId)).status).toBe(404);
+      expect((await put(draftEvent.id, m.clerkUserId)).status).toBe(404);
+      const decRes = await app().request(
+        `/events/${draftEvent.id}/rsvp/decline`,
+        {
+          method: "POST",
+          headers: { [TEST_IDENTITY_HEADER]: m.clerkUserId, "Idempotency-Key": "draft-dec-1" },
+        },
+        testEnv,
+      );
+      expect(decRes.status).toBe(404);
+      expect(await t.db.select().from(rsvp)).toHaveLength(0);
     });
 
     it("after close, or on a cancelled event, PUT and DELETE are 409 rsvp_closed", async () => {

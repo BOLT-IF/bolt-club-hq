@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
@@ -18,6 +18,7 @@ import type { Db, Tx } from "../core/db/client";
 import { idempotent } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import { randomSlug } from "../events/slugs";
+import { markDue } from "../scheduler/schedule";
 import type { AppEnv } from "../types";
 import recurrenceRoutes from "./recurrence-routes";
 import { canTransition, derivePassCap } from "./rules";
@@ -229,7 +230,33 @@ export default new Hono<AppEnv>()
       );
       return ok(updated);
     });
-    return out.ok ? c.json({ term: out.value }) : c.json(out.body, out.status);
+    if (!out.ok) return c.json(out.body, out.status);
+    if (patch.status === "open_for_passes") {
+      const kv = (c.env as Partial<Cloudflare.Env> | undefined)?.KV;
+      if (kv) {
+        const [earliest] = await db
+          .select({ rsvpCloseAt: event.rsvpCloseAt })
+          .from(event)
+          .innerJoin(series, eq(event.seriesId, series.id))
+          .where(
+            and(
+              eq(series.termId, id),
+              eq(event.status, "scheduled"),
+              isNull(event.closedProcessedAt),
+            ),
+          )
+          .orderBy(asc(event.rsvpCloseAt))
+          .limit(1);
+        if (earliest) {
+          try {
+            await markDue(kv, earliest.rsvpCloseAt);
+          } catch (error) {
+            c.var.logger.warn("mark_due_failed", { error: String(error) });
+          }
+        }
+      }
+    }
+    return c.json({ term: out.value });
   })
 
   .delete("/terms/:id", requireGuard("admin"), async (c) => {

@@ -1,6 +1,6 @@
-import { and, asc, eq, inArray, isNull, lte, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lte, ne, or } from "drizzle-orm";
 
-import { event, guest, rsvp } from "../../../db/schema";
+import { event, guest, rsvp, series, term } from "../../../db/schema";
 import { allocate, type Candidate } from "../../domain/allocation";
 import type { Clock } from "../core/clock";
 import type { Db, Tx } from "../core/db/client";
@@ -372,6 +372,8 @@ async function notifyParticipants(
   }
 }
 
+const nonDraftTerm = or(isNull(term.status), ne(term.status, "draft"));
+
 /**
  * Finds due scheduled events (`rsvpCloseAt <= now`, `closedProcessedAt IS NULL`) and closes
  * up to `limit` of them (default 5 for close-on-read; pass `limit: null` in the cron hook).
@@ -389,6 +391,7 @@ export async function closeDueEvents(
     eq(event.status, "scheduled"),
     isNull(event.closedProcessedAt),
     lte(event.rsvpCloseAt, now),
+    nonDraftTerm,
   );
 
   const ids: string[] = [];
@@ -403,6 +406,8 @@ export async function closeDueEvents(
     const [hit] = await db
       .select({ id: event.id })
       .from(event)
+      .leftJoin(series, eq(event.seriesId, series.id))
+      .leftJoin(term, eq(series.termId, term.id))
       .where(and(baseCond, targetCond))
       .limit(1);
     if (hit) {
@@ -417,6 +422,8 @@ export async function closeDueEvents(
     const query = db
       .select({ id: event.id })
       .from(event)
+      .leftJoin(series, eq(event.seriesId, series.id))
+      .leftJoin(term, eq(series.termId, term.id))
       .where(cond)
       .orderBy(asc(event.rsvpCloseAt), asc(event.id));
     const more = remaining === null ? await query : await query.limit(remaining);
@@ -435,7 +442,9 @@ export async function nextCloseDueAt(db: Db): Promise<Date | null> {
   const [row] = await db
     .select({ rsvpCloseAt: event.rsvpCloseAt })
     .from(event)
-    .where(and(eq(event.status, "scheduled"), isNull(event.closedProcessedAt)))
+    .leftJoin(series, eq(event.seriesId, series.id))
+    .leftJoin(term, eq(series.termId, term.id))
+    .where(and(eq(event.status, "scheduled"), isNull(event.closedProcessedAt), nonDraftTerm))
     .orderBy(asc(event.rsvpCloseAt))
     .limit(1);
   return row?.rsvpCloseAt ?? null;

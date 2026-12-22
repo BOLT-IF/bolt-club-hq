@@ -187,6 +187,7 @@ describe("OrganizerToolsHub & integrated AttendeesPanel roster controls", () => 
                   displayName: "Ada Lovelace",
                   status: "confirmed",
                   guestCount: 1,
+                  guests: [{ status: "confirmed", requestedAt: "2027-04-01T10:00:00Z" }],
                   requestedAt: "2027-04-01T10:00:00Z",
                 },
               ],

@@ -5,7 +5,7 @@ import { configureApiClient } from "../../api/client";
 import type { EventDetail, EventViewer } from "../../api/events";
 import { Slot } from "../../routes/events/slots";
 import { ToastProvider } from "../ui";
-import type { RsvpView } from "./api";
+import { RSVP_UPDATED_EVENT, type RsvpView } from "./api";
 import { PostCloseRsvpPanel } from "./postclose";
 import "./register";
 
@@ -97,6 +97,43 @@ describe("PostCloseRsvpPanel (S4.4a)", () => {
       </ToastProvider>,
     );
     expect(await screen.findByRole("button", { name: "Join late" })).toBeTruthy();
+  });
+
+  it("shows the host each saved guest's status after close", async () => {
+    stub({
+      rsvp: view({
+        guests: [
+          { id: "g1", name: "Kim", status: "confirmed" },
+          { id: "g2", name: "Alex", status: "waitlisted" },
+        ],
+      }),
+      freeSpots: 0,
+      waitlistCount: 1,
+    });
+    render(<PostCloseRsvpPanel event={closedEvent()} viewer={viewer} />);
+    const list = await screen.findByRole("list", { name: "Your guests" });
+    expect(list.children[0]?.textContent).toContain("Kim Confirmed");
+    expect(list.children[1]?.textContent).toContain("Alex Waitlisted");
+  });
+
+  it("refreshes the roster after a late guest edit and reloads the host only once", async () => {
+    const calls = stub({ rsvp: view(), freeSpots: 0, waitlistCount: 0 }, () => ({
+      body: { rsvp: view({ guests: [{ id: "g1", name: "Guest", status: "waitlisted" }] }) },
+    }));
+    const updates: string[] = [];
+    const onUpdated = (e: Event) =>
+      updates.push((e as CustomEvent<{ eventId: string }>).detail.eventId);
+    window.addEventListener(RSVP_UPDATED_EVENT, onUpdated);
+    try {
+      render(<PostCloseRsvpPanel event={closedEvent()} viewer={viewer} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Increase guests" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save guests" }));
+      expect(await screen.findByText("Waitlisted")).toBeTruthy();
+      expect(updates).toEqual(["evt_1"]);
+      expect(calls.map((c) => c.method)).toEqual(["GET", "PUT", "GET"]);
+    } finally {
+      window.removeEventListener(RSVP_UPDATED_EVENT, onUpdated);
+    }
   });
 
   it("renders nothing for an open scheduled event", () => {

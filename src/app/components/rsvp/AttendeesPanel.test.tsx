@@ -53,6 +53,7 @@ describe("AttendeesPanel", () => {
                 displayName: "Ada Lovelace",
                 status: "confirmed",
                 guestCount: 1,
+                guests: [{ status: "confirmed", requestedAt: "2027-03-01T10:02:00.000Z" }],
                 requestedAt: "2027-03-01T10:00:00.000Z",
               },
               {
@@ -79,9 +80,9 @@ describe("AttendeesPanel", () => {
 
     const confirmedList = await screen.findByRole("list", { name: "Confirmed attendees" });
     const confirmedItems = within(confirmedList).getAllByRole("listitem");
-    expect(confirmedItems).toHaveLength(2);
+    expect(confirmedItems).toHaveLength(3);
     expect(confirmedItems[0]?.textContent).toContain("Ada Lovelace");
-    expect(confirmedItems[0]?.textContent).toContain("+1 guest");
+    expect(confirmedItems[2]?.textContent).toContain("Guest 1 of Ada Lovelace");
     expect(confirmedItems[0]?.textContent).toContain("Confirmed");
     expect(confirmedItems[1]?.textContent).toContain("Bo Berg");
     expect(screen.getByText("3 / 12")).toBeTruthy();
@@ -92,6 +93,68 @@ describe("AttendeesPanel", () => {
     expect(requestedItems).toHaveLength(1);
     expect(requestedItems[0]?.textContent).toContain("Cy Dahl");
     expect(requestedItems[0]?.textContent).toContain("Requested");
+  });
+
+  it("counts 12 members and 2 confirmed guests, with one guest on a guest-only waitlist", async () => {
+    const requestedAt = "2026-12-18T14:00:00Z";
+    const confirmed = { status: "confirmed", requestedAt };
+    const waiting = { status: "waitlisted", requestedAt };
+    const groups = [[confirmed], [confirmed, waiting]];
+    const attendees = Array.from({ length: 12 }, (_, i) => {
+      const guests = groups[i] ?? [];
+      return {
+        memberId: String(i),
+        displayName: `Player ${String(i + 1)}`,
+        status: "confirmed",
+        requestedAt,
+        guestCount: guests.length,
+        guests,
+      };
+    });
+    configureApiClient({
+      fetch: () => Promise.resolve(json(200, { capacity: 14, attendees, declined: [] })),
+    });
+    render(
+      <AttendeesPanel
+        event={{ ...EVENT, capacity: 14, maxGuestsPerMember: 2, status: "closed" }}
+        viewer={{ ...memberViewer, canManage: true }}
+      />,
+    );
+    expect(await screen.findByText("14 / 14")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Confirmed (14)" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show all 14" }));
+    const list = screen.getByRole("list", { name: "Confirmed attendees" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(14);
+    expect(within(list).getByText("Guest 1 of Player 2")).toBeTruthy();
+    expect(within(list).getAllByRole("button")).toHaveLength(12);
+    fireEvent.click(screen.getByRole("tab", { name: "Waitlist (1)" }));
+    const queue = screen.getByRole("list", { name: "Waitlist" });
+    expect(within(queue).getByText("Guest 2 of Player 2")).toBeTruthy();
+    expect(within(queue).getByText("Waitlisted")).toBeTruthy();
+    expect(within(queue).queryByRole("button")).toBeNull();
+  });
+
+  it.each([
+    ["requested", "Requested", "Requested"],
+    ["offered", "Waitlist", "Offered"],
+  ])("excludes guests with status %s from confirmed spots", async (status, tab, label) => {
+    const requestedAt = "2026-12-18T14:00:00Z";
+    const host = {
+      memberId: "m1",
+      displayName: "Ada",
+      status: "confirmed",
+      requestedAt,
+      guestCount: 1,
+      guests: [{ status, requestedAt }],
+    };
+    configureApiClient({
+      fetch: () => Promise.resolve(json(200, { capacity: 2, attendees: [host] })),
+    });
+    render(<AttendeesPanel event={EVENT} viewer={memberViewer} />);
+    expect(await screen.findByText("1 / 2")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: `${tab} (1)` }));
+    expect(screen.getByText("Guest 1 of Ada")).toBeTruthy();
+    expect(screen.getByText(label)).toBeTruthy();
   });
 
   it("refreshes when RSVP_UPDATED_EVENT fires and retries cleanly on error", async () => {

@@ -627,6 +627,34 @@ describe("rsvp routes (S4.2)", () => {
         ["Second Requested", "requested", 0],
       ]);
       expect(body.declined).toEqual([]);
+      expect(body.attendees[0]).toMatchObject({ guests: [{ status: "requested" }] });
+    });
+
+    it("lists active guests in host form order with their own status and no names or IDs", async () => {
+      const e = await instantEvent(2, 2);
+      const host = await makeMember(t.db);
+      const viewer = await makeMember(t.db);
+      await put(e.id, host.clerkUserId, { guests: ["Kim"] });
+      clock.advance(1_000);
+      await put(e.id, host.clerkUserId, { guests: ["Kim", "Alex"] });
+
+      const readGuests = async () => {
+        const res = await app().request(
+          `/events/${e.id}/attendees`,
+          { headers: { [TEST_IDENTITY_HEADER]: viewer.clerkUserId } },
+          testEnv,
+        );
+        expect(res.status).toBe(200);
+        const body = await res.json<{ attendees: Array<{ guests: unknown[] }> }>();
+        return body.attendees[0]?.guests;
+      };
+      const first = { status: "confirmed", requestedAt: new Date(NOW).toISOString() };
+      expect(await readGuests()).toEqual([
+        first,
+        { status: "waitlisted", requestedAt: clock.now().toISOString() },
+      ]);
+      await put(e.id, host.clerkUserId, { guests: ["Kim"] });
+      expect(await readGuests()).toEqual([first]);
     });
 
     it("GET /events/:id/attendees includes waitlisted, declined, and cancelled (newest-first) and removes them on re-RSVP", async () => {

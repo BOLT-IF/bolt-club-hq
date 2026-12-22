@@ -7,6 +7,7 @@ import type { Db, Tx } from "../core/db/client";
 import { publishEvent } from "../core/events";
 import type { PrepaidPort } from "../core/ports";
 import { rsvpTier } from "../events/oneoff-rules";
+import { ACTIVE_STATUSES } from "./roster";
 
 export type EventRow = typeof event.$inferSelect;
 export type RsvpRow = typeof rsvp.$inferSelect;
@@ -51,7 +52,7 @@ export function isRsvpOpen(e: EventRow, now: Date): boolean {
   return e.status === "scheduled" && e.rsvpCloseAt > now && e.startsAt > now;
 }
 
-const isActive = (status: RsvpStatus) =>
+const isActive = (status: RsvpStatus): status is (typeof ACTIVE_STATUSES)[number] =>
   status !== "cancelled" && status !== "late_cancelled" && status !== "declined";
 
 function toView(row: RsvpRow, guests: readonly GuestRow[]): RsvpView {
@@ -454,8 +455,9 @@ export async function cancelMemberRsvps(
 export interface EventAttendeeView {
   memberId: string;
   displayName: string;
-  status: "confirmed" | "requested" | "waitlisted" | "offered";
+  status: (typeof ACTIVE_STATUSES)[number];
   guestCount: number;
+  guests: Array<{ status: (typeof ACTIVE_STATUSES)[number]; requestedAt: string }>;
   requestedAt: string;
 }
 
@@ -487,7 +489,7 @@ export async function getEventAttendees(
     .where(eq(event.id, eventId));
   if (!e) return null;
 
-  const activeStatuses: RsvpStatus[] = ["confirmed", "requested", "waitlisted", "offered"];
+  const activeStatuses = [...ACTIVE_STATUSES];
   const rsvpRows = await db
     .select({
       rsvpId: rsvp.id,
@@ -505,14 +507,19 @@ export async function getEventAttendees(
   const guestRows =
     rsvpIds.length > 0
       ? await db
-          .select({ rsvpId: guest.rsvpId, status: guest.status })
+          .select({ rsvpId: guest.rsvpId, status: guest.status, requestedAt: guest.requestedAt })
           .from(guest)
           .where(and(inArray(guest.rsvpId, rsvpIds), inArray(guest.status, activeStatuses)))
+          .orderBy(asc(guest.requestedAt), asc(guest.id))
       : [];
 
-  const guestCounts = new Map<string, number>();
+  // Match guestsOf order so guest numbers agree with the host's form. Keep names and IDs private.
+  const guestsByRsvp = new Map<string, EventAttendeeView["guests"]>();
   for (const g of guestRows) {
-    guestCounts.set(g.rsvpId, (guestCounts.get(g.rsvpId) ?? 0) + 1);
+    if (!isActive(g.status)) continue;
+    const guests = guestsByRsvp.get(g.rsvpId) ?? [];
+    guests.push({ status: g.status, requestedAt: g.requestedAt.toISOString() });
+    guestsByRsvp.set(g.rsvpId, guests);
   }
 
   const confirmed: EventAttendeeView[] = [];
@@ -520,18 +527,15 @@ export async function getEventAttendees(
   const requested: EventAttendeeView[] = [];
   const waitlisted: EventAttendeeView[] = [];
   for (const row of rsvpRows) {
-    const status =
-      row.status === "confirmed" ||
-      row.status === "offered" ||
-      row.status === "waitlisted" ||
-      row.status === "requested"
-        ? row.status
-        : "requested";
+    const { status } = row;
+    if (!isActive(status)) continue;
+    const guests = guestsByRsvp.get(row.rsvpId) ?? [];
     const entry: EventAttendeeView = {
       memberId: row.memberId,
       displayName: row.displayName,
       status,
-      guestCount: guestCounts.get(row.rsvpId) ?? 0,
+      guestCount: guests.length,
+      guests,
       requestedAt: row.requestedAt.toISOString(),
     };
     if (status === "confirmed") confirmed.push(entry);

@@ -3,7 +3,13 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { ApiError, apiFetch, newIdempotencyKey } from "../../api/client";
 import { registerSlot, type SlotProps } from "../../routes/events/slots";
 import { Button, ConfirmDialog, Skeleton, StatusChip, Stepper, type StatusTone } from "../ui";
-import { isClosedAndEditable, RSVP_UPDATED_EVENT, type RsvpStatus, type RsvpView } from "./api";
+import {
+  isClosedAndEditable,
+  notifyRsvpUpdated,
+  RSVP_UPDATED_EVENT,
+  type RsvpStatus,
+  type RsvpView,
+} from "./api";
 import "./rsvp.css";
 
 interface PostCloseState {
@@ -159,14 +165,15 @@ export function PostCloseRsvpPanel({ event }: SlotProps) {
   useEffect(() => {
     if (!closed) return;
     const onUpdated = (e: Event) => {
-      const detail = (e as CustomEvent<{ eventId?: string } | undefined>).detail;
-      if (detail?.eventId === event.id) void refresh().catch(() => {});
+      const detail = (e as CustomEvent<{ eventId?: string; sourceId?: string } | undefined>).detail;
+      if (detail?.eventId === event.id && detail.sourceId !== headingId)
+        void refresh().catch(() => {});
     };
     window.addEventListener(RSVP_UPDATED_EVENT, onUpdated);
     return () => {
       window.removeEventListener(RSVP_UPDATED_EVENT, onUpdated);
     };
-  }, [closed, event.id, refresh]);
+  }, [closed, event.id, headingId, refresh]);
 
   if (!closed || load === "hidden") return null;
   if (load === "loading") return <Skeleton lines={2} label="Loading late RSVP options" />;
@@ -178,6 +185,8 @@ export function PostCloseRsvpPanel({ event }: SlotProps) {
     setError(null);
     try {
       await action();
+      // Other panels need to reload too. This one already awaits its own refresh.
+      notifyRsvpUpdated(event.id, headingId);
       await refresh();
     } catch (err) {
       setError(errorText(err));
@@ -221,6 +230,16 @@ export function PostCloseRsvpPanel({ event }: SlotProps) {
             ? `${String(freeSpots)} ${freeSpots === 1 ? "spot" : "spots"} free`
             : `Event is full${waitlistCount > 0 ? ` (${String(waitlistCount)} on waitlist)` : ""}`}
         </p>
+      ) : null}
+
+      {active && rsvp.guests.length > 0 ? (
+        <ul className="bcq-rsvp__guests" aria-label="Your guests">
+          {rsvp.guests.map((g) => (
+            <li key={g.id}>
+              {g.name} <StatusChip tone={TONE[g.status]}>{LABEL[g.status]}</StatusChip>
+            </li>
+          ))}
+        </ul>
       ) : null}
 
       {load === "ready" && frozenForNewJoin ? (

@@ -34,6 +34,28 @@ const ATTENDEE_CHIP: Record<
   requested: { label: "Requested", tone: "neutral" },
 };
 
+// Each seat has its own status. Only a member row can trigger roster removal.
+function rosterSeats(attendees: readonly EventAttendeeView[], instant: boolean) {
+  const members = attendees.map((member) => ({
+    key: member.memberId,
+    member,
+    displayName: member.displayName,
+    status: member.status,
+    requestedAt: member.requestedAt,
+  }));
+  const guests = attendees.flatMap((host) =>
+    (host.guests ?? []).map((guest, index) => ({
+      ...guest,
+      key: `guest:${host.memberId}:${String(index)}`,
+      member: null,
+      displayName: `Guest ${String(index + 1)} of ${host.displayName}`,
+    })),
+  );
+  const byTime = (a: { requestedAt: string }, b: { requestedAt: string }) =>
+    a.requestedAt.localeCompare(b.requestedAt);
+  return instant ? [...members, ...guests].sort(byTime) : [...members, ...guests.sort(byTime)];
+}
+
 function UserPlusIcon() {
   return (
     <svg
@@ -161,20 +183,21 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
   const attendees = useMemo(() => readyData?.attendees ?? [], [readyData]);
   const declined = useMemo(() => readyData?.declined ?? [], [readyData]);
 
+  const seats = useMemo(
+    () => rosterSeats(attendees, event.allocationMode === "instant"),
+    [attendees, event.allocationMode],
+  );
+
   const confirmedRows = useMemo(
     () =>
-      attendees
-        .filter((a) => a.status === "confirmed")
-        .map((row, index) => ({ row, rank: index + 1 })),
-    [attendees],
+      seats.filter((a) => a.status === "confirmed").map((row, index) => ({ row, rank: index + 1 })),
+    [seats],
   );
 
   const waitingRows = useMemo(
     () =>
-      attendees
-        .filter((a) => a.status !== "confirmed")
-        .map((row, index) => ({ row, rank: index + 1 })),
-    [attendees],
+      seats.filter((a) => a.status !== "confirmed").map((row, index) => ({ row, rank: index + 1 })),
+    [seats],
   );
 
   const hasWaitlistStatus = useMemo(
@@ -246,7 +269,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
 
   const { data } = state;
   const capacity = data.capacity || event.capacity;
-  const confirmedSpots = confirmedRows.reduce((sum, { row }) => sum + 1 + row.guestCount, 0);
+  const confirmedSpots = confirmedRows.length;
 
   const showTabs = availableTabs.length > 1;
   const activeCount =
@@ -422,27 +445,27 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
                 const timestamp = formatRsvpAt(row.requestedAt);
                 const chip = ATTENDEE_CHIP[row.status];
                 return (
-                  <li key={row.memberId} className="bcq-attendees__item">
+                  <li key={row.key} className="bcq-attendees__item">
                     <div className="bcq-attendees__left">
                       <span className="bcq-attendees__rank">{rank}</span>
                       <div className="bcq-attendees__name-wrap">
-                        <span className="bcq-attendees__name">{row.displayName}</span>
-                        {timestamp || row.guestCount > 0 ? (
-                          <span className="bcq-attendees__meta">
-                            {timestamp ? <time dateTime={row.requestedAt}>{timestamp}</time> : null}
-                            {timestamp && row.guestCount > 0 ? " · " : null}
-                            {row.guestCount > 0 ? (
-                              <span className="bcq-attendees__guests-inline">
-                                +{row.guestCount} {row.guestCount === 1 ? "guest" : "guests"}
-                              </span>
-                            ) : null}
-                          </span>
+                        <span
+                          className={
+                            row.member ? "bcq-attendees__name" : "bcq-attendees__guest-name"
+                          }
+                        >
+                          {row.displayName}
+                        </span>
+                        {timestamp ? (
+                          <time className="bcq-attendees__meta" dateTime={row.requestedAt}>
+                            {timestamp}
+                          </time>
                         ) : null}
                       </div>
                     </div>
                     <div className="bcq-attendees__right">
                       <StatusChip tone={chip.tone}>{chip.label}</StatusChip>
-                      {canManageRoster ? (
+                      {canManageRoster && row.member ? (
                         <button
                           type="button"
                           className="bcq-attendees__remove-btn"
@@ -450,7 +473,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
                           onClick={() => {
                             setRosterError(null);
                             setRosterNotice(null);
-                            setRemoveTarget(row);
+                            setRemoveTarget(row.member);
                           }}
                           disabled={removing}
                         >

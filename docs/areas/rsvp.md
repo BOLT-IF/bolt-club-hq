@@ -7,6 +7,7 @@ Flag: none of its own. It is reached only through the event page, which sits beh
 | Route (under `/api/v1`) | Guard | Notes |
 |---|---|---|
 | `GET /events/:id/rsvp` | member | `{ rsvp: RsvpView \| null }`, the caller's own RSVP. Returns `403 not_eligible` if restricted event audience excludes caller (`#83`). |
+| `GET /events/:id/attendees` | member | Each active member includes `guests` in RSVP form order with only `status` and `requestedAt`. The legacy `guestCount` counts all active guests. Count confirmed seats by each member and guest’s own status. |
 | `PUT /events/:id/rsvp` | member + `Idempotency-Key` | Body `{ guests?: string[] }`: names in order, and the count is the length. Creates or updates the one RSVP (can reopen from `cancelled` or `declined`). Returns `403 not_eligible` if excluded by audience. |
 | `DELETE /events/:id/rsvp` | member + `Idempotency-Key` | Pre-close cancel: `cancelled`, guests cancelled, no ledger. |
 | `POST /events/:id/rsvp/decline` | member + `Idempotency-Key` | Actively marks the member `declined` ("Not going", `0005_rsvp_declined.sql`, `#87`), cancelling any active guests and suppressing un-RSVPed event reminders. |

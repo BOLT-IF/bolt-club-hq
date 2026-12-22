@@ -24,21 +24,27 @@ const LABEL: Record<RsvpStatus, string> = {
   requested: "Requested",
   confirmed: "Confirmed",
   waitlisted: "Waitlisted",
-  offered: "Spot offered",
+  offered: "Spot Offered",
   cancelled: "Cancelled",
-  late_cancelled: "Late cancelled",
-  declined: "Not going",
+  late_cancelled: "Late Cancelled",
+  declined: "Not Going",
 };
 
 const TONE: Record<RsvpStatus, StatusTone> = {
   requested: "info",
   confirmed: "success",
   waitlisted: "warning",
-  offered: "info",
+  offered: "warning",
   cancelled: "neutral",
   late_cancelled: "neutral",
   declined: "neutral",
 };
+
+function guestDisplayLabel(name: string, index: number): string {
+  const num = `Guest ${String(index + 1)}`;
+  const trimmed = name.trim();
+  return !trimmed || trimmed === "Guest" ? num : `${num} · ${trimmed}`;
+}
 
 const ERRORS: Record<string, string> = {
   rsvp_not_closed: "RSVPs have not closed yet.",
@@ -131,6 +137,8 @@ export function PostCloseRsvpPanel({ event }: SlotProps) {
   const [busy, setBusy] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const headingId = useId();
 
   const apply = useCallback((next: PostCloseState) => {
@@ -141,6 +149,7 @@ export function PostCloseRsvpPanel({ event }: SlotProps) {
   const refresh = useCallback(async () => {
     const data = await fetchPostClose(event.id);
     apply(data);
+    setRefreshError(null);
   }, [apply, event.id]);
 
   useEffect(() => {
@@ -166,8 +175,10 @@ export function PostCloseRsvpPanel({ event }: SlotProps) {
     if (!closed) return;
     const onUpdated = (e: Event) => {
       const detail = (e as CustomEvent<{ eventId?: string; sourceId?: string } | undefined>).detail;
-      if (detail?.eventId === event.id && detail.sourceId !== headingId)
+      if ((!detail?.eventId || detail.eventId === event.id) && detail?.sourceId !== headingId) {
+        setNotice(null);
         void refresh().catch(() => {});
+      }
     };
     window.addEventListener(RSVP_UPDATED_EVENT, onUpdated);
     return () => {
@@ -180,16 +191,40 @@ export function PostCloseRsvpPanel({ event }: SlotProps) {
   // ClaimSpotPanel renders the sole card while the member's own spot is offered.
   if (state?.rsvp?.status === "offered") return null;
 
-  const run = async (action: () => Promise<unknown>) => {
+  const run = async (action: () => Promise<RsvpView>) => {
     setBusy(true);
     setError(null);
+    setNotice(null);
+    setRefreshError(null);
+    let saved: RsvpView;
     try {
-      await action();
-      // Other panels need to reload too. This one already awaits its own refresh.
-      notifyRsvpUpdated(event.id, headingId);
-      await refresh();
+      saved = await action();
     } catch (err) {
       setError(errorText(err));
+      setBusy(false);
+      return;
+    }
+    setState((prev) => (prev ? { ...prev, rsvp: saved } : prev));
+    setNames(isActive(saved) ? saved.guests.map((g) => g.name) : []);
+    setNotice("RSVP updated.");
+    // Other panels need to reload too. This one awaits its own refresh below.
+    notifyRsvpUpdated(event.id, headingId);
+    try {
+      await refresh();
+    } catch {
+      setRefreshError("Your change was saved, but we couldn't refresh live availability.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const retryRefresh = async () => {
+    setBusy(true);
+    setRefreshError(null);
+    try {
+      await refresh();
+    } catch {
+      setRefreshError("Your change was saved, but we couldn't refresh live availability.");
     } finally {
       setBusy(false);
     }
@@ -233,13 +268,17 @@ export function PostCloseRsvpPanel({ event }: SlotProps) {
       ) : null}
 
       {active && rsvp.guests.length > 0 ? (
-        <ul className="bcq-rsvp__guests" aria-label="Your guests">
-          {rsvp.guests.map((g) => (
-            <li key={g.id}>
-              {g.name} <StatusChip tone={TONE[g.status]}>{LABEL[g.status]}</StatusChip>
-            </li>
-          ))}
-        </ul>
+        <div className="bcq-rsvp__field">
+          <span className="bcq-rsvp__label">Saved Guests</span>
+          <ul className="bcq-rsvp__guests" aria-label="Your guests">
+            {rsvp.guests.map((g, index) => (
+              <li key={g.id}>
+                <span className="bcq-rsvp__guest-label">{guestDisplayLabel(g.name, index)}</span>{" "}
+                <StatusChip tone={TONE[g.status]}>{LABEL[g.status]}</StatusChip>
+              </li>
+            ))}
+          </ul>
+        </div>
       ) : null}
 
       {load === "ready" && frozenForNewJoin ? (
@@ -356,6 +395,19 @@ export function PostCloseRsvpPanel({ event }: SlotProps) {
           void run(() => postLateCancel(event.id));
         }}
       />
+
+      {refreshError ? (
+        <div role="alert" className="bcq-rsvp__refresh-error">
+          <p className="bcq-rsvp__error">{refreshError}</p>
+          <Button type="button" variant="tonal" disabled={busy} onClick={() => void retryRefresh()}>
+            Refresh
+          </Button>
+        </div>
+      ) : notice ? (
+        <p role="status" className="bcq-rsvp__notice">
+          {notice}
+        </p>
+      ) : null}
 
       {error ? (
         <p role="alert" className="bcq-rsvp__error">

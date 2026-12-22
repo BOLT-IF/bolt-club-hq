@@ -170,6 +170,19 @@ describe("RsvpPanel (S4.2)", () => {
     expect(screen.getByText("Waitlisted")).toBeTruthy();
   });
 
+  it("falls back to member-only confirmation hint when all guests are waiting", async () => {
+    stub(
+      view({
+        status: "confirmed",
+        guests: [{ id: "g1", name: "Alex", status: "waitlisted" }],
+      }),
+    );
+    render(<RsvpPanel event={event({ allocationMode: "instant" })} viewer={viewer} />);
+    expect(await screen.findByText("You're in.")).toBeTruthy();
+    expect(screen.queryByText(/You're in \(/)).toBeNull();
+    expect(screen.getByText("Waitlisted")).toBeTruthy();
+  });
+
   it("shows the waitlist in instant mode, with guest statuses", async () => {
     stub(
       view({

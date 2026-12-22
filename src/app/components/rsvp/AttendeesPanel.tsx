@@ -29,10 +29,52 @@ const ATTENDEE_CHIP: Record<
   { readonly label: string; readonly tone: StatusTone }
 > = {
   confirmed: { label: "Confirmed", tone: "success" },
-  offered: { label: "Offered", tone: "warning" },
-  waitlisted: { label: "Waitlisted", tone: "neutral" },
-  requested: { label: "Requested", tone: "neutral" },
+  requested: { label: "Requested", tone: "info" },
+  waitlisted: { label: "Waitlisted", tone: "warning" },
+  offered: { label: "Spot Offered", tone: "warning" },
 };
+
+function hostGuestSummary(member: EventAttendeeView): string | null {
+  const guests = member.guests;
+  if (!guests || guests.length === 0) return null;
+  const confirmed = guests.filter((g) => g.status === "confirmed").length;
+  const waiting = guests.length - confirmed;
+  const parts: string[] = [];
+  if (confirmed > 0) {
+    parts.push(`${String(confirmed)} ${confirmed === 1 ? "guest" : "guests"} confirmed`);
+  }
+  if (waiting > 0) {
+    parts.push(
+      confirmed > 0
+        ? `${String(waiting)} waiting`
+        : `${String(waiting)} ${waiting === 1 ? "guest" : "guests"} waiting`,
+    );
+  }
+  return parts.join(" · ");
+}
+
+function removeDescription(target: EventAttendeeView, eventTitle: string): string {
+  const guests = target.guests ?? [];
+  if (guests.length === 0) {
+    return `Remove ${target.displayName} from ${eventTitle}? Any event charge will be reversed.`;
+  }
+  const confirmedReleased =
+    (target.status === "confirmed" ? 1 : 0) + guests.filter((g) => g.status === "confirmed").length;
+  const waitingRemoved = guests.filter((g) => g.status !== "confirmed").length;
+  const clauses: string[] = [];
+  if (confirmedReleased > 0) {
+    clauses.push(
+      `releases ${String(confirmedReleased)} confirmed ${confirmedReleased === 1 ? "spot" : "spots"}`,
+    );
+  }
+  if (waitingRemoved > 0) {
+    clauses.push(
+      `removes ${String(waitingRemoved)} ${waitingRemoved === 1 ? "guest" : "guests"} from the waitlist`,
+    );
+  }
+  const guestLabel = `${String(guests.length)} ${guests.length === 1 ? "guest" : "guests"}`;
+  return `Remove ${target.displayName} and ${guestLabel} from ${eventTitle}? This ${clauses.join(" and ")}. Any event charges will be reversed.`;
+}
 
 // Each seat has its own status. Only a member row can trigger roster removal.
 function rosterSeats(attendees: readonly EventAttendeeView[], instant: boolean) {
@@ -128,6 +170,7 @@ function SearchIcon() {
 export function AttendeesPanel({ event, viewer }: SlotProps) {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [tabChoice, setTabChoice] = useState<ActiveTab | null>(null);
+  const [prevTab, setPrevTab] = useState<ActiveTab>("confirmed");
   const [filter, setFilter] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
@@ -136,6 +179,8 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
   const [rosterNotice, setRosterNotice] = useState<string | null>(null);
   const [rosterError, setRosterError] = useState<string | null>(null);
   const removeKeyRef = useRef(newIdempotencyKey());
+  const reqRef = useRef<{ seq: number; ctrl: AbortController | null }>({ seq: 0, ctrl: null });
+  const tabRefs = useRef<Partial<Record<ActiveTab, HTMLButtonElement | null>>>({});
 
   const canManageRoster =
     viewer.canManage &&
@@ -143,33 +188,37 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
     event.status !== "cancelled" &&
     event.status !== "completed";
 
-  const load = useCallback(
-    (signal?: AbortSignal) => {
-      getEventAttendees(event.id, signal)
-        .then((data) => {
-          setState({ kind: "ready", data });
-        })
-        .catch(() => {
-          if (!signal?.aborted) setState({ kind: "error" });
-        });
-    },
-    [event.id],
-  );
+  const load = useCallback(() => {
+    reqRef.current.ctrl?.abort();
+    const seq = reqRef.current.seq + 1;
+    const ctrl = new AbortController();
+    reqRef.current = { seq, ctrl };
+    getEventAttendees(event.id, ctrl.signal)
+      .then((data) => {
+        if (reqRef.current.seq !== seq) return;
+        setState({ kind: "ready", data });
+      })
+      .catch(() => {
+        if (reqRef.current.seq !== seq || ctrl.signal.aborted) return;
+        setState({ kind: "error" });
+      });
+  }, [event.id]);
 
   useEffect(() => {
     if (!viewer.canSeeAttendees || event.status === "cancelled") return;
-    const ctrl = new AbortController();
-    load(ctrl.signal);
+    load();
     return () => {
-      ctrl.abort();
+      reqRef.current.ctrl?.abort();
+      reqRef.current.seq += 1;
+      reqRef.current.ctrl = null;
     };
   }, [viewer.canSeeAttendees, event.status, load]);
 
   useEffect(() => {
     if (!viewer.canSeeAttendees || event.status === "cancelled") return;
     const onUpdate = (e: Event) => {
-      const detail = (e as CustomEvent<{ eventId?: string }>).detail;
-      if (!detail.eventId || detail.eventId === event.id) {
+      const detail = (e as CustomEvent<{ eventId?: string } | undefined>).detail;
+      if (!detail?.eventId || detail.eventId === event.id) {
         load();
       }
     };
@@ -194,11 +243,16 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
     [seats],
   );
 
-  const waitingRows = useMemo(
-    () =>
-      seats.filter((a) => a.status !== "confirmed").map((row, index) => ({ row, rank: index + 1 })),
-    [seats],
-  );
+  const waitingRows = useMemo(() => {
+    const waiting = seats.filter((a) => a.status !== "confirmed");
+    const sorted = [...waiting].sort((a, b) => {
+      const aOff = a.status === "offered" ? 0 : 1;
+      const bOff = b.status === "offered" ? 0 : 1;
+      if (aOff !== bOff) return aOff - bOff;
+      return a.requestedAt.localeCompare(b.requestedAt);
+    });
+    return sorted.map((row) => ({ row, rank: null as number | null }));
+  }, [seats]);
 
   const hasWaitlistStatus = useMemo(
     () => waitingRows.some((e) => e.row.status === "waitlisted" || e.row.status === "offered"),
@@ -224,6 +278,12 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
     if (tabChoice && availableTabs.some((t) => t.id === tabChoice)) return tabChoice;
     return availableTabs[0]?.id ?? "confirmed";
   }, [availableTabs, tabChoice]);
+
+  if (prevTab !== activeTab) {
+    setPrevTab(activeTab);
+    setFilter("");
+    setExpanded(false);
+  }
 
   const normalizedFilter = filter.trim().toLowerCase();
 
@@ -336,6 +396,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
       : activeTab === "waiting"
         ? `Find among ${String(waitingRows.length)} ${waitingLabel.toLowerCase()}…`
         : `Find among ${String(declined.length)} not going…`;
+  const ListTag = activeTab === "confirmed" ? "ol" : "ul";
 
   return (
     <section className="bcq-rsvp bcq-attendees" aria-labelledby="attendees-heading">
@@ -378,12 +439,16 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
           role="tablist"
           aria-label="Roster filter"
         >
-          {availableTabs.map((tab) => (
+          {availableTabs.map((tab, index) => (
             <button
               key={tab.id}
+              ref={(el) => {
+                tabRefs.current[tab.id] = el;
+              }}
               type="button"
               role="tab"
               aria-selected={activeTab === tab.id}
+              tabIndex={activeTab === tab.id ? 0 : -1}
               className={
                 activeTab === tab.id
                   ? "bcq-attendees__tab bcq-attendees__tab--active"
@@ -392,6 +457,16 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
               onClick={() => {
                 handleTabSwitch(tab.id);
               }}
+              onKeyDown={(e) => {
+                if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+                e.preventDefault();
+                const step = e.key === "ArrowRight" ? 1 : -1;
+                const next =
+                  availableTabs[(index + step + availableTabs.length) % availableTabs.length];
+                if (!next) return;
+                handleTabSwitch(next.id);
+                tabRefs.current[next.id]?.focus();
+              }}
             >
               {tab.label}
             </button>
@@ -399,7 +474,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
         </div>
       ) : null}
 
-      {isLargeActiveList ? (
+      {isLargeActiveList || isFiltering ? (
         <div className="bcq-attendees__search">
           <span className="bcq-attendees__search-icon">
             <SearchIcon />
@@ -437,17 +512,18 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
           <p className="bcq-rsvp__hint">No matching players found</p>
         ) : (
           <>
-            <ol
+            <ListTag
               className="bcq-attendees__list"
               aria-label={activeTab === "confirmed" ? "Confirmed attendees" : waitingLabel}
             >
               {visibleEntries.map(({ row, rank }) => {
                 const timestamp = formatRsvpAt(row.requestedAt);
+                const guestSummary = row.member ? hostGuestSummary(row.member) : null;
                 const chip = ATTENDEE_CHIP[row.status];
                 return (
                   <li key={row.key} className="bcq-attendees__item">
                     <div className="bcq-attendees__left">
-                      <span className="bcq-attendees__rank">{rank}</span>
+                      {rank !== null ? <span className="bcq-attendees__rank">{rank}</span> : null}
                       <div className="bcq-attendees__name-wrap">
                         <span
                           className={
@@ -456,10 +532,12 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
                         >
                           {row.displayName}
                         </span>
-                        {timestamp ? (
-                          <time className="bcq-attendees__meta" dateTime={row.requestedAt}>
-                            {timestamp}
-                          </time>
+                        {timestamp || guestSummary ? (
+                          <span className="bcq-attendees__meta">
+                            {timestamp ? <time dateTime={row.requestedAt}>{timestamp}</time> : null}
+                            {timestamp && guestSummary ? " · " : null}
+                            {guestSummary}
+                          </span>
                         ) : null}
                       </div>
                     </div>
@@ -486,7 +564,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
                   </li>
                 );
               })}
-            </ol>
+            </ListTag>
             {isLargeActiveList && !isFiltering ? (
               <button
                 type="button"
@@ -564,11 +642,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
           <ConfirmDialog
             open={removeTarget !== null}
             title="Remove member"
-            description={
-              removeTarget
-                ? `Remove ${removeTarget.displayName} from ${event.title}? Any event charge will be reversed.`
-                : ""
-            }
+            description={removeTarget ? removeDescription(removeTarget, event.title) : ""}
             confirmLabel="Confirm Remove"
             destructive
             onCancel={() => {

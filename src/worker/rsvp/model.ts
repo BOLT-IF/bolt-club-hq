@@ -52,8 +52,10 @@ export function isRsvpOpen(e: EventRow, now: Date): boolean {
   return e.status === "scheduled" && e.rsvpCloseAt > now && e.startsAt > now;
 }
 
+const ACTIVE_STATUS_SET = new Set<string>(ACTIVE_STATUSES);
+
 const isActive = (status: RsvpStatus): status is (typeof ACTIVE_STATUSES)[number] =>
-  status !== "cancelled" && status !== "late_cancelled" && status !== "declined";
+  ACTIVE_STATUS_SET.has(status);
 
 function toView(row: RsvpRow, guests: readonly GuestRow[]): RsvpView {
   return {
@@ -483,101 +485,110 @@ export async function getEventAttendees(
   db: Db,
   eventId: string,
 ): Promise<EventAttendeesView | null> {
-  const [e] = await db
-    .select({ id: event.id, capacity: event.capacity })
-    .from(event)
-    .where(eq(event.id, eventId));
-  if (!e) return null;
+  return db.transaction(
+    async (tx) => {
+      const [e] = await tx
+        .select({ id: event.id, capacity: event.capacity })
+        .from(event)
+        .where(eq(event.id, eventId));
+      if (!e) return null;
 
-  const activeStatuses = [...ACTIVE_STATUSES];
-  const rsvpRows = await db
-    .select({
-      rsvpId: rsvp.id,
-      memberId: rsvp.memberId,
-      displayName: member.displayName,
-      status: rsvp.status,
-      requestedAt: rsvp.requestedAt,
-    })
-    .from(rsvp)
-    .innerJoin(member, eq(member.id, rsvp.memberId))
-    .where(and(eq(rsvp.eventId, eventId), inArray(rsvp.status, activeStatuses)))
-    .orderBy(asc(rsvp.requestedAt), asc(rsvp.id));
+      const activeStatuses = [...ACTIVE_STATUSES];
+      const rsvpRows = await tx
+        .select({
+          rsvpId: rsvp.id,
+          memberId: rsvp.memberId,
+          displayName: member.displayName,
+          status: rsvp.status,
+          requestedAt: rsvp.requestedAt,
+        })
+        .from(rsvp)
+        .innerJoin(member, eq(member.id, rsvp.memberId))
+        .where(and(eq(rsvp.eventId, eventId), inArray(rsvp.status, activeStatuses)))
+        .orderBy(asc(rsvp.requestedAt), asc(rsvp.id));
 
-  const rsvpIds = rsvpRows.map((r) => r.rsvpId);
-  const guestRows =
-    rsvpIds.length > 0
-      ? await db
-          .select({ rsvpId: guest.rsvpId, status: guest.status, requestedAt: guest.requestedAt })
-          .from(guest)
-          .where(and(inArray(guest.rsvpId, rsvpIds), inArray(guest.status, activeStatuses)))
-          .orderBy(asc(guest.requestedAt), asc(guest.id))
-      : [];
+      const rsvpIds = rsvpRows.map((r) => r.rsvpId);
+      const guestRows =
+        rsvpIds.length > 0
+          ? await tx
+              .select({
+                rsvpId: guest.rsvpId,
+                status: guest.status,
+                requestedAt: guest.requestedAt,
+              })
+              .from(guest)
+              .where(and(inArray(guest.rsvpId, rsvpIds), inArray(guest.status, activeStatuses)))
+              .orderBy(asc(guest.requestedAt), asc(guest.id))
+          : [];
 
-  // Match guestsOf order so guest numbers agree with the host's form. Keep names and IDs private.
-  const guestsByRsvp = new Map<string, EventAttendeeView["guests"]>();
-  for (const g of guestRows) {
-    if (!isActive(g.status)) continue;
-    const guests = guestsByRsvp.get(g.rsvpId) ?? [];
-    guests.push({ status: g.status, requestedAt: g.requestedAt.toISOString() });
-    guestsByRsvp.set(g.rsvpId, guests);
-  }
+      // Match guestsOf order so guest numbers agree with the host's form. Keep names and IDs private.
+      const guestsByRsvp = new Map<string, EventAttendeeView["guests"]>();
+      for (const g of guestRows) {
+        if (!isActive(g.status)) continue;
+        const guests = guestsByRsvp.get(g.rsvpId) ?? [];
+        guests.push({ status: g.status, requestedAt: g.requestedAt.toISOString() });
+        guestsByRsvp.set(g.rsvpId, guests);
+      }
 
-  const confirmed: EventAttendeeView[] = [];
-  const offered: EventAttendeeView[] = [];
-  const requested: EventAttendeeView[] = [];
-  const waitlisted: EventAttendeeView[] = [];
-  for (const row of rsvpRows) {
-    const { status } = row;
-    if (!isActive(status)) continue;
-    const guests = guestsByRsvp.get(row.rsvpId) ?? [];
-    const entry: EventAttendeeView = {
-      memberId: row.memberId,
-      displayName: row.displayName,
-      status,
-      guestCount: guests.length,
-      guests,
-      requestedAt: row.requestedAt.toISOString(),
-    };
-    if (status === "confirmed") confirmed.push(entry);
-    else if (status === "offered") offered.push(entry);
-    else if (status === "requested") requested.push(entry);
-    else waitlisted.push(entry);
-  }
+      const confirmed: EventAttendeeView[] = [];
+      const offered: EventAttendeeView[] = [];
+      const requested: EventAttendeeView[] = [];
+      const waitlisted: EventAttendeeView[] = [];
+      for (const row of rsvpRows) {
+        const { status } = row;
+        if (!isActive(status)) continue;
+        const guests = guestsByRsvp.get(row.rsvpId) ?? [];
+        const entry: EventAttendeeView = {
+          memberId: row.memberId,
+          displayName: row.displayName,
+          status,
+          guestCount: guests.length,
+          guests,
+          requestedAt: row.requestedAt.toISOString(),
+        };
+        if (status === "confirmed") confirmed.push(entry);
+        else if (status === "offered") offered.push(entry);
+        else if (status === "requested") requested.push(entry);
+        else waitlisted.push(entry);
+      }
 
-  const notGoingRows = await db
-    .select({
-      memberId: rsvp.memberId,
-      displayName: member.displayName,
-      status: rsvp.status,
-      requestedAt: rsvp.requestedAt,
-      cancelledAt: rsvp.cancelledAt,
-    })
-    .from(rsvp)
-    .innerJoin(member, eq(member.id, rsvp.memberId))
-    .where(
-      and(
-        eq(rsvp.eventId, eventId),
-        inArray(rsvp.status, ["declined", "cancelled", "late_cancelled"]),
-      ),
-    );
+      const notGoingRows = await tx
+        .select({
+          memberId: rsvp.memberId,
+          displayName: member.displayName,
+          status: rsvp.status,
+          requestedAt: rsvp.requestedAt,
+          cancelledAt: rsvp.cancelledAt,
+        })
+        .from(rsvp)
+        .innerJoin(member, eq(member.id, rsvp.memberId))
+        .where(
+          and(
+            eq(rsvp.eventId, eventId),
+            inArray(rsvp.status, ["declined", "cancelled", "late_cancelled"]),
+          ),
+        );
 
-  const declined: DeclinedMemberView[] = notGoingRows
-    .map((row): DeclinedMemberView => ({
-      memberId: row.memberId,
-      displayName: row.displayName,
-      status: row.status === "declined" ? "declined" : "cancelled",
-      respondedAt: (row.cancelledAt ?? row.requestedAt).toISOString(),
-    }))
-    .sort((a, b) => {
-      const timeDiff = Date.parse(b.respondedAt) - Date.parse(a.respondedAt);
-      if (timeDiff !== 0) return timeDiff;
-      return a.displayName.localeCompare(b.displayName);
-    });
+      const declined: DeclinedMemberView[] = notGoingRows
+        .map((row): DeclinedMemberView => ({
+          memberId: row.memberId,
+          displayName: row.displayName,
+          status: row.status === "declined" ? "declined" : "cancelled",
+          respondedAt: (row.cancelledAt ?? row.requestedAt).toISOString(),
+        }))
+        .sort((a, b) => {
+          const timeDiff = Date.parse(b.respondedAt) - Date.parse(a.respondedAt);
+          if (timeDiff !== 0) return timeDiff;
+          return a.displayName.localeCompare(b.displayName);
+        });
 
-  return {
-    eventId: e.id,
-    capacity: e.capacity,
-    attendees: [...confirmed, ...offered, ...requested, ...waitlisted],
-    declined,
-  };
+      return {
+        eventId: e.id,
+        capacity: e.capacity,
+        attendees: [...confirmed, ...offered, ...requested, ...waitlisted],
+        declined,
+      };
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
 }

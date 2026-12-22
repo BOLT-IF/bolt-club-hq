@@ -498,4 +498,69 @@ describe("PostCloseRsvpPanel (S4.4a)", () => {
     const list = screen.getByRole("list", { name: "Your guests" });
     expect(list.children[0]?.textContent).toBe("Guest 1 · Alex Waitlisted");
   });
+
+  it("disambiguates unnamed and duplicate offered guests in ClaimSpotPanel", async () => {
+    stub(
+      {
+        rsvp: view({
+          status: "confirmed",
+          guests: [
+            { id: "g1", name: "Guest", status: "confirmed" },
+            { id: "g2", name: "Guest", status: "offered" },
+          ],
+        }),
+        freeSpots: 1,
+        waitlistCount: 1,
+      },
+      () => ({
+        body: {
+          rsvp: view({
+            status: "confirmed",
+            guests: [
+              { id: "g1", name: "Guest", status: "confirmed" },
+              { id: "g2", name: "Guest", status: "confirmed" },
+            ],
+          }),
+        },
+      }),
+    );
+
+    const { unmount } = render(<ClaimSpotPanel event={closedEvent()} viewer={viewer} />);
+    const unnamedBtn = await screen.findByRole("button", { name: "Claim spot for Guest 2" });
+    expect(screen.getByText(/for your guest Guest 2 —/)).toBeTruthy();
+    fireEvent.click(unnamedBtn);
+    expect(await screen.findByText("Spot claimed for Guest 2.")).toBeTruthy();
+    unmount();
+
+    stub(
+      {
+        rsvp: view({
+          status: "confirmed",
+          guests: [
+            { id: "g1", name: "Alex", status: "confirmed" },
+            { id: "g2", name: "Alex", status: "offered" },
+          ],
+        }),
+        freeSpots: 1,
+        waitlistCount: 1,
+      },
+      () => ({
+        body: {
+          rsvp: view({
+            status: "confirmed",
+            guests: [
+              { id: "g1", name: "Alex", status: "confirmed" },
+              { id: "g2", name: "Alex", status: "confirmed" },
+            ],
+          }),
+        },
+      }),
+    );
+
+    render(<ClaimSpotPanel event={closedEvent()} viewer={viewer} />);
+    const dupBtn = await screen.findByRole("button", { name: "Claim spot for Guest 2 · Alex" });
+    expect(screen.getByText(/for your guest Guest 2 · Alex —/)).toBeTruthy();
+    fireEvent.click(dupBtn);
+    expect(await screen.findByText("Spot claimed for Guest 2 · Alex.")).toBeTruthy();
+  });
 });

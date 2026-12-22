@@ -45,7 +45,7 @@ const isActiveStatus = (s: RsvpStatus): boolean =>
 function guestDisplayLabel(name: string, index: number): string {
   const num = `Guest ${String(index + 1)}`;
   const trimmed = name.trim();
-  return !trimmed || trimmed === "Guest" ? num : `${num} · ${trimmed}`;
+  return !trimmed || trimmed.toLowerCase() === "guest" ? num : `${num} · ${trimmed}`;
 }
 
 const ERRORS: Record<string, string> = {
@@ -133,7 +133,23 @@ export function ClaimSpotPanel({ event }: SlotProps) {
   if (!closed) return null;
 
   const memberOffered = rsvp?.status === "offered";
-  const offeredGuests = rsvp?.guests.filter((g) => g.status === "offered") ?? [];
+  const offeredGuests =
+    rsvp?.guests
+      .map((guest, index) => ({ guest, index }))
+      .filter(({ guest }) => guest.status === "offered") ?? [];
+  const nameCounts = new Map<string, number>();
+  for (const g of rsvp?.guests ?? []) {
+    const key = g.name.trim().toLowerCase();
+    nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+  }
+  const offeredLabel = (name: string, index: number): string => {
+    const trimmed = name.trim();
+    const lower = trimmed.toLowerCase();
+    if (!trimmed || lower === "guest" || (nameCounts.get(lower) ?? 0) > 1) {
+      return guestDisplayLabel(name, index);
+    }
+    return trimmed;
+  };
   const otherActiveGuests = memberOffered
     ? rsvp.guests
         .map((guest, index) => ({ guest, index }))
@@ -189,22 +205,25 @@ export function ClaimSpotPanel({ event }: SlotProps) {
         </div>
       ) : null}
 
-      {offeredGuests.map((g) => (
-        <div key={g.id} className="bcq-rsvp__actions">
-          <p className="bcq-rsvp__hint">
-            A spot is available for your guest {g.name} — first to claim gets it.
-            {paidEvent ? ` Your balance will be charged ${String(seatFee)} kr.` : ""}
-          </p>
-          <Button
-            type="button"
-            block
-            disabled={busy}
-            onClick={() => void handleClaim(g.id, g.name)}
-          >
-            Claim spot for {g.name}
-          </Button>
-        </div>
-      ))}
+      {offeredGuests.map(({ guest: g, index }) => {
+        const label = offeredLabel(g.name, index);
+        return (
+          <div key={g.id} className="bcq-rsvp__actions">
+            <p className="bcq-rsvp__hint">
+              A spot is available for your guest {label} — first to claim gets it.
+              {paidEvent ? ` Your balance will be charged ${String(seatFee)} kr.` : ""}
+            </p>
+            <Button
+              type="button"
+              block
+              disabled={busy}
+              onClick={() => void handleClaim(g.id, label)}
+            >
+              Claim spot for {label}
+            </Button>
+          </div>
+        );
+      })}
 
       {otherActiveGuests.length > 0 ? (
         <div className="bcq-rsvp__field">

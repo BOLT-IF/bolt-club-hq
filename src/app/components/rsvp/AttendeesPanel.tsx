@@ -4,7 +4,15 @@ import { ApiError, apiFetch, newIdempotencyKey } from "../../api/client";
 import { formatRsvpAt } from "../../routes/events/format";
 import type { SlotProps } from "../../routes/events/slots";
 import { AddMemberSheet } from "../organizer/AddMemberSheet";
-import { ConfirmDialog, ErrorState, Skeleton, SpotsBar, StatusChip, type StatusTone } from "../ui";
+import {
+  Button,
+  ConfirmDialog,
+  ErrorState,
+  Skeleton,
+  SpotsBar,
+  StatusChip,
+  type StatusTone,
+} from "../ui";
 import {
   getEventAttendees,
   notifyRsvpUpdated,
@@ -54,6 +62,10 @@ function hostGuestSummary(member: EventAttendeeView): string | null {
 }
 
 function removeDescription(target: EventAttendeeView, eventTitle: string): string {
+  if (target.guests === undefined && target.guestCount > 0) {
+    const guestLabel = `${String(target.guestCount)} ${target.guestCount === 1 ? "guest" : "guests"}`;
+    return `Remove ${target.displayName} and ${guestLabel} from ${eventTitle}? Any event charges will be reversed.`;
+  }
   const guests = target.guests ?? [];
   if (guests.length === 0) {
     return `Remove ${target.displayName} from ${eventTitle}? Any event charge will be reversed.`;
@@ -61,6 +73,10 @@ function removeDescription(target: EventAttendeeView, eventTitle: string): strin
   const confirmedReleased =
     (target.status === "confirmed" ? 1 : 0) + guests.filter((g) => g.status === "confirmed").length;
   const waitingRemoved = guests.filter((g) => g.status !== "confirmed").length;
+  const guestLabel = `${String(guests.length)} ${guests.length === 1 ? "guest" : "guests"}`;
+  if (confirmedReleased === 0 && waitingRemoved > 0) {
+    return `Remove ${target.displayName} and ${guestLabel} from ${eventTitle}? This removes them from the waitlist. Any event charges will be reversed.`;
+  }
   const clauses: string[] = [];
   if (confirmedReleased > 0) {
     clauses.push(
@@ -72,7 +88,6 @@ function removeDescription(target: EventAttendeeView, eventTitle: string): strin
       `removes ${String(waitingRemoved)} ${waitingRemoved === 1 ? "guest" : "guests"} from the waitlist`,
     );
   }
-  const guestLabel = `${String(guests.length)} ${guests.length === 1 ? "guest" : "guests"}`;
   return `Remove ${target.displayName} and ${guestLabel} from ${eventTitle}? This ${clauses.join(" and ")}. Any event charges will be reversed.`;
 }
 
@@ -330,6 +345,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
   const { data } = state;
   const capacity = data.capacity || event.capacity;
   const confirmedSpots = confirmedRows.length;
+  const hasIncompleteGuestData = attendees.some((a) => a.guestCount > 0 && a.guests === undefined);
 
   const showTabs = availableTabs.length > 1;
   const activeCount =
@@ -407,7 +423,9 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
           </h2>
           <StatusChip tone="neutral">
             <span className="bcq-attendees__count">
-              {confirmedSpots} / {capacity}
+              {hasIncompleteGuestData
+                ? `— / ${String(capacity)}`
+                : `${String(confirmedSpots)} / ${String(capacity)}`}
             </span>
           </StatusChip>
         </div>
@@ -415,6 +433,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
           <button
             type="button"
             className="bcq-attendees__add-btn"
+            disabled={hasIncompleteGuestData}
             onClick={() => {
               setRosterError(null);
               setRosterNotice(null);
@@ -427,7 +446,16 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
         ) : null}
       </div>
 
-      {capacity > 0 ? <SpotsBar taken={confirmedSpots} total={capacity} /> : null}
+      {hasIncompleteGuestData ? (
+        <div className="bcq-rsvp__refresh-error" role="status">
+          <p className="bcq-rsvp__hint">Exact seat availability is temporarily unavailable.</p>
+          <Button type="button" variant="tonal" onClick={load}>
+            Refresh
+          </Button>
+        </div>
+      ) : capacity > 0 ? (
+        <SpotsBar taken={confirmedSpots} total={capacity} />
+      ) : null}
 
       {showTabs ? (
         <div
@@ -442,12 +470,14 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
           {availableTabs.map((tab, index) => (
             <button
               key={tab.id}
+              id={`attendees-tab-${tab.id}`}
               ref={(el) => {
                 tabRefs.current[tab.id] = el;
               }}
               type="button"
               role="tab"
               aria-selected={activeTab === tab.id}
+              aria-controls="attendees-tabpanel"
               tabIndex={activeTab === tab.id ? 0 : -1}
               className={
                 activeTab === tab.id
@@ -474,138 +504,105 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
         </div>
       ) : null}
 
-      {isLargeActiveList || isFiltering ? (
-        <div className="bcq-attendees__search">
-          <span className="bcq-attendees__search-icon">
-            <SearchIcon />
-          </span>
-          <input
-            type="search"
-            aria-label="Filter attendees"
-            className="bcq-attendees__search-input"
-            placeholder={searchPlaceholder}
-            value={filter}
-            onChange={(e) => {
-              setFilter(e.target.value);
-            }}
-          />
-        </div>
-      ) : null}
+      <div
+        id={showTabs ? "attendees-tabpanel" : undefined}
+        role={showTabs ? "tabpanel" : undefined}
+        aria-labelledby={showTabs ? `attendees-tab-${activeTab}` : undefined}
+        className="bcq-rsvp__field"
+      >
+        {isLargeActiveList || isFiltering ? (
+          <div className="bcq-attendees__search">
+            <span className="bcq-attendees__search-icon">
+              <SearchIcon />
+            </span>
+            <input
+              type="search"
+              aria-label="Filter attendees"
+              className="bcq-attendees__search-input"
+              placeholder={searchPlaceholder}
+              value={filter}
+              onChange={(e) => {
+                setFilter(e.target.value);
+              }}
+            />
+          </div>
+        ) : null}
 
-      {rosterError ? (
-        <p role="alert" className="bcq-rsvp__error">
-          {rosterError}
-        </p>
-      ) : null}
-      {rosterNotice ? (
-        <p role="status" className="bcq-attendees__notice">
-          {rosterNotice}
-        </p>
-      ) : null}
-
-      {activeTab !== "declined" ? (
-        activeCount === 0 ? (
-          <p className="bcq-rsvp__hint">
-            {declined.length > 0 ? "No one is going yet." : "No one has RSVP'd yet."}
+        {rosterError ? (
+          <p role="alert" className="bcq-rsvp__error">
+            {rosterError}
           </p>
-        ) : visibleEntries.length === 0 ? (
-          <p className="bcq-rsvp__hint">No matching players found</p>
-        ) : (
-          <>
-            <ListTag
-              className="bcq-attendees__list"
-              aria-label={activeTab === "confirmed" ? "Confirmed attendees" : waitingLabel}
-            >
-              {visibleEntries.map(({ row, rank }) => {
-                const timestamp = formatRsvpAt(row.requestedAt);
-                const guestSummary = row.member ? hostGuestSummary(row.member) : null;
-                const chip = ATTENDEE_CHIP[row.status];
-                return (
-                  <li key={row.key} className="bcq-attendees__item">
-                    <div className="bcq-attendees__left">
-                      {rank !== null ? <span className="bcq-attendees__rank">{rank}</span> : null}
-                      <div className="bcq-attendees__name-wrap">
-                        <span
-                          className={
-                            row.member ? "bcq-attendees__name" : "bcq-attendees__guest-name"
-                          }
-                        >
-                          {row.displayName}
-                        </span>
-                        {timestamp || guestSummary ? (
-                          <span className="bcq-attendees__meta">
-                            {timestamp ? <time dateTime={row.requestedAt}>{timestamp}</time> : null}
-                            {timestamp && guestSummary ? " · " : null}
-                            {guestSummary}
-                          </span>
-                        ) : null}
-                      </div>
-                    </div>
-                    <div className="bcq-attendees__right">
-                      <StatusChip tone={chip.tone}>{chip.label}</StatusChip>
-                      {canManageRoster && row.member ? (
-                        <button
-                          type="button"
-                          className="bcq-attendees__remove-btn"
-                          aria-label={`Remove ${row.displayName}`}
-                          onClick={() => {
-                            setRosterError(null);
-                            setRosterNotice(null);
-                            setRemoveTarget(row.member);
-                          }}
-                          disabled={removing}
-                        >
-                          <span className="bcq-attendees__remove-circle">
-                            <RemoveIcon />
-                          </span>
-                        </button>
-                      ) : null}
-                    </div>
-                  </li>
-                );
-              })}
-            </ListTag>
-            {isLargeActiveList && !isFiltering ? (
-              <button
-                type="button"
-                className="bcq-attendees__toggle"
-                onClick={() => {
-                  setExpanded((v) => !v);
-                }}
-              >
-                {hiddenCount > 0 ? `Show all ${String(activeCount)}` : "Show fewer"}
-              </button>
-            ) : null}
-          </>
-        )
-      ) : (
-        <>
-          {attendees.length === 0 ? <p className="bcq-rsvp__hint">No one is going yet.</p> : null}
-          {visibleDeclined.length === 0 ? (
+        ) : null}
+        {rosterNotice ? (
+          <p role="status" className="bcq-attendees__notice">
+            {rosterNotice}
+          </p>
+        ) : null}
+
+        {activeTab !== "declined" ? (
+          activeCount === 0 ? (
+            <p className="bcq-rsvp__hint">
+              {declined.length > 0 ? "No one is going yet." : "No one has RSVP'd yet."}
+            </p>
+          ) : visibleEntries.length === 0 ? (
             <p className="bcq-rsvp__hint">No matching players found</p>
           ) : (
             <>
-              <ul className="bcq-attendees__list" aria-label="Not Going">
-                {visibleDeclined.map((row) => {
-                  const timestamp = formatRsvpAt(row.respondedAt);
-                  const chipLabel = row.status === "cancelled" ? "Cancelled" : "Not Going";
+              <ListTag
+                className="bcq-attendees__list"
+                aria-label={activeTab === "confirmed" ? "Confirmed attendees" : waitingLabel}
+              >
+                {visibleEntries.map(({ row, rank }) => {
+                  const timestamp = formatRsvpAt(row.requestedAt);
+                  const guestSummary = row.member ? hostGuestSummary(row.member) : null;
+                  const chip = ATTENDEE_CHIP[row.status];
                   return (
-                    <li key={row.memberId} className="bcq-attendees__item">
-                      <div className="bcq-attendees__name-wrap">
-                        <span className="bcq-attendees__name bcq-attendees__name--declined">
-                          {row.displayName}
-                        </span>
-                        {timestamp ? (
-                          <span className="bcq-attendees__meta">
-                            <time dateTime={row.respondedAt}>{timestamp}</time>
+                    <li key={row.key} className="bcq-attendees__item">
+                      <div className="bcq-attendees__left">
+                        {rank !== null ? <span className="bcq-attendees__rank">{rank}</span> : null}
+                        <div className="bcq-attendees__name-wrap">
+                          <span
+                            className={
+                              row.member ? "bcq-attendees__name" : "bcq-attendees__guest-name"
+                            }
+                          >
+                            {row.displayName}
                           </span>
+                          {timestamp || guestSummary ? (
+                            <span className="bcq-attendees__meta">
+                              {timestamp ? (
+                                <time dateTime={row.requestedAt}>{timestamp}</time>
+                              ) : null}
+                              {timestamp && guestSummary ? " · " : null}
+                              {guestSummary}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="bcq-attendees__right">
+                        <StatusChip tone={chip.tone}>{chip.label}</StatusChip>
+                        {canManageRoster && row.member ? (
+                          <button
+                            type="button"
+                            className="bcq-attendees__remove-btn"
+                            aria-label={`Remove ${row.displayName}`}
+                            onClick={() => {
+                              setRosterError(null);
+                              setRosterNotice(null);
+                              setRemoveTarget(row.member);
+                            }}
+                            disabled={removing}
+                          >
+                            <span className="bcq-attendees__remove-circle">
+                              <RemoveIcon />
+                            </span>
+                          </button>
                         ) : null}
                       </div>
-                      <StatusChip tone="neutral">{chipLabel}</StatusChip>
                     </li>
                   );
                 })}
-              </ul>
+              </ListTag>
               {isLargeActiveList && !isFiltering ? (
                 <button
                   type="button"
@@ -614,13 +611,55 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
                     setExpanded((v) => !v);
                   }}
                 >
-                  {hiddenCount > 0 ? `Show all ${String(declined.length)}` : "Show fewer"}
+                  {hiddenCount > 0 ? `Show all ${String(activeCount)}` : "Show fewer"}
                 </button>
               ) : null}
             </>
-          )}
-        </>
-      )}
+          )
+        ) : (
+          <>
+            {attendees.length === 0 ? <p className="bcq-rsvp__hint">No one is going yet.</p> : null}
+            {visibleDeclined.length === 0 ? (
+              <p className="bcq-rsvp__hint">No matching players found</p>
+            ) : (
+              <>
+                <ul className="bcq-attendees__list" aria-label="Not Going">
+                  {visibleDeclined.map((row) => {
+                    const timestamp = formatRsvpAt(row.respondedAt);
+                    const chipLabel = row.status === "cancelled" ? "Cancelled" : "Not Going";
+                    return (
+                      <li key={row.memberId} className="bcq-attendees__item">
+                        <div className="bcq-attendees__name-wrap">
+                          <span className="bcq-attendees__name bcq-attendees__name--declined">
+                            {row.displayName}
+                          </span>
+                          {timestamp ? (
+                            <span className="bcq-attendees__meta">
+                              <time dateTime={row.respondedAt}>{timestamp}</time>
+                            </span>
+                          ) : null}
+                        </div>
+                        <StatusChip tone="neutral">{chipLabel}</StatusChip>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {isLargeActiveList && !isFiltering ? (
+                  <button
+                    type="button"
+                    className="bcq-attendees__toggle"
+                    onClick={() => {
+                      setExpanded((v) => !v);
+                    }}
+                  >
+                    {hiddenCount > 0 ? `Show all ${String(declined.length)}` : "Show fewer"}
+                  </button>
+                ) : null}
+              </>
+            )}
+          </>
+        )}
+      </div>
 
       {canManageRoster ? (
         <>

@@ -221,4 +221,68 @@ describe("OrganizerToolsHub & integrated AttendeesPanel roster controls", () => 
       expect(remCall?.body).toEqual({ memberId: "m_1" });
     });
   });
+
+  it("allows adding a member in AddMemberSheet when 1 of 2 spots is confirmed and 1 guest is waitlisted", async () => {
+    const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+    configureApiClient({
+      fetch: vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const path = url.replace(/^\/api\/v1/, "");
+        const method = init?.method ?? "GET";
+        calls.push({
+          method,
+          path,
+          body: typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined,
+        });
+        if (method === "GET" && path === "/events/evt_1/attendees") {
+          return Promise.resolve(
+            json(200, {
+              eventId: "evt_1",
+              capacity: 2,
+              attendees: [
+                {
+                  memberId: "m_1",
+                  displayName: "Ada Lovelace",
+                  status: "confirmed",
+                  guestCount: 1,
+                  guests: [{ status: "waitlisted", requestedAt: "2027-04-01T10:01:00Z" }],
+                  requestedAt: "2027-04-01T10:00:00Z",
+                },
+              ],
+            }),
+          );
+        }
+        if (method === "GET" && path === "/members") {
+          return Promise.resolve(
+            json(200, {
+              members: [
+                { id: "m_1", displayName: "Ada Lovelace", status: "active" },
+                { id: "m_2", displayName: "Grace Hopper", status: "active" },
+              ],
+            }),
+          );
+        }
+        if (method === "POST" && path === "/events/evt_1/roster/add") {
+          return Promise.resolve(
+            json(200, { rsvp: { id: "r_2", status: "confirmed", tier: 2, guests: [] } }),
+          );
+        }
+        return Promise.resolve(json(404, {}));
+      }),
+    });
+
+    render(<AttendeesPanel event={EVENT} viewer={managerViewer} />);
+    await screen.findByText("1 / 2");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    const graceBtn = await screen.findByRole("button", { name: /Grace Hopper/i });
+    expect(screen.queryByText(/Event is full/i)).toBeNull();
+    fireEvent.click(graceBtn);
+
+    await waitFor(() => {
+      const addCall = calls.find((c) => c.path === "/events/evt_1/roster/add");
+      expect(addCall?.body).toEqual({ memberId: "m_2" });
+    });
+  });
 });

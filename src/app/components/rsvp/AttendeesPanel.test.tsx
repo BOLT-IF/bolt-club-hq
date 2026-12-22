@@ -723,5 +723,105 @@ describe("AttendeesPanel", () => {
     fireEvent.keyDown(declinedTab, { key: "ArrowLeft" });
     expect(waitlistTab.getAttribute("aria-selected")).toBe("true");
     expect(document.activeElement).toBe(waitlistTab);
+
+    // WAI-ARIA tabpanel wiring links active tab via aria-controls and aria-labelledby.
+    expect(waitlistTab.getAttribute("aria-controls")).toBe("attendees-tabpanel");
+    const panel = screen.getByRole("tabpanel");
+    expect(panel.id).toBe("attendees-tabpanel");
+    expect(panel.getAttribute("aria-labelledby")).toBe("attendees-tab-waiting");
+  });
+
+  it("handles incomplete older guest payloads without showing misleading availability and supports Refresh", async () => {
+    let attempt = 0;
+    configureApiClient({
+      fetch: vi.fn(() => {
+        attempt += 1;
+        return Promise.resolve(
+          json(200, {
+            eventId: "evt_1",
+            capacity: 12,
+            attendees: [
+              {
+                memberId: "m1",
+                displayName: "Mira",
+                status: "confirmed",
+                guestCount: 2,
+                ...(attempt >= 2
+                  ? {
+                      guests: [
+                        { status: "confirmed", requestedAt: "2026-12-18T14:01:00.000Z" },
+                        { status: "confirmed", requestedAt: "2026-12-18T14:02:00.000Z" },
+                      ],
+                    }
+                  : {}),
+                requestedAt: "2026-12-18T14:00:00.000Z",
+              },
+            ],
+            declined: [],
+          }),
+        );
+      }),
+    });
+
+    render(<AttendeesPanel event={EVENT} viewer={{ canManage: true, canSeeAttendees: true }} />);
+    await screen.findByText("Mira");
+
+    // Single bucket -> no orphaned tabpanel role.
+    expect(screen.queryByRole("tabpanel")).toBeNull();
+    // Incomplete older payload -> neutral count, no SpotsBar, Add disabled, Refresh offered.
+    expect(screen.getByText("— / 12")).toBeTruthy();
+    expect(screen.queryByText("1 / 12")).toBeNull();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Add" }).disabled).toBe(true);
+    expect(screen.getByText("Exact seat availability is temporarily unavailable.")).toBeTruthy();
+
+    // Remove dialog uses guestCount fallback cleanly without inventing statuses.
+    fireEvent.click(screen.getByRole("button", { name: "Remove Mira" }));
+    expect(
+      screen.getByText(
+        "Remove Mira and 2 guests from Wednesday MD? Any event charges will be reversed.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    // Refresh loads complete guest statuses and restores meter + Add button.
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("3 / 12")).toBeTruthy();
+    expect(screen.getByRole("progressbar", { name: "Spots" })).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Add" }).disabled).toBe(false);
+  });
+
+  it("explains waitlist removal for a waitlisted host with waitlisted guests", async () => {
+    configureApiClient({
+      fetch: vi.fn(() =>
+        Promise.resolve(
+          json(200, {
+            eventId: "evt_1",
+            capacity: 4,
+            attendees: [
+              {
+                memberId: "m1",
+                displayName: "Waitlisted Host",
+                status: "waitlisted",
+                guestCount: 1,
+                guests: [{ status: "waitlisted", requestedAt: "2026-12-18T14:01:00.000Z" }],
+                requestedAt: "2026-12-18T14:00:00.000Z",
+              },
+            ],
+            declined: [],
+          }),
+        ),
+      ),
+    });
+
+    render(<AttendeesPanel event={EVENT} viewer={{ canManage: true, canSeeAttendees: true }} />);
+    await screen.findByText("Waitlisted Host");
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Waitlisted Host" }));
+    expect(
+      screen.getByText(
+        "Remove Waitlisted Host and 1 guest from Wednesday MD? This removes them from the waitlist. Any event charges will be reversed.",
+      ),
+    ).toBeTruthy();
   });
 });

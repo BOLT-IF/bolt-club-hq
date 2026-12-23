@@ -127,7 +127,7 @@ async function emit(tx: Tx, clock: Clock, change: ChangeEvent): Promise<void> {
  * S4.1 engine. Confirmed people are never moved. Returns members whose own status changed,
  * other than `exceptRsvpId` (the caller reports that one itself).
  */
-async function fillInstant(tx: Tx, clock: Clock, e: EventRow, exceptRsvpId?: string) {
+export async function fillInstant(tx: Tx, clock: Clock, e: EventRow, exceptRsvpId?: string) {
   const members = await tx
     .select()
     .from(rsvp)
@@ -459,7 +459,7 @@ export interface EventAttendeeView {
   displayName: string;
   status: (typeof ACTIVE_STATUSES)[number];
   guestCount: number;
-  guests: Array<{ status: (typeof ACTIVE_STATUSES)[number]; requestedAt: string }>;
+  guests: Array<{ id?: string; status: (typeof ACTIVE_STATUSES)[number]; requestedAt: string }>;
   requestedAt: string;
 }
 
@@ -484,6 +484,7 @@ export interface EventAttendeesView {
 export async function getEventAttendees(
   db: Db,
   eventId: string,
+  options?: { includeGuestIds?: boolean },
 ): Promise<EventAttendeesView | null> {
   return db.transaction(
     async (tx) => {
@@ -512,6 +513,7 @@ export async function getEventAttendees(
         rsvpIds.length > 0
           ? await tx
               .select({
+                id: guest.id,
                 rsvpId: guest.rsvpId,
                 status: guest.status,
                 requestedAt: guest.requestedAt,
@@ -521,12 +523,18 @@ export async function getEventAttendees(
               .orderBy(asc(guest.requestedAt), asc(guest.id))
           : [];
 
-      // Match guestsOf order so guest numbers agree with the host's form. Keep names and IDs private.
+      // Match guestsOf order so guest numbers agree with the host's form.
+      // Keep names private; include guest IDs only for organizers who can manage the event.
+      const includeGuestIds = options?.includeGuestIds === true;
       const guestsByRsvp = new Map<string, EventAttendeeView["guests"]>();
       for (const g of guestRows) {
         if (!isActive(g.status)) continue;
         const guests = guestsByRsvp.get(g.rsvpId) ?? [];
-        guests.push({ status: g.status, requestedAt: g.requestedAt.toISOString() });
+        guests.push({
+          ...(includeGuestIds ? { id: g.id } : {}),
+          status: g.status,
+          requestedAt: g.requestedAt.toISOString(),
+        });
         guestsByRsvp.set(g.rsvpId, guests);
       }
 

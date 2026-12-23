@@ -19,6 +19,7 @@ import { rsvpDeps } from "./deps";
 import { reverseMemberEventCharges } from "./eventchange";
 import {
   cancelLocked,
+  fillInstant,
   type EventRow,
   type GuestRow,
   type RsvpRow,
@@ -43,6 +44,17 @@ function parseMemberBody(body: unknown): { memberId: string } | null {
   const memberId = (body as { memberId?: unknown }).memberId;
   if (typeof memberId !== "string" || memberId.trim() === "") return null;
   return { memberId: memberId.trim() };
+}
+
+function parseRemoveBody(body: unknown): { memberId: string; guestId?: string } | null {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
+  const keys = Object.keys(body);
+  if (keys.some((k) => k !== "memberId" && k !== "guestId")) return null;
+  const { memberId, guestId } = body as { memberId?: unknown; guestId?: unknown };
+  if (typeof memberId !== "string" || memberId.trim() === "") return null;
+  if (guestId === undefined) return { memberId: memberId.trim() };
+  if (typeof guestId !== "string" || guestId.trim() === "") return null;
+  return { memberId: memberId.trim(), guestId: guestId.trim() };
 }
 
 function toView(row: RsvpRow, guests: readonly GuestRow[]): RsvpView {
@@ -111,7 +123,8 @@ export type OrganizerRosterError =
   | "member_inactive"
   | "not_eligible"
   | "event_full"
-  | "no_active_rsvp";
+  | "no_active_rsvp"
+  | "guest_not_found";
 
 export type OrganizerRosterResult =
   { ok: true; rsvp: RsvpView } | { ok: false; error: OrganizerRosterError };
@@ -267,14 +280,14 @@ export async function organizerAddMember(
 }
 
 /**
- * Organizer removes/cancels an active member's RSVP (and active guests).
- * On closed events, reverses event ledger charges for that member and runs waitlist/refill
- * if before cutoff (or leaves the spot open if past cutoff).
+ * Organizer removes/cancels an active member's RSVP (and active guests), or a single active guest
+ * when `guestId` is supplied. On closed events, reverses event ledger charges for the removed
+ * member or guest and runs waitlist/refill if before cutoff (or leaves the spot open if past cutoff).
  */
 export async function organizerRemoveMember(
   db: Db,
   clock: Clock,
-  input: { eventId: string; actor: CurrentMember; memberId: string },
+  input: { eventId: string; actor: CurrentMember; memberId: string; guestId?: string },
 ): Promise<OrganizerRosterResult> {
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
   const now = clock.now();
@@ -290,6 +303,65 @@ export async function organizerRemoveMember(
       .where(and(eq(rsvp.eventId, e.id), eq(rsvp.memberId, input.memberId)));
     if (!row || !isActive(row.status)) {
       return { ok: false, error: "no_active_rsvp" } as const;
+    }
+
+    if (input.guestId !== undefined) {
+      const currentGuests = await guestsOf(tx, row.id);
+      const target = currentGuests.find((g) => g.id === input.guestId && isActive(g.status));
+      if (!target) return { ok: false, error: "guest_not_found" } as const;
+
+      await tx
+        .update(guest)
+        .set({ status: "cancelled", cancelledAt: now })
+        .where(eq(guest.id, target.id));
+
+      if (e.status === "scheduled") {
+        if (e.allocationMode === "instant" && target.status === "confirmed") {
+          await fillInstant(tx, clock, e, row.id);
+        }
+      } else {
+        await reverseMemberEventCharges(tx, clock, {
+          eventId: e.id,
+          memberId: input.memberId,
+          guestId: target.id,
+          keyPrefix: "org-remove",
+        });
+        if (target.status === "confirmed") {
+          await runPromotionAndRefill(tx, clock, e, row.id);
+        }
+      }
+
+      const updatedGuests = await guestsOf(tx, row.id);
+      const after = toView(row, updatedGuests);
+      await emitRsvpChanged(tx, clock, row, row.status, after.guests.length, "rsvp");
+
+      await audit(
+        tx,
+        clock,
+        {
+          actorId: input.actor.id,
+          action: "event.roster_remove_guest",
+          entity: "event",
+          entityId: e.id,
+          before: { memberId: input.memberId, guestId: target.id, status: target.status },
+          after: { memberId: input.memberId, guestId: target.id, status: "cancelled" },
+        },
+        `aud_${crypto.randomUUID()}`,
+      );
+
+      if (input.memberId !== input.actor.id) {
+        const notify = createNotifyPort({ db: tx, clock });
+        await notify.notify({
+          memberId: input.memberId,
+          category: "rsvp_status",
+          title: "Guest removed from event",
+          body: `An organizer removed your guest ${target.name} from ${e.title}.`,
+          link: `/events/${e.shareSlug}`,
+          idempotencyKey: `org-remove-guest:${e.id}:${target.id}:${String(now.getTime())}`,
+        });
+      }
+
+      return { ok: true, rsvp: after } as const;
     }
 
     let cancelled: RsvpRow;
@@ -365,6 +437,7 @@ function reply(c: Context<AppEnv>, result: OrganizerRosterResult) {
     case "not_found":
     case "member_not_found":
     case "no_active_rsvp":
+    case "guest_not_found":
       return c.json({ error: result.error }, 404);
     case "forbidden":
     case "not_eligible":
@@ -399,12 +472,13 @@ export default new Hono<AppEnv>()
     requireGuard("member"),
     idempotent("POST /api/v1/events/:id/roster/remove"),
     async (c) => {
-      const parsed = parseMemberBody(await c.req.json().catch(() => null));
+      const parsed = parseRemoveBody(await c.req.json().catch(() => null));
       if (!parsed) return c.json({ error: "invalid_body" }, 400);
       const result = await organizerRemoveMember(c.var.db, c.var.clock, {
         eventId: c.req.param("id"),
         actor: actorOf(c),
         memberId: parsed.memberId,
+        ...(parsed.guestId !== undefined ? { guestId: parsed.guestId } : {}),
       });
       return reply(c, result);
     },

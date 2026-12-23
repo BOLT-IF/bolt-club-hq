@@ -657,6 +657,59 @@ describe("rsvp routes (S4.2)", () => {
       expect(await readGuests()).toEqual([first]);
     });
 
+    it("includes guest IDs (without names) for organizers and omits them for regular members", async () => {
+      const organizer = await makeMember(t.db, { displayName: "One-off Creator" });
+      const admin = await makeMember(t.db, { role: "admin", displayName: "Admin" });
+      const host = await makeMember(t.db, { displayName: "Host" });
+      const viewer = await makeMember(t.db, { displayName: "Viewer" });
+      const e = await addEvent({
+        kind: "member_oneoff",
+        seriesId: null,
+        allocationMode: "instant",
+        adhocFee: 0,
+        capacity: 2,
+        maxGuestsPerMember: 2,
+        createdBy: organizer.id,
+      });
+
+      const putRes = await put(e.id, host.clerkUserId, { guests: ["Kim", "Alex"] });
+      expect(putRes.status).toBe(200);
+      const own = (await json(putRes)).rsvp!;
+      const ts = new Date(NOW).toISOString();
+
+      const readAs = async (clerkUserId: string) => {
+        const res = await app().request(
+          `/events/${e.id}/attendees`,
+          { headers: { [TEST_IDENTITY_HEADER]: clerkUserId } },
+          testEnv,
+        );
+        expect(res.status).toBe(200);
+        const body = await res.json<{
+          attendees: Array<{ guests: Array<Record<string, unknown>> }>;
+        }>();
+        return body.attendees[0]!.guests;
+      };
+
+      const expectedWithIds = [
+        { id: own.guests[0]!.id, status: "confirmed", requestedAt: ts },
+        { id: own.guests[1]!.id, status: "waitlisted", requestedAt: ts },
+      ];
+      const adminGuests = await readAs(admin.clerkUserId);
+      expect(adminGuests).toEqual(expectedWithIds);
+      expect(adminGuests.every((g) => !("name" in g))).toBe(true);
+
+      const organizerGuests = await readAs(organizer.clerkUserId);
+      expect(organizerGuests).toEqual(expectedWithIds);
+      expect(organizerGuests.every((g) => !("name" in g))).toBe(true);
+
+      const memberGuests = await readAs(viewer.clerkUserId);
+      expect(memberGuests).toEqual([
+        { status: "confirmed", requestedAt: ts },
+        { status: "waitlisted", requestedAt: ts },
+      ]);
+      expect(memberGuests.every((g) => !("id" in g) && !("name" in g))).toBe(true);
+    });
+
     it("preserves deterministic order for equal-timestamp sibling guests", async () => {
       const e = await instantEvent(2, 2);
       const host = await makeMember(t.db);

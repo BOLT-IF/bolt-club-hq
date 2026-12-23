@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { configureApiClient } from "../../api/client";
 import type { EventDetail, EventViewer } from "../../api/events";
 import { AttendeesPanel } from "./AttendeesPanel";
-import { notifyRsvpUpdated } from "./api";
+import { notifyRsvpUpdated, RSVP_UPDATED_EVENT } from "./api";
 
 const EVENT: EventDetail = {
   id: "evt_1",
@@ -402,7 +402,7 @@ describe("AttendeesPanel", () => {
     render(<AttendeesPanel event={EVENT} viewer={{ canManage: true, canSeeAttendees: true }} />);
     const confirmedList = await screen.findByRole("list", { name: "Confirmed attendees" });
 
-    // Subtle host guest hints appear inline on host rows; guest rows have no remove button.
+    // Subtle host guest hints appear inline on host rows; guest rows without guest.id have no remove button.
     expect(within(confirmedList).getByText(/1 guest confirmed · 1 waiting/)).toBeTruthy();
     expect(within(confirmedList).queryByRole("button", { name: /Guest 1 of Mira/i })).toBeNull();
     expect(within(confirmedList).getAllByRole("button", { name: /^Remove / })).toHaveLength(3);
@@ -823,5 +823,150 @@ describe("AttendeesPanel", () => {
         "Remove Waitlisted Host and 1 guest from Wednesday MD? This removes them from the waitlist. Any event charges will be reversed.",
       ),
     ).toBeTruthy();
+  });
+
+  it("hides remove buttons for regular members even when guests have ids, and omits them for organizers when guest.id is absent", async () => {
+    const attendeesPayload = {
+      eventId: "evt_1",
+      capacity: 12,
+      attendees: [
+        {
+          memberId: "m1",
+          displayName: "Mira",
+          status: "confirmed",
+          guestCount: 2,
+          guests: [
+            { id: "g_1", status: "confirmed", requestedAt: "2026-12-18T14:01:00.000Z" },
+            { id: "g_2", status: "waitlisted", requestedAt: "2026-12-18T14:02:00.000Z" },
+          ],
+          requestedAt: "2026-12-18T14:00:00.000Z",
+        },
+        {
+          memberId: "m2",
+          displayName: "Legacy Host",
+          status: "confirmed",
+          guestCount: 1,
+          guests: [{ status: "confirmed", requestedAt: "2026-12-18T14:03:00.000Z" }],
+          requestedAt: "2026-12-18T14:00:30.000Z",
+        },
+      ],
+      declined: [],
+    };
+    configureApiClient({
+      fetch: vi.fn(() => Promise.resolve(json(200, attendeesPayload))),
+    });
+
+    const { rerender } = render(<AttendeesPanel event={EVENT} viewer={memberViewer} />);
+    const confirmedList = await screen.findByRole("list", { name: "Confirmed attendees" });
+    expect(within(confirmedList).queryByRole("button", { name: /^Remove / })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Waitlist (1)" }));
+    const waitlist = screen.getByRole("list", { name: "Waitlist" });
+    expect(within(waitlist).queryByRole("button", { name: /^Remove / })).toBeNull();
+
+    // Organizer sees remove buttons on member rows and guests with id, but not on guests missing id.
+    rerender(<AttendeesPanel event={EVENT} viewer={{ canManage: true, canSeeAttendees: true }} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Confirmed (4)" }));
+    const orgConfirmed = screen.getByRole("list", { name: "Confirmed attendees" });
+    expect(within(orgConfirmed).getByRole("button", { name: "Remove Mira" })).toBeTruthy();
+    expect(within(orgConfirmed).getByRole("button", { name: "Remove Legacy Host" })).toBeTruthy();
+    expect(
+      within(orgConfirmed).getByRole("button", { name: "Remove Guest 1 of Mira" }),
+    ).toBeTruthy();
+    expect(
+      within(orgConfirmed).queryByRole("button", { name: "Remove Guest 1 of Legacy Host" }),
+    ).toBeNull();
+  });
+
+  it("lets organizers remove individual confirmed or waitlisted guests with guest.id and dispatches RSVP_UPDATED_EVENT", async () => {
+    const removeCalls: unknown[] = [];
+    const updatedEventIds: string[] = [];
+    const onUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<{ eventId?: string } | undefined>).detail;
+      if (detail?.eventId) updatedEventIds.push(detail.eventId);
+    };
+    window.addEventListener(RSVP_UPDATED_EVENT, onUpdated);
+
+    try {
+      configureApiClient({
+        fetch: vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          const path = url.replace(/^\/api\/v1/, "");
+          if (init?.method === "POST" && path === "/events/evt_1/roster/remove") {
+            removeCalls.push(typeof init.body === "string" ? JSON.parse(init.body) : undefined);
+            return Promise.resolve(json(200, { ok: true }));
+          }
+          return Promise.resolve(
+            json(200, {
+              eventId: "evt_1",
+              capacity: 12,
+              attendees: [
+                {
+                  memberId: "m2",
+                  displayName: "Mira",
+                  status: "confirmed",
+                  guestCount: 2,
+                  guests: [
+                    { id: "g_1", status: "confirmed", requestedAt: "2026-12-18T14:02:00.000Z" },
+                    { id: "g_2", status: "waitlisted", requestedAt: "2026-12-18T14:03:00.000Z" },
+                  ],
+                  requestedAt: "2026-12-18T14:00:00.000Z",
+                },
+              ],
+              declined: [],
+            }),
+          );
+        }),
+      });
+
+      render(<AttendeesPanel event={EVENT} viewer={{ canManage: true, canSeeAttendees: true }} />);
+      await screen.findByRole("list", { name: "Confirmed attendees" });
+
+      // Confirmed guest: Cancel sends nothing.
+      fireEvent.click(screen.getByRole("button", { name: "Remove Guest 1 of Mira" }));
+      expect(screen.getByRole("heading", { name: "Remove guest" })).toBeTruthy();
+      expect(
+        screen.getByText(
+          "Remove Guest 1 of Mira from Wednesday MD? Mira keeps their spot. This releases 1 confirmed spot and reverses any charge for this guest.",
+        ),
+      ).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(removeCalls).toHaveLength(0);
+      expect(updatedEventIds).toHaveLength(0);
+
+      // Confirmed guest: Confirm sends { memberId, guestId } and dispatches RSVP_UPDATED_EVENT.
+      fireEvent.click(screen.getByRole("button", { name: "Remove Guest 1 of Mira" }));
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Remove" }));
+      await waitFor(() => {
+        expect(removeCalls).toEqual([{ memberId: "m2", guestId: "g_1" }]);
+      });
+      expect(screen.getByText("Removed Guest 1 of Mira.")).toBeTruthy();
+      expect(updatedEventIds).toEqual(["evt_1"]);
+
+      // Waitlisted guest: opens waitlist-specific dialog, Cancel sends nothing, Confirm sends { memberId, guestId }.
+      fireEvent.click(screen.getByRole("tab", { name: "Waitlist (1)" }));
+      fireEvent.click(screen.getByRole("button", { name: "Remove Guest 2 of Mira" }));
+      expect(screen.getByRole("heading", { name: "Remove guest" })).toBeTruthy();
+      expect(
+        screen.getByText(
+          "Remove Guest 2 of Mira from Wednesday MD? Mira keeps their spot and this guest is removed from the waitlist.",
+        ),
+      ).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(removeCalls).toHaveLength(1);
+
+      fireEvent.click(screen.getByRole("button", { name: "Remove Guest 2 of Mira" }));
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Remove" }));
+      await waitFor(() => {
+        expect(removeCalls).toEqual([
+          { memberId: "m2", guestId: "g_1" },
+          { memberId: "m2", guestId: "g_2" },
+        ]);
+      });
+      expect(screen.getByText("Removed Guest 2 of Mira.")).toBeTruthy();
+      expect(updatedEventIds).toEqual(["evt_1", "evt_1"]);
+    } finally {
+      window.removeEventListener(RSVP_UPDATED_EVENT, onUpdated);
+    }
   });
 });

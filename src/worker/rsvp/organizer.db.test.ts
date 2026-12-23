@@ -6,6 +6,7 @@ import {
   auditLog,
   clubSettings,
   event,
+  guest,
   ledgerEntry,
   notification,
   rsvp,
@@ -91,6 +92,7 @@ describe("organizer roster management (add & remove)", () => {
     opts: {
       capacity?: number;
       adhocFee?: number;
+      maxGuestsPerMember?: number;
       startsAt?: Date;
       rsvpCloseAt?: Date;
       allocationMode?: "tiered" | "instant";
@@ -140,7 +142,7 @@ describe("organizer roster management (add & remove)", () => {
         location: "Hall A",
         capacity: opts.capacity ?? 2,
         adhocFee: opts.adhocFee ?? 120,
-        maxGuestsPerMember: 1,
+        maxGuestsPerMember: opts.maxGuestsPerMember ?? 1,
         rsvpCloseAt: opts.rsvpCloseAt ?? at(2),
         allocationMode: opts.allocationMode ?? "tiered",
         createdBy: adminId,
@@ -436,5 +438,229 @@ describe("organizer roster management (add & remove)", () => {
     expect(
       await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.eventId, memberTotal.id)),
     ).toHaveLength(0);
+  });
+
+  it("removes a single guest on a closed paid event, reverses only that guest's charge, promotes waitlisted player, audits, and notifies host", async () => {
+    const admin = await makeMember(t.db, { role: "admin", displayName: "Coach" });
+    const host = await makeMember(t.db, { displayName: "Host" });
+    const waiter = await makeMember(t.db, { displayName: "Waiter" });
+
+    // startsAt at T+10, cutoff 180m -> T+7, so close at T+2.5 is well before cutoff.
+    const { ev } = await seedSeriesEvent(admin.id, {
+      capacity: 3,
+      adhocFee: 120,
+      maxGuestsPerMember: 2,
+      startsAt: at(10),
+      rsvpCloseAt: at(2),
+    });
+
+    const hostPut = await send("PUT", `/events/${ev.id}/rsvp`, host.clerkUserId, {
+      body: { guests: ["Guest A", "Guest B"] },
+    });
+    expect(hostPut.status).toBe(200);
+    const hostRsvp = (
+      await hostPut.json<{ rsvp: { id: string; guests: Array<{ id: string; name: string }> } }>()
+    ).rsvp;
+    const guestA = hostRsvp.guests[0]!;
+    const guestB = hostRsvp.guests[1]!;
+
+    // Close event -> host + Guest A + Guest B all confirmed (3/3), 3 charges of 120 kr = 360 kr.
+    clock.set(at(2.5));
+    await closeEvent(t.db, clock, ev.id);
+
+    // Waiter late-RSVPs after close -> waitlisted because event is full.
+    clock.set(at(3));
+    const waiterRes = await send("PUT", `/events/${ev.id}/rsvp/late`, waiter.clerkUserId, {
+      body: { guests: [] },
+    });
+    expect(waiterRes.status).toBe(200);
+    expect(await waiterRes.json()).toMatchObject({ rsvp: { status: "waitlisted" } });
+
+    const beforeEntries = await t.db
+      .select()
+      .from(ledgerEntry)
+      .where(eq(ledgerEntry.memberId, host.id));
+    expect(beforeEntries.reduce((s, r) => s + r.amountSek, 0)).toBe(360);
+
+    // Remove only Guest A.
+    const remRes = await send("POST", `/events/${ev.id}/roster/remove`, admin.clerkUserId, {
+      body: { memberId: host.id, guestId: guestA.id },
+    });
+    expect(remRes.status).toBe(200);
+    expect(await remRes.json()).toMatchObject({
+      rsvp: {
+        id: hostRsvp.id,
+        status: "confirmed",
+        guests: [{ id: guestB.id, name: "Guest B", status: "confirmed" }],
+      },
+    });
+
+    // Host RSVP and Guest B remain confirmed; Guest A is cancelled.
+    const [hostRow] = await t.db.select().from(rsvp).where(eq(rsvp.id, hostRsvp.id));
+    expect(hostRow?.status).toBe("confirmed");
+    const guestRows = await t.db.select().from(guest).where(eq(guest.rsvpId, hostRsvp.id));
+    expect(guestRows.find((g) => g.id === guestA.id)?.status).toBe("cancelled");
+    expect(guestRows.find((g) => g.id === guestA.id)?.cancelledAt).not.toBeNull();
+    expect(guestRows.find((g) => g.id === guestB.id)?.status).toBe("confirmed");
+
+    // Only Guest A's 120 kr charge is reversed; host (120) and Guest B (120) stay charged (240 net).
+    const afterEntries = await t.db
+      .select()
+      .from(ledgerEntry)
+      .where(eq(ledgerEntry.memberId, host.id));
+    expect(afterEntries.reduce((s, r) => s + r.amountSek, 0)).toBe(240);
+    const guestACharge = afterEntries.find(
+      (entry) => entry.kind === "charge" && entry.guestId === guestA.id,
+    );
+    const reversals = afterEntries.filter((entry) => entry.kind === "reversal");
+    expect(reversals).toHaveLength(1);
+    expect(reversals[0]?.reversesEntryId).toBe(guestACharge?.id);
+
+    // Waiter was promoted to confirmed (and charged 120 kr).
+    const [waiterRow] = await t.db.select().from(rsvp).where(eq(rsvp.memberId, waiter.id));
+    expect(waiterRow?.status).toBe("confirmed");
+    const waiterEntries = await t.db
+      .select()
+      .from(ledgerEntry)
+      .where(eq(ledgerEntry.memberId, waiter.id));
+    expect(waiterEntries.reduce((s, r) => s + r.amountSek, 0)).toBe(120);
+
+    // Audit row written for event.roster_remove_guest.
+    const audits = await t.db.select().from(auditLog).where(eq(auditLog.entityId, ev.id));
+    const removeAudit = audits.find((a) => a.action === "event.roster_remove_guest");
+    expect(removeAudit).toBeDefined();
+    expect(removeAudit).toMatchObject({
+      actorId: admin.id,
+      action: "event.roster_remove_guest",
+      entity: "event",
+      entityId: ev.id,
+    });
+    expect(JSON.parse(removeAudit!.before!)).toEqual({
+      memberId: host.id,
+      guestId: guestA.id,
+      status: "confirmed",
+    });
+    expect(JSON.parse(removeAudit!.after!)).toEqual({
+      memberId: host.id,
+      guestId: guestA.id,
+      status: "cancelled",
+    });
+
+    // Host notified about the removed guest.
+    const hostNotes = await t.db
+      .select()
+      .from(notification)
+      .where(eq(notification.memberId, host.id));
+    expect(hostNotes).toContainEqual(
+      expect.objectContaining({
+        category: "rsvp_status",
+        title: "Guest removed from event",
+        body: `An organizer removed your guest Guest A from ${ev.title}.`,
+        link: `/events/${ev.shareSlug}`,
+      }),
+    );
+  });
+
+  it("removes a confirmed guest on a scheduled instant event and promotes the next waitlisted player", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const host = await makeMember(t.db, { displayName: "Host" });
+    const waiter = await makeMember(t.db, { displayName: "Waiter" });
+
+    const { ev } = await seedSeriesEvent(admin.id, {
+      capacity: 2,
+      maxGuestsPerMember: 1,
+      allocationMode: "instant",
+    });
+
+    const hostPut = await send("PUT", `/events/${ev.id}/rsvp`, host.clerkUserId, {
+      body: { guests: ["Buddy"] },
+    });
+    const hostRsvp = (
+      await hostPut.json<{ rsvp: { id: string; guests: Array<{ id: string; status: string }> } }>()
+    ).rsvp;
+    expect(hostRsvp.guests[0]?.status).toBe("confirmed");
+
+    clock.advance(1_000);
+    const waiterPut = await send("PUT", `/events/${ev.id}/rsvp`, waiter.clerkUserId, {
+      body: { guests: [] },
+    });
+    expect(await waiterPut.json()).toMatchObject({ rsvp: { status: "waitlisted" } });
+
+    const remRes = await send("POST", `/events/${ev.id}/roster/remove`, admin.clerkUserId, {
+      body: { memberId: host.id, guestId: hostRsvp.guests[0]!.id },
+    });
+    expect(remRes.status).toBe(200);
+    expect(await remRes.json()).toMatchObject({
+      rsvp: { id: hostRsvp.id, status: "confirmed", guests: [] },
+    });
+
+    const [hostRow] = await t.db.select().from(rsvp).where(eq(rsvp.id, hostRsvp.id));
+    expect(hostRow?.status).toBe("confirmed");
+    const [waiterRow] = await t.db.select().from(rsvp).where(eq(rsvp.memberId, waiter.id));
+    expect(waiterRow?.status).toBe("confirmed");
+    expect(await t.db.select().from(ledgerEntry)).toHaveLength(0);
+  });
+
+  it("enforces guards and validation for guest removal (403, 404 guest_not_found, 400 invalid_body)", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const plain = await makeMember(t.db, { displayName: "Plain" });
+    const host = await makeMember(t.db, { displayName: "Host" });
+    const other = await makeMember(t.db, { displayName: "Other" });
+
+    const { ev } = await seedSeriesEvent(admin.id, {
+      capacity: 4,
+      maxGuestsPerMember: 1,
+      allocationMode: "instant",
+    });
+
+    const hostPut = await send("PUT", `/events/${ev.id}/rsvp`, host.clerkUserId, {
+      body: { guests: ["Buddy"] },
+    });
+    const buddyId = (await hostPut.json<{ rsvp: { guests: Array<{ id: string }> } }>()).rsvp
+      .guests[0]!.id;
+    await send("PUT", `/events/${ev.id}/rsvp`, other.clerkUserId, { body: { guests: [] } });
+
+    // Non-organizer gets 403.
+    const forbidden = await send("POST", `/events/${ev.id}/roster/remove`, plain.clerkUserId, {
+      body: { memberId: host.id, guestId: buddyId },
+    });
+    expect(forbidden.status).toBe(403);
+
+    // Wrong memberId/guestId pair gets 404 guest_not_found.
+    const wrongHost = await send("POST", `/events/${ev.id}/roster/remove`, admin.clerkUserId, {
+      body: { memberId: other.id, guestId: buddyId },
+    });
+    expect(wrongHost.status).toBe(404);
+    expect(await wrongHost.json()).toMatchObject({ error: "guest_not_found" });
+
+    // Empty, blank, non-string guestId or unknown keys get 400 invalid_body.
+    for (const badBody of [
+      { memberId: host.id, guestId: "" },
+      { memberId: host.id, guestId: "   " },
+      { memberId: host.id, guestId: 123 },
+      { memberId: host.id, guestId: null },
+      { memberId: host.id, guestId: buddyId, extra: true },
+    ]) {
+      const badRes = await send("POST", `/events/${ev.id}/roster/remove`, admin.clerkUserId, {
+        body: badBody,
+      });
+      expect(badRes.status).toBe(400);
+      expect(await badRes.json()).toMatchObject({ error: "invalid_body" });
+    }
+
+    // First valid remove succeeds; removing the already-cancelled guest again gets 404 guest_not_found.
+    const ok = await send("POST", `/events/${ev.id}/roster/remove`, admin.clerkUserId, {
+      body: { memberId: host.id, guestId: buddyId },
+    });
+    expect(ok.status).toBe(200);
+
+    const alreadyCancelled = await send(
+      "POST",
+      `/events/${ev.id}/roster/remove`,
+      admin.clerkUserId,
+      { body: { memberId: host.id, guestId: buddyId } },
+    );
+    expect(alreadyCancelled.status).toBe(404);
+    expect(await alreadyCancelled.json()).toMatchObject({ error: "guest_not_found" });
   });
 });

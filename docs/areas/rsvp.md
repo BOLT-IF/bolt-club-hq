@@ -7,7 +7,7 @@ Flag: none of its own. It is reached only through the event page, which sits beh
 | Route (under `/api/v1`) | Guard | Notes |
 |---|---|---|
 | `GET /events/:id/rsvp` | member | `{ rsvp: RsvpView \| null }`, the caller's own RSVP. Returns `403 not_eligible` if restricted event audience excludes caller (`#83`). |
-| `GET /events/:id/attendees` | member | Runs in one `REPEATABLE READ` `READ ONLY` snapshot so counts and active/declined lists stay consistent under concurrent changes. Each active member includes active `guestCount` plus per-guest `guests` (`status` and `requestedAt` only, in RSVP form order; guest names and IDs stay private). Count confirmed seats by each member and guest's own status. |
+| `GET /events/:id/attendees` | member | Runs in one `REPEATABLE READ` `READ ONLY` snapshot so counts and active/declined lists stay consistent under concurrent changes. Each active member includes active `guestCount` plus per-guest `guests` (`status` and `requestedAt`, in RSVP form order; guest names stay private, and `id` is included only for event organizers via `canManageEvent`). Count confirmed seats by each member and guest's own status. |
 | `PUT /events/:id/rsvp` | member + `Idempotency-Key` | Body `{ guests?: string[] }`: names in order, and the count is the length. Creates or updates the one RSVP (can reopen from `cancelled` or `declined`). Returns `403 not_eligible` if excluded by audience. |
 | `DELETE /events/:id/rsvp` | member + `Idempotency-Key` | Pre-close cancel: `cancelled`, guests cancelled, no ledger. |
 | `POST /events/:id/rsvp/decline` | member + `Idempotency-Key` | Actively marks the member `declined` ("Not going", `0005_rsvp_declined.sql`, `#87`), cancelling any active guests and suppressing un-RSVPed event reminders. |
@@ -37,6 +37,9 @@ Errors: 400 `invalid_body` / `guest_limit` (`max`), 403 `not_eligible` (audience
 - **Event cancellation & material changes (`eventchange.ts`, S4.4c)**:
   - `POST /events/:id/cancel` cancels the event, cancels all active RSVPs/guests, reverses all unreversed charges (`event-cancel:<chargeId>`), and notifies active/charged participants.
   - `PATCH /events/:id/details` updates `title`, `location`, `startsAt`, `endsAt`, `rsvpCloseAt`, or `adhocFee` (returning `409 event_closed` if `adhocFee` is edited after close). Material changes (`startsAt`, `endsAt`, `location`) after close set `materialChangeAt` and notify active participants; `lateCancelRsvp` reverses charges for free (`free-cancel:<chargeId>`) while `now < materialChangeAt + 24h`.
+- **Organizer roster management (`organizer.ts`)**:
+  - `POST /events/:id/roster/add` (`Idempotency-Key`, `canManageEvent`, `{ memberId }`) adds/confirms a member into an open spot (charging `adhocFee` / settled share on closed paid events).
+  - `POST /events/:id/roster/remove` (`Idempotency-Key`, `canManageEvent`, `{ memberId, guestId? }`) cancels the member's RSVP (and guests), or—when `guestId` is given—cancels only that active guest (`404 guest_not_found` if missing/inactive), reverses only that guest's charge on closed events, promotes/refills if a confirmed spot was freed, audits `event.roster_remove_guest`, and notifies the host.
 
 ## Frontend (`src/app/components/rsvp/`)
 

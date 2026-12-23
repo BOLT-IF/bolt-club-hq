@@ -32,6 +32,16 @@ type State =
   | { readonly kind: "error" }
   | { readonly kind: "ready"; readonly data: EventAttendeesView };
 
+type RemoveTarget =
+  | { readonly kind: "member"; readonly member: EventAttendeeView }
+  | {
+      readonly kind: "guest";
+      readonly host: EventAttendeeView;
+      readonly guestId: string;
+      readonly label: string;
+      readonly status: EventAttendeeView["status"];
+    };
+
 const ATTENDEE_CHIP: Record<
   EventAttendeeView["status"],
   { readonly label: string; readonly tone: StatusTone }
@@ -61,21 +71,28 @@ function hostGuestSummary(member: EventAttendeeView): string | null {
   return parts.join(" · ");
 }
 
-function removeDescription(target: EventAttendeeView, eventTitle: string): string {
-  if (target.guests === undefined && target.guestCount > 0) {
-    const guestLabel = `${String(target.guestCount)} ${target.guestCount === 1 ? "guest" : "guests"}`;
-    return `Remove ${target.displayName} and ${guestLabel} from ${eventTitle}? Any event charges will be reversed.`;
+function removeDescription(target: RemoveTarget, eventTitle: string): string {
+  if (target.kind === "guest") {
+    if (target.status === "confirmed") {
+      return `Remove ${target.label} from ${eventTitle}? ${target.host.displayName} keeps their spot. This releases 1 confirmed spot and reverses any charge for this guest.`;
+    }
+    return `Remove ${target.label} from ${eventTitle}? ${target.host.displayName} keeps their spot and this guest is removed from the waitlist.`;
   }
-  const guests = target.guests ?? [];
+  const member = target.member;
+  if (member.guests === undefined && member.guestCount > 0) {
+    const guestLabel = `${String(member.guestCount)} ${member.guestCount === 1 ? "guest" : "guests"}`;
+    return `Remove ${member.displayName} and ${guestLabel} from ${eventTitle}? Any event charges will be reversed.`;
+  }
+  const guests = member.guests ?? [];
   if (guests.length === 0) {
-    return `Remove ${target.displayName} from ${eventTitle}? Any event charge will be reversed.`;
+    return `Remove ${member.displayName} from ${eventTitle}? Any event charge will be reversed.`;
   }
   const confirmedReleased =
-    (target.status === "confirmed" ? 1 : 0) + guests.filter((g) => g.status === "confirmed").length;
+    (member.status === "confirmed" ? 1 : 0) + guests.filter((g) => g.status === "confirmed").length;
   const waitingRemoved = guests.filter((g) => g.status !== "confirmed").length;
   const guestLabel = `${String(guests.length)} ${guests.length === 1 ? "guest" : "guests"}`;
   if (confirmedReleased === 0 && waitingRemoved > 0) {
-    return `Remove ${target.displayName} and ${guestLabel} from ${eventTitle}? This removes them from the waitlist. Any event charges will be reversed.`;
+    return `Remove ${member.displayName} and ${guestLabel} from ${eventTitle}? This removes them from the waitlist. Any event charges will be reversed.`;
   }
   const clauses: string[] = [];
   if (confirmedReleased > 0) {
@@ -88,14 +105,16 @@ function removeDescription(target: EventAttendeeView, eventTitle: string): strin
       `removes ${String(waitingRemoved)} ${waitingRemoved === 1 ? "guest" : "guests"} from the waitlist`,
     );
   }
-  return `Remove ${target.displayName} and ${guestLabel} from ${eventTitle}? This ${clauses.join(" and ")}. Any event charges will be reversed.`;
+  return `Remove ${member.displayName} and ${guestLabel} from ${eventTitle}? This ${clauses.join(" and ")}. Any event charges will be reversed.`;
 }
 
-// Each seat has its own status. Only a member row can trigger roster removal.
+// Each seat has its own status. Organizers can remove a member or an individual guest with an id.
 function rosterSeats(attendees: readonly EventAttendeeView[], instant: boolean) {
   const members = attendees.map((member) => ({
     key: member.memberId,
     member,
+    host: null,
+    guestId: null,
     displayName: member.displayName,
     status: member.status,
     requestedAt: member.requestedAt,
@@ -103,8 +122,10 @@ function rosterSeats(attendees: readonly EventAttendeeView[], instant: boolean) 
   const guests = attendees.flatMap((host) =>
     (host.guests ?? []).map((guest, index) => ({
       ...guest,
-      key: `guest:${host.memberId}:${String(index)}`,
+      key: `guest:${host.memberId}:${guest.id ?? String(index)}`,
       member: null,
+      host,
+      guestId: guest.id ?? null,
       displayName: `Guest ${String(index + 1)} of ${host.displayName}`,
     })),
   );
@@ -189,7 +210,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
   const [filter, setFilter] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
-  const [removeTarget, setRemoveTarget] = useState<EventAttendeeView | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<RemoveTarget | null>(null);
   const [removing, setRemoving] = useState(false);
   const [rosterNotice, setRosterNotice] = useState<string | null>(null);
   const [rosterError, setRosterError] = useState<string | null>(null);
@@ -380,17 +401,24 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
 
   const handleConfirmRemove = async () => {
     if (!removeTarget || removing) return;
+    const target = removeTarget;
     setRemoving(true);
     setRosterError(null);
     setRosterNotice(null);
     try {
+      const body =
+        target.kind === "guest"
+          ? { memberId: target.host.memberId, guestId: target.guestId }
+          : { memberId: target.member.memberId };
       await apiFetch(`/events/${encodeURIComponent(event.id)}/roster/remove`, {
         method: "POST",
-        body: { memberId: removeTarget.memberId },
+        body,
         idempotencyKey: removeKeyRef.current,
       });
       removeKeyRef.current = newIdempotencyKey();
-      setRosterNotice(`Removed ${removeTarget.displayName}.`);
+      setRosterNotice(
+        `Removed ${target.kind === "guest" ? target.label : target.member.displayName}.`,
+      );
       setRemoveTarget(null);
       notifyRsvpUpdated(event.id);
     } catch (err) {
@@ -399,7 +427,9 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
       setRosterError(
         code === "event_read_only"
           ? "This event can no longer be modified."
-          : "Could not remove member. Please try again.",
+          : target.kind === "guest"
+            ? "Could not remove guest. Please try again."
+            : "Could not remove member. Please try again.",
       );
     } finally {
       setRemoving(false);
@@ -556,6 +586,19 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
                   const timestamp = formatRsvpAt(row.requestedAt);
                   const guestSummary = row.member ? hostGuestSummary(row.member) : null;
                   const chip = ATTENDEE_CHIP[row.status];
+                  const rowRemoveTarget: RemoveTarget | null = !canManageRoster
+                    ? null
+                    : row.member
+                      ? { kind: "member", member: row.member }
+                      : row.guestId !== null
+                        ? {
+                            kind: "guest",
+                            host: row.host,
+                            guestId: row.guestId,
+                            label: row.displayName,
+                            status: row.status,
+                          }
+                        : null;
                   return (
                     <li key={row.key} className="bcq-attendees__item">
                       <div className="bcq-attendees__left">
@@ -581,7 +624,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
                       </div>
                       <div className="bcq-attendees__right">
                         <StatusChip tone={chip.tone}>{chip.label}</StatusChip>
-                        {canManageRoster && row.member ? (
+                        {rowRemoveTarget ? (
                           <button
                             type="button"
                             className="bcq-attendees__remove-btn"
@@ -589,7 +632,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
                             onClick={() => {
                               setRosterError(null);
                               setRosterNotice(null);
-                              setRemoveTarget(row.member);
+                              setRemoveTarget(rowRemoveTarget);
                             }}
                             disabled={removing}
                           >
@@ -680,7 +723,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
           ) : null}
           <ConfirmDialog
             open={removeTarget !== null}
-            title="Remove member"
+            title={removeTarget?.kind === "guest" ? "Remove guest" : "Remove member"}
             description={removeTarget ? removeDescription(removeTarget, event.title) : ""}
             confirmLabel="Confirm Remove"
             destructive

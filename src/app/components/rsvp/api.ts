@@ -52,6 +52,7 @@ export interface EventAttendeeView {
   readonly guestCount: number;
   /** Older API responses only have guestCount, which does not establish a guest's status. */
   readonly guests?: ReadonlyArray<{
+    readonly id?: string;
     readonly status: EventAttendeeView["status"];
     readonly requestedAt: string;
   }>;

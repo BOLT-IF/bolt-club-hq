@@ -1,9 +1,15 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { ApiError, apiFetch, newIdempotencyKey } from "../../api/client";
 import { registerSlot, type SlotProps } from "../../routes/events/slots";
-import { Button, StatusChip } from "../ui";
-import { isClosedAndEditable, notifyRsvpUpdated, type RsvpView } from "./api";
+import { Button, StatusChip, type StatusTone } from "../ui";
+import {
+  isClosedAndEditable,
+  notifyRsvpUpdated,
+  RSVP_UPDATED_EVENT,
+  type RsvpStatus,
+  type RsvpView,
+} from "./api";
 import "./rsvp.css";
 
 interface PostCloseState {
@@ -11,6 +17,35 @@ interface PostCloseState {
   readonly freeSpots: number;
   readonly waitlistCount: number;
   readonly isPastCutoff: boolean;
+}
+
+const LABEL: Record<RsvpStatus, string> = {
+  requested: "Requested",
+  confirmed: "Confirmed",
+  waitlisted: "Waitlisted",
+  offered: "Spot Offered",
+  cancelled: "Cancelled",
+  late_cancelled: "Late Cancelled",
+  declined: "Not Going",
+};
+
+const TONE: Record<RsvpStatus, StatusTone> = {
+  requested: "info",
+  confirmed: "success",
+  waitlisted: "warning",
+  offered: "warning",
+  cancelled: "neutral",
+  late_cancelled: "neutral",
+  declined: "neutral",
+};
+
+const isActiveStatus = (s: RsvpStatus): boolean =>
+  s !== "cancelled" && s !== "late_cancelled" && s !== "declined";
+
+function guestDisplayLabel(name: string, index: number): string {
+  const num = `Guest ${String(index + 1)}`;
+  const trimmed = name.trim();
+  return !trimmed || trimmed.toLowerCase() === "guest" ? num : `${num} · ${trimmed}`;
 }
 
 const ERRORS: Record<string, string> = {
@@ -54,33 +89,72 @@ export function ClaimSpotPanel({ event }: SlotProps) {
   const [claimedMessage, setClaimedMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const headingId = useId();
+  const reqSeqRef = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     const data = await apiFetch<PostCloseState>(
       `/events/${encodeURIComponent(event.id)}/rsvp/postclose`,
     );
-    setRsvp(data.rsvp);
+    if (reqSeqRef.current === seq) setRsvp(data.rsvp);
   }, [event.id]);
 
   useEffect(() => {
     if (!closed) return;
-    let cancelled = false;
+    const seq = ++reqSeqRef.current;
     apiFetch<PostCloseState>(`/events/${encodeURIComponent(event.id)}/rsvp/postclose`)
       .then((data) => {
-        if (!cancelled) setRsvp(data.rsvp);
+        if (reqSeqRef.current === seq) setRsvp(data.rsvp);
       })
       .catch(() => {
-        if (!cancelled) setRsvp(null);
+        if (reqSeqRef.current === seq) setRsvp(null);
       });
     return () => {
-      cancelled = true;
+      reqSeqRef.current += 1;
     };
   }, [closed, event.id]);
+
+  useEffect(() => {
+    if (!closed) return;
+    const onUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<{ eventId?: string; sourceId?: string } | undefined>).detail;
+      if ((!detail?.eventId || detail.eventId === event.id) && detail?.sourceId !== headingId) {
+        setClaimedMessage(null);
+        setError(null);
+        void load().catch(() => {});
+      }
+    };
+    window.addEventListener(RSVP_UPDATED_EVENT, onUpdated);
+    return () => {
+      window.removeEventListener(RSVP_UPDATED_EVENT, onUpdated);
+    };
+  }, [closed, event.id, headingId, load]);
 
   if (!closed) return null;
 
   const memberOffered = rsvp?.status === "offered";
-  const offeredGuests = rsvp?.guests.filter((g) => g.status === "offered") ?? [];
+  const offeredGuests =
+    rsvp?.guests
+      .map((guest, index) => ({ guest, index }))
+      .filter(({ guest }) => guest.status === "offered") ?? [];
+  const nameCounts = new Map<string, number>();
+  for (const g of rsvp?.guests ?? []) {
+    const key = g.name.trim().toLowerCase();
+    nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+  }
+  const offeredLabel = (name: string, index: number): string => {
+    const trimmed = name.trim();
+    const lower = trimmed.toLowerCase();
+    if (!trimmed || lower === "guest" || (nameCounts.get(lower) ?? 0) > 1) {
+      return guestDisplayLabel(name, index);
+    }
+    return trimmed;
+  };
+  const otherActiveGuests = memberOffered
+    ? rsvp.guests
+        .map((guest, index) => ({ guest, index }))
+        .filter(({ guest }) => guest.status !== "offered" && isActiveStatus(guest.status))
+    : [];
   if (!memberOffered && offeredGuests.length === 0 && !claimedMessage) return null;
 
   const seatFee = event.adhocFeeMode === "total" ? (event.settledShareSek ?? 0) : event.adhocFee;
@@ -91,8 +165,9 @@ export function ClaimSpotPanel({ event }: SlotProps) {
     setError(null);
     try {
       const updated = await claimSpotRequest(event.id, guestId);
+      reqSeqRef.current += 1;
       setRsvp(updated);
-      notifyRsvpUpdated(event.id);
+      notifyRsvpUpdated(event.id, headingId);
       setClaimedMessage(
         guestName ? `Spot claimed for ${guestName}.` : "Spot claimed! You're confirmed.",
       );
@@ -107,11 +182,11 @@ export function ClaimSpotPanel({ event }: SlotProps) {
   return (
     <section className="bcq-rsvp" aria-labelledby={headingId}>
       <h2 id={headingId} className="bcq-rsvp__title">
-        Claim offered spot
+        Claim Offered Spot
       </h2>
 
       {claimedMessage ? (
-        <div className="bcq-rsvp__status">
+        <div className="bcq-rsvp__status" role="status">
           <StatusChip tone="success">{claimedMessage}</StatusChip>
         </div>
       ) : null}
@@ -130,22 +205,41 @@ export function ClaimSpotPanel({ event }: SlotProps) {
         </div>
       ) : null}
 
-      {offeredGuests.map((g) => (
-        <div key={g.id} className="bcq-rsvp__actions">
-          <p className="bcq-rsvp__hint">
-            A spot is available for your guest {g.name} — first to claim gets it.
-            {paidEvent ? ` Your balance will be charged ${String(seatFee)} kr.` : ""}
-          </p>
-          <Button
-            type="button"
-            block
-            disabled={busy}
-            onClick={() => void handleClaim(g.id, g.name)}
-          >
-            Claim spot for {g.name}
-          </Button>
+      {offeredGuests.map(({ guest: g, index }) => {
+        const label = offeredLabel(g.name, index);
+        return (
+          <div key={g.id} className="bcq-rsvp__actions">
+            <p className="bcq-rsvp__hint">
+              A spot is available for your guest {label} — first to claim gets it.
+              {paidEvent ? ` Your balance will be charged ${String(seatFee)} kr.` : ""}
+            </p>
+            <Button
+              type="button"
+              block
+              disabled={busy}
+              onClick={() => void handleClaim(g.id, label)}
+            >
+              Claim spot for {label}
+            </Button>
+          </div>
+        );
+      })}
+
+      {otherActiveGuests.length > 0 ? (
+        <div className="bcq-rsvp__field">
+          <span className="bcq-rsvp__label">Saved Guests</span>
+          <ul className="bcq-rsvp__guests" aria-label="Your guests">
+            {otherActiveGuests.map(({ guest, index }) => (
+              <li key={guest.id}>
+                <span className="bcq-rsvp__guest-label">
+                  {guestDisplayLabel(guest.name, index)}
+                </span>{" "}
+                <StatusChip tone={TONE[guest.status]}>{LABEL[guest.status]}</StatusChip>
+              </li>
+            ))}
+          </ul>
         </div>
-      ))}
+      ) : null}
 
       {error ? (
         <p role="alert" className="bcq-rsvp__error">

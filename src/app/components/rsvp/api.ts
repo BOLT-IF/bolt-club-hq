@@ -15,8 +15,8 @@ export function isClosedAndEditable(e: EventDetail): boolean {
   return e.status === "closed" || new Date(e.rsvpCloseAt).getTime() <= Date.now();
 }
 
-export function notifyRsvpUpdated(eventId: string): void {
-  window.dispatchEvent(new CustomEvent(RSVP_UPDATED_EVENT, { detail: { eventId } }));
+export function notifyRsvpUpdated(eventId: string, sourceId?: string): void {
+  window.dispatchEvent(new CustomEvent(RSVP_UPDATED_EVENT, { detail: { eventId, sourceId } }));
 }
 
 export type RsvpStatus =
@@ -50,6 +50,11 @@ export interface EventAttendeeView {
   readonly displayName: string;
   readonly status: "confirmed" | "requested" | "waitlisted" | "offered";
   readonly guestCount: number;
+  /** Older API responses only have guestCount, which does not establish a guest's status. */
+  readonly guests?: ReadonlyArray<{
+    readonly status: EventAttendeeView["status"];
+    readonly requestedAt: string;
+  }>;
   readonly requestedAt: string;
 }
 

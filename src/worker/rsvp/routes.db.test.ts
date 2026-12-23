@@ -627,6 +627,147 @@ describe("rsvp routes (S4.2)", () => {
         ["Second Requested", "requested", 0],
       ]);
       expect(body.declined).toEqual([]);
+      expect(body.attendees[0]).toMatchObject({ guests: [{ status: "requested" }] });
+    });
+
+    it("lists active guests in host form order with their own status and no names or IDs", async () => {
+      const e = await instantEvent(2, 2);
+      const host = await makeMember(t.db);
+      const viewer = await makeMember(t.db);
+      await put(e.id, host.clerkUserId, { guests: ["Kim"] });
+      clock.advance(1_000);
+      await put(e.id, host.clerkUserId, { guests: ["Kim", "Alex"] });
+
+      const readGuests = async () => {
+        const res = await app().request(
+          `/events/${e.id}/attendees`,
+          { headers: { [TEST_IDENTITY_HEADER]: viewer.clerkUserId } },
+          testEnv,
+        );
+        expect(res.status).toBe(200);
+        const body = await res.json<{ attendees: Array<{ guests: unknown[] }> }>();
+        return body.attendees[0]?.guests;
+      };
+      const first = { status: "confirmed", requestedAt: new Date(NOW).toISOString() };
+      expect(await readGuests()).toEqual([
+        first,
+        { status: "waitlisted", requestedAt: clock.now().toISOString() },
+      ]);
+      await put(e.id, host.clerkUserId, { guests: ["Kim"] });
+      expect(await readGuests()).toEqual([first]);
+    });
+
+    it("preserves deterministic order for equal-timestamp sibling guests", async () => {
+      const e = await instantEvent(2, 2);
+      const host = await makeMember(t.db);
+      const viewer = await makeMember(t.db);
+      // Single PUT gives both guests identical requestedAt; gst_00_* confirms while gst_01_* waits.
+      const putRes = await put(e.id, host.clerkUserId, { guests: ["First", "Second"] });
+      expect(putRes.status).toBe(200);
+      const own = (await json(putRes)).rsvp;
+
+      const res = await app().request(
+        `/events/${e.id}/attendees`,
+        { headers: { [TEST_IDENTITY_HEADER]: viewer.clerkUserId } },
+        testEnv,
+      );
+      expect(res.status).toBe(200);
+      const body = await res.json<{
+        attendees: Array<{
+          guestCount: number;
+          guests: Array<{ status: string; requestedAt: string }>;
+        }>;
+      }>();
+      const ts = new Date(NOW).toISOString();
+      expect(body.attendees[0]?.guestCount).toBe(2);
+      expect(body.attendees[0]?.guests).toEqual([
+        { status: "confirmed", requestedAt: ts },
+        { status: "waitlisted", requestedAt: ts },
+      ]);
+      expect(body.attendees[0]?.guests.map((g) => g.status)).toEqual(
+        own?.guests.map((g) => g.status),
+      );
+    });
+
+    it("reads a consistent snapshot under concurrent cancel and promotion", async () => {
+      const e = await instantEvent(2, 1);
+      const host = await makeMember(t.db, { displayName: "Host" });
+      const waiter = await makeMember(t.db, { displayName: "Waiter" });
+      const viewer = await makeMember(t.db, { displayName: "Viewer" });
+      await put(e.id, host.clerkUserId, { guests: ["Buddy"] });
+      clock.advance(1_000);
+      await put(e.id, waiter.clerkUserId);
+      clock.advance(1_000);
+
+      const readAttendees = async () => {
+        const res = await app().request(
+          `/events/${e.id}/attendees`,
+          { headers: { [TEST_IDENTITY_HEADER]: viewer.clerkUserId } },
+          testEnv,
+        );
+        expect(res.status).toBe(200);
+        return res.json<{
+          capacity: number;
+          attendees: Array<{
+            memberId: string;
+            status: string;
+            guestCount: number;
+            guests: Array<{ status: string }>;
+          }>;
+          declined: Array<{ memberId: string; status: string }>;
+        }>();
+      };
+
+      const [cancelRes, ...snapshots] = await Promise.all([
+        del(e.id, host.clerkUserId),
+        readAttendees(),
+        readAttendees(),
+        readAttendees(),
+        readAttendees(),
+      ]);
+      expect(cancelRes.status).toBe(200);
+
+      for (const snap of snapshots) {
+        const activeIds = new Set(snap.attendees.map((a) => a.memberId));
+        for (const d of snap.declined) expect(activeIds.has(d.memberId)).toBe(false);
+        for (const a of snap.attendees) expect(a.guestCount).toBe(a.guests.length);
+        const confirmedSeats = snap.attendees.reduce(
+          (sum, a) =>
+            sum +
+            (a.status === "confirmed" ? 1 : 0) +
+            a.guests.filter((g) => g.status === "confirmed").length,
+          0,
+        );
+        expect(confirmedSeats).toBeLessThanOrEqual(snap.capacity);
+
+        const [first, second] = snap.attendees;
+        const [dec] = snap.declined;
+        const isPreCancel =
+          snap.attendees.length === 2 &&
+          snap.declined.length === 0 &&
+          first?.memberId === host.id &&
+          first.status === "confirmed" &&
+          first.guests.map((g) => g.status).join(",") === "confirmed" &&
+          second?.memberId === waiter.id &&
+          second.status === "waitlisted";
+        const isPostCancel =
+          snap.attendees.length === 1 &&
+          first?.memberId === waiter.id &&
+          first.status === "confirmed" &&
+          first.guestCount === 0 &&
+          snap.declined.length === 1 &&
+          dec?.memberId === host.id &&
+          dec.status === "cancelled";
+        expect(isPreCancel || isPostCancel).toBe(true);
+      }
+
+      const finalSnap = await readAttendees();
+      expect(finalSnap.attendees.map((a) => [a.memberId, a.status, a.guestCount])).toEqual([
+        [waiter.id, "confirmed", 0],
+      ]);
+      expect(finalSnap.declined.map((d) => [d.memberId, d.status])).toEqual([
+        [host.id, "cancelled"],
+      ]);
     });
 
     it("GET /events/:id/attendees includes waitlisted, declined, and cancelled (newest-first) and removes them on re-RSVP", async () => {

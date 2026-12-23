@@ -179,9 +179,10 @@ export function RsvpPanel({ event }: SlotProps) {
   const active = isActive(rsvp);
   const declined = rsvp !== null && rsvp.status === "declined";
   const maxGuests = event.maxGuestsPerMember;
+  const confirmedGuests = rsvp?.guests.filter((g) => g.status === "confirmed").length ?? 0;
   const statusHint =
-    rsvp?.status === "confirmed" && rsvp.guests.length > 0
-      ? `You're in (${String(rsvp.guests.length)} ${rsvp.guests.length === 1 ? "guest" : "guests"}).`
+    rsvp?.status === "confirmed" && confirmedGuests > 0
+      ? `You're in (${String(confirmedGuests)} ${confirmedGuests === 1 ? "guest" : "guests"}).`
       : rsvp
         ? HINT[rsvp.status]
         : undefined;

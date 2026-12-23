@@ -527,16 +527,24 @@ describe("organizer roster management (add & remove)", () => {
 
     // Audit row written for event.roster_remove_guest.
     const audits = await t.db.select().from(auditLog).where(eq(auditLog.entityId, ev.id));
-    expect(audits).toContainEqual(
-      expect.objectContaining({
-        actorId: admin.id,
-        action: "event.roster_remove_guest",
-        entity: "event",
-        entityId: ev.id,
-        before: { memberId: host.id, guestId: guestA.id, status: "confirmed" },
-        after: { memberId: host.id, guestId: guestA.id, status: "cancelled" },
-      }),
-    );
+    const removeAudit = audits.find((a) => a.action === "event.roster_remove_guest");
+    expect(removeAudit).toBeDefined();
+    expect(removeAudit).toMatchObject({
+      actorId: admin.id,
+      action: "event.roster_remove_guest",
+      entity: "event",
+      entityId: ev.id,
+    });
+    expect(JSON.parse(removeAudit!.before!)).toEqual({
+      memberId: host.id,
+      guestId: guestA.id,
+      status: "confirmed",
+    });
+    expect(JSON.parse(removeAudit!.after!)).toEqual({
+      memberId: host.id,
+      guestId: guestA.id,
+      status: "cancelled",
+    });
 
     // Host notified about the removed guest.
     const hostNotes = await t.db

@@ -100,6 +100,11 @@
 .bcq-filter-chip:active .bcq-filter-chip__pill {
   transform: scale(0.97);
 }
+.bcq-filter-chip--attention .bcq-filter-chip__pill {
+  background: var(--bcq-warning-bg);
+  border-color: #fde68a;
+  color: var(--bcq-warning-ink);
+}
 .bcq-filter-chip.is-active .bcq-filter-chip__pill {
   background: var(--bcq-navy);
   border-color: var(--bcq-navy);

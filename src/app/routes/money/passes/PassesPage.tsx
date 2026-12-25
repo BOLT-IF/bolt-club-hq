@@ -5,12 +5,14 @@ import { newIdempotencyKey } from "../../../api/client";
 import {
   BottomSheet,
   Button,
+  CheckCircleIcon,
   DisclosureSection,
   EmptyState,
   ErrorState,
   Skeleton,
   SpotsBar,
   StatusChip,
+  TicketIcon,
   useToast,
 } from "../../../components/ui";
 import { cx } from "../../../lib/cx";
@@ -53,44 +55,8 @@ function formatSchedule(offer: PassOffer): string {
     .join(" · ");
 }
 
-function TicketIcon() {
-  return (
-    <svg
-      width="18"
-      height="18"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z" />
-      <path d="M13 5v2" />
-      <path d="M13 17v2" />
-      <path d="M13 11v2" />
-    </svg>
-  );
-}
-
-function CheckCircleIcon() {
-  return (
-    <svg
-      width="18"
-      height="18"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <circle cx="12" cy="12" r="10" />
-      <path d="m9 12 2 2 4-4" />
-    </svg>
-  );
+function formatCardTitle(title: string): string {
+  return title.replace(/ ([-\u2013\u2014]) /g, "\u00A0$1 ");
 }
 
 function OfferCard({
@@ -104,6 +70,7 @@ function OfferCard({
   const prorated = offer.priceSek < offer.passPrice;
   const soldOut = offer.seatsRemaining <= 0;
   const showRegularStrike =
+    !soldOut &&
     !prorated &&
     offer.discounted &&
     offer.regularPassPrice !== undefined &&
@@ -116,7 +83,7 @@ function OfferCard({
     <li className={cx("bcq-pass-card", soldOut && "bcq-pass-card--sold-out")}>
       <div className="bcq-pass-card__header">
         <div className="bcq-pass-card__head">
-          <h3 className="bcq-pass-card__title">{offer.seriesName}</h3>
+          <h3 className="bcq-pass-card__title">{formatCardTitle(offer.seriesName)}</h3>
           <StatusChip tone="neutral">{soldOut ? "Sold Out" : formatLabel(offer.format)}</StatusChip>
         </div>
         <p className="bcq-pass-card__meta">{metaLine}</p>
@@ -129,8 +96,10 @@ function OfferCard({
             {offer.regularPassPrice} kr
           </s>
         ) : null}
-        {offer.discounted ? <StatusChip tone="info">Returning Member Rate</StatusChip> : null}
-        <span className="bcq-pass-card__proration">
+        {!soldOut && offer.discounted ? (
+          <StatusChip tone="info">Returning Member Rate</StatusChip>
+        ) : null}
+        <span className="bcq-pass-card__price-note">
           {soldOut
             ? `${String(offer.remainingEvents)} of ${String(offer.totalEvents)} ${pluralSessions(offer.totalEvents)} left`
             : prorated
@@ -138,7 +107,7 @@ function OfferCard({
               : `${String(offer.remainingEvents)} ${pluralSessions(offer.remainingEvents)}`}
         </span>
       </div>
-      <SpotsBar taken={offer.passesSold} total={offer.passCap} label="Pass Seats" />
+      <SpotsBar taken={offer.passesSold} total={offer.passCap} label="Pass Seats" muted={soldOut} />
       {soldOut ? null : (
         <>
           <p className="bcq-pass-terms">{offer.termsNotice}</p>
@@ -171,7 +140,7 @@ function OwnedPassCard({
     <li className="bcq-pass-card">
       <div className="bcq-pass-card__header">
         <div className="bcq-pass-card__head">
-          <h3 className="bcq-pass-card__title">{pass.seriesName}</h3>
+          <h3 className="bcq-pass-card__title">{formatCardTitle(pass.seriesName)}</h3>
           <StatusChip tone={pass.status === "active" ? "success" : "danger"}>
             {pass.status === "active" ? "Active" : "Revoked"}
           </StatusChip>
@@ -264,11 +233,7 @@ function BuyPassSheet({
             </div>
           ) : null}
         </div>
-        <p className="bcq-pass-sheet__summary">
-          <strong>{offer.priceSek} kr</strong> will be added to your club balance for{" "}
-          {offer.termName} ({offer.remainingEvents} remaining{" "}
-          {pluralSessions(offer.remainingEvents)}).
-        </p>
+        <p className="bcq-pass-sheet__summary">This amount will be added to your club balance.</p>
         <p className="bcq-pass-terms">{offer.termsNotice}</p>
         {error ? (
           <p className="bcq-field__error" role="alert">

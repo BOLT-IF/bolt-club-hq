@@ -215,7 +215,6 @@ describe("member passes page", () => {
             remainingEvents: 1,
             totalEvents: 5,
             alreadyOwned: true,
-            termsNotice: "Covers up to 1 session; no refunds; cancelled nights not compensated.",
           },
         ],
         passes: [ownedPass],
@@ -271,6 +270,10 @@ describe("member passes page", () => {
             ...offer1,
             seriesId: "ser_full",
             seriesName: "Sold Out Series",
+            passPrice: 450,
+            regularPassPrice: 600,
+            discounted: true,
+            priceSek: 450,
             passesSold: 12,
             passCap: 12,
             seatsRemaining: 0,
@@ -310,6 +313,8 @@ describe("member passes page", () => {
 
     expect(within(items[1]!).getByText("Sold Out Series")).toBeTruthy();
     expect(within(items[1]!).getByText("Sold Out")).toBeTruthy();
+    expect(within(items[1]!).queryByText("Returning Member Rate")).toBeNull();
+    expect(within(items[1]!).queryByText("600 kr")).toBeNull();
     expect(within(items[1]!).queryByRole("button", { name: "Buy Pass" })).toBeNull();
     expect(within(items[1]!).queryByText(/no refunds/)).toBeNull();
 
@@ -320,6 +325,44 @@ describe("member passes page", () => {
     const revokedList = screen.getByRole("list", { name: "Revoked passes" });
     expect(within(revokedList).getByText("Old Revoked Pass")).toBeTruthy();
     expect(within(revokedList).getByText("Revoked")).toBeTruthy();
+  });
+
+  it("renders singular 1 session copy, concise Buy Pass sheet copy, and dash-separated titles", async () => {
+    stubApi(undefined, {
+      passesPayload: {
+        offers: [
+          {
+            ...offer1,
+            seriesId: "ser_one",
+            seriesName: "Thursday XD - Social Play",
+            passPrice: 200,
+            priceSek: 200,
+            remainingEvents: 1,
+            totalEvents: 1,
+            termsNotice: "Covers up to 1 session; no refunds; cancelled nights not compensated.",
+          },
+        ],
+        passes: [],
+      },
+    });
+    renderWith(<PassesPage />);
+
+    expect(await screen.findByText("Thursday XD - Social Play")).toBeTruthy();
+    expect(screen.getByText("1 session")).toBeTruthy();
+    expect(
+      screen.getByText("Covers up to 1 session; no refunds; cancelled nights not compensated."),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Buy Pass" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText("This amount will be added to your club balance."),
+    ).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "Covers up to 1 session; no refunds; cancelled nights not compensated.",
+      ),
+    ).toBeTruthy();
   });
 });
 

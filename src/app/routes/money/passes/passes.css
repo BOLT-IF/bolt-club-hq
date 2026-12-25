@@ -38,10 +38,6 @@
   color: var(--bcq-muted);
 }
 
-.bcq-pass-card--sold-out .bcq-spots__fill {
-  background: var(--bcq-tonal-active);
-}
-
 .bcq-pass-card__header {
   display: grid;
   gap: 0.25rem;
@@ -94,8 +90,12 @@
 .bcq-pass-card__price-row {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: baseline;
   gap: 0.25rem 0.5rem;
+}
+
+.bcq-pass-card__price-row .bcq-chip {
+  align-self: center;
 }
 
 .bcq-pass-card__price {
@@ -110,7 +110,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.bcq-pass-card__proration {
+.bcq-pass-card__price-note {
   flex-basis: 100%;
   color: var(--bcq-muted);
   font-size: 0.875rem;

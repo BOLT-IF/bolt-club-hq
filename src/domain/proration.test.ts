@@ -63,7 +63,7 @@ describe("proration (PLAN §6.5)", () => {
       "Covers up to 12 sessions; no refunds; cancelled nights not compensated.",
     );
     expect(passTermsNotice(1)).toBe(
-      "Covers up to 1 sessions; no refunds; cancelled nights not compensated.",
+      "Covers up to 1 session; no refunds; cancelled nights not compensated.",
     );
   });
 

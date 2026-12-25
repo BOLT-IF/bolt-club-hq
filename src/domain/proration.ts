@@ -69,5 +69,6 @@ export function computePassOffer(input: PassOfferInput): PassOfferCalculation {
 /** Standard pre-purchase terms notice required by PLAN §6.5. */
 export function passTermsNotice(eventsCovered: number): string {
   assertNonNegInt(eventsCovered, "eventsCovered");
-  return `Covers up to ${String(eventsCovered)} sessions; no refunds; cancelled nights not compensated.`;
+  const unit = eventsCovered === 1 ? "session" : "sessions";
+  return `Covers up to ${String(eventsCovered)} ${unit}; no refunds; cancelled nights not compensated.`;
 }

@@ -5,6 +5,7 @@ import { newIdempotencyKey } from "../../../api/client";
 import {
   BottomSheet,
   Button,
+  DisclosureSection,
   EmptyState,
   ErrorState,
   Skeleton,
@@ -12,6 +13,7 @@ import {
   StatusChip,
   useToast,
 } from "../../../components/ui";
+import { cx } from "../../../lib/cx";
 import { useFeatureFlag, useFeatureFlagsLoaded } from "../../../lib/flags";
 import {
   describePassError,
@@ -40,6 +42,57 @@ function formatLabel(format: string): string {
   return format.length > 0 ? format.charAt(0).toUpperCase() + format.slice(1) : format;
 }
 
+function pluralSessions(count: number): string {
+  return count === 1 ? "session" : "sessions";
+}
+
+function formatSchedule(offer: PassOffer): string {
+  const day = WEEKDAYS[offer.weekday] ?? "";
+  return [day ? `${day} ${offer.startTime}` : offer.startTime, offer.location]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function TicketIcon() {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z" />
+      <path d="M13 5v2" />
+      <path d="M13 17v2" />
+      <path d="M13 11v2" />
+    </svg>
+  );
+}
+
+function CheckCircleIcon() {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="10" />
+      <path d="m9 12 2 2 4-4" />
+    </svg>
+  );
+}
+
 function OfferCard({
   offer,
   onSelect,
@@ -47,67 +100,104 @@ function OfferCard({
   readonly offer: PassOffer;
   readonly onSelect: (offer: PassOffer) => void;
 }) {
-  const day = WEEKDAYS[offer.weekday] ?? "";
-  const schedule = [day ? `${day} ${offer.startTime}` : offer.startTime, offer.location]
-    .filter(Boolean)
-    .join(" · ");
+  const schedule = formatSchedule(offer);
   const prorated = offer.priceSek < offer.passPrice;
+  const soldOut = offer.seatsRemaining <= 0;
+  const showRegularStrike =
+    !prorated &&
+    offer.discounted &&
+    offer.regularPassPrice !== undefined &&
+    offer.regularPassPrice > offer.priceSek;
+  const metaLine = soldOut
+    ? [offer.termName, formatLabel(offer.format), schedule].filter(Boolean).join(" · ")
+    : [offer.termName, schedule].filter(Boolean).join(" · ");
 
   return (
-    <li className="bcq-pass-card">
-      <div className="bcq-pass-card__head">
-        <h3 className="bcq-pass-card__title">{offer.seriesName}</h3>
-        <StatusChip tone="neutral">{formatLabel(offer.format)}</StatusChip>
-        {offer.discounted ? <StatusChip tone="info">Returning Member Rate</StatusChip> : null}
+    <li className={cx("bcq-pass-card", soldOut && "bcq-pass-card--sold-out")}>
+      <div className="bcq-pass-card__header">
+        <div className="bcq-pass-card__head">
+          <h3 className="bcq-pass-card__title">{offer.seriesName}</h3>
+          <StatusChip tone="neutral">{soldOut ? "Sold Out" : formatLabel(offer.format)}</StatusChip>
+        </div>
+        <p className="bcq-pass-card__meta">{metaLine}</p>
       </div>
-      <p className="bcq-pass-card__meta">
-        {offer.termName} · {schedule}
-      </p>
       <div className="bcq-pass-card__price-row">
         <span className="bcq-pass-card__price">{offer.priceSek} kr</span>
+        {showRegularStrike ? (
+          <s className="bcq-pass-card__strike">
+            <span className="bcq-visually-hidden">Regular price </span>
+            {offer.regularPassPrice} kr
+          </s>
+        ) : null}
+        {offer.discounted ? <StatusChip tone="info">Returning Member Rate</StatusChip> : null}
         <span className="bcq-pass-card__proration">
-          {prorated
-            ? `Prorated from ${String(offer.passPrice)} kr (${String(offer.remainingEvents)} of ${String(offer.totalEvents)} sessions left)`
-            : `${String(offer.remainingEvents)} sessions`}
+          {soldOut
+            ? `${String(offer.remainingEvents)} of ${String(offer.totalEvents)} ${pluralSessions(offer.totalEvents)} left`
+            : prorated
+              ? `Prorated from ${String(offer.passPrice)} kr · ${String(offer.remainingEvents)} of ${String(offer.totalEvents)} ${pluralSessions(offer.totalEvents)} left`
+              : `${String(offer.remainingEvents)} ${pluralSessions(offer.remainingEvents)}`}
         </span>
       </div>
       <SpotsBar taken={offer.passesSold} total={offer.passCap} label="Pass Seats" />
-      <p className="bcq-pass-terms">{offer.termsNotice}</p>
-      <div>
-        {offer.alreadyOwned ? (
-          <StatusChip tone="success">You Hold a Pass</StatusChip>
-        ) : offer.seatsRemaining <= 0 ? (
-          <StatusChip tone="neutral">Sold Out</StatusChip>
-        ) : (
+      {soldOut ? null : (
+        <>
+          <p className="bcq-pass-terms">{offer.termsNotice}</p>
           <Button
+            block
             onClick={() => {
               onSelect(offer);
             }}
           >
             Buy Pass
           </Button>
-        )}
-      </div>
+        </>
+      )}
     </li>
   );
 }
 
-function OwnedPassCard({ pass }: { readonly pass: MemberPass }) {
+function OwnedPassCard({
+  pass,
+  offer,
+}: {
+  readonly pass: MemberPass;
+  readonly offer?: PassOffer | undefined;
+}) {
+  const isActiveWithOffer = pass.status === "active" && offer !== undefined;
+  const schedule = offer ? formatSchedule(offer) : "";
+  const purchasedDate = dateFmt.format(new Date(pass.purchasedAt));
+
   return (
     <li className="bcq-pass-card">
-      <div className="bcq-pass-card__head">
-        <h3 className="bcq-pass-card__title">{pass.seriesName}</h3>
-        <StatusChip tone={pass.status === "active" ? "success" : "danger"}>
-          {pass.status === "active" ? "Active" : "Revoked"}
-        </StatusChip>
+      <div className="bcq-pass-card__header">
+        <div className="bcq-pass-card__head">
+          <h3 className="bcq-pass-card__title">{pass.seriesName}</h3>
+          <StatusChip tone={pass.status === "active" ? "success" : "danger"}>
+            {pass.status === "active" ? "Active" : "Revoked"}
+          </StatusChip>
+        </div>
+        <p className="bcq-pass-card__meta">
+          {isActiveWithOffer && schedule ? `${pass.termName} · ${schedule}` : pass.termName}
+        </p>
       </div>
-      <p className="bcq-pass-card__meta">
-        {pass.termName} · {pass.priceCharged} kr · Up to {pass.eventsCovered} sessions
-      </p>
-      <p className="bcq-pass-card__meta">
-        Purchased {dateFmt.format(new Date(pass.purchasedAt))}
-        {pass.revokedAt ? ` · Revoked ${dateFmt.format(new Date(pass.revokedAt))}` : ""}
-      </p>
+      {isActiveWithOffer ? (
+        <>
+          <p className="bcq-pass-card__remaining">
+            {offer.remainingEvents} of {offer.totalEvents} {pluralSessions(offer.totalEvents)} left
+          </p>
+          <p className="bcq-pass-card__receipt">
+            {pass.eventsCovered === offer.totalEvents
+              ? `Paid ${String(pass.priceCharged)} kr · Purchased ${purchasedDate}`
+              : `Paid ${String(pass.priceCharged)} kr · Covered ${String(pass.eventsCovered)} ${pluralSessions(pass.eventsCovered)} · Purchased ${purchasedDate}`}
+          </p>
+        </>
+      ) : (
+        <p className="bcq-pass-card__receipt">
+          Paid {pass.priceCharged} kr · Up to {pass.eventsCovered}{" "}
+          {pluralSessions(pass.eventsCovered)} · Purchased {purchasedDate}
+          {pass.revokedAt ? ` · Revoked ${dateFmt.format(new Date(pass.revokedAt))}` : ""}
+        </p>
+      )}
     </li>
   );
 }
@@ -124,6 +214,8 @@ function BuyPassSheet({
   const [key, setKey] = useState(newIdempotencyKey);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const schedule = formatSchedule(offer);
+  const metaLine = [offer.termName, schedule].filter(Boolean).join(" · ");
 
   async function confirm() {
     setError(null);
@@ -139,20 +231,13 @@ function BuyPassSheet({
   }
 
   return (
-    <BottomSheet open title={`Buy ${offer.seriesName} pass`} onClose={onClose}>
-      <div className="bcq-pass-sheet">
-        <p className="bcq-pass-sheet__summary">
-          <strong>{offer.priceSek} kr</strong> will be added to your club balance for{" "}
-          {offer.termName} ({offer.remainingEvents} remaining sessions).
-        </p>
-        <p className="bcq-pass-terms">{offer.termsNotice}</p>
-        {error ? (
-          <p className="bcq-field__error" role="alert">
-            {error}
-          </p>
-        ) : null}
+    <BottomSheet
+      open
+      title="Buy Pass"
+      onClose={onClose}
+      footer={
         <div className="bcq-confirm__actions">
-          <Button variant="secondary" disabled={busy} onClick={onClose}>
+          <Button variant="tonal" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
           <Button
@@ -161,9 +246,35 @@ function BuyPassSheet({
               void confirm();
             }}
           >
-            {busy ? "Buying…" : `Confirm purchase (${String(offer.priceSek)} kr)`}
+            {busy ? "Buying…" : "Confirm Purchase"}
           </Button>
         </div>
+      }
+    >
+      <div className="bcq-pass-sheet">
+        <div className="bcq-pass-sheet__card">
+          <div className="bcq-pass-sheet__card-row">
+            <span className="bcq-pass-sheet__series">{offer.seriesName}</span>
+            <span className="bcq-pass-sheet__price">{offer.priceSek} kr</span>
+          </div>
+          <p className="bcq-pass-card__meta">{metaLine}</p>
+          {offer.discounted ? (
+            <div>
+              <StatusChip tone="info">Returning Member Rate</StatusChip>
+            </div>
+          ) : null}
+        </div>
+        <p className="bcq-pass-sheet__summary">
+          <strong>{offer.priceSek} kr</strong> will be added to your club balance for{" "}
+          {offer.termName} ({offer.remainingEvents} remaining{" "}
+          {pluralSessions(offer.remainingEvents)}).
+        </p>
+        <p className="bcq-pass-terms">{offer.termsNotice}</p>
+        {error ? (
+          <p className="bcq-field__error" role="alert">
+            {error}
+          </p>
+        ) : null}
       </div>
     </BottomSheet>
   );
@@ -202,13 +313,17 @@ export function PassesPage() {
     return <Skeleton label="Loading passes" />;
   }
   if (!moneyOn) {
-    return <EmptyState title="Money">Money is not switched on yet.</EmptyState>;
+    return (
+      <EmptyState title="Money" icon={<TicketIcon />}>
+        Money is not switched on yet
+      </EmptyState>
+    );
   }
   if (state.kind === "loading") return <Skeleton label="Loading passes" />;
   if (state.kind === "error") {
     return (
       <ErrorState
-        title="Couldn't load passes"
+        title="Couldn't Load Passes"
         onRetry={() => {
           setState({ kind: "loading" });
           void load();
@@ -220,6 +335,14 @@ export function PassesPage() {
   }
 
   const { offers, passes } = state.data;
+  const offersBySeriesId = new Map(offers.map((o) => [o.seriesId, o]));
+  const activePasses = passes.filter((p) => p.status === "active");
+  const revokedPasses = passes.filter((p) => p.status !== "active");
+  const unownedOffers = offers.filter((offer) => !offer.alreadyOwned);
+  const availableOffers = [
+    ...unownedOffers.filter((offer) => offer.seatsRemaining > 0),
+    ...unownedOffers.filter((offer) => offer.seatsRemaining <= 0),
+  ];
 
   return (
     <section className="bcq-passes" aria-labelledby="passes-title">
@@ -227,34 +350,48 @@ export function PassesPage() {
         Passes
       </h1>
 
+      {activePasses.length > 0 ? (
+        <section className="bcq-passes__section" aria-labelledby="passes-owned-heading">
+          <h2 id="passes-owned-heading" className="bcq-section-subheader">
+            Your Passes
+          </h2>
+          <ul className="bcq-passes__list" aria-label="Your passes">
+            {activePasses.map((p) => (
+              <OwnedPassCard key={p.id} pass={p} offer={offersBySeriesId.get(p.seriesId)} />
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
       <section className="bcq-passes__section" aria-labelledby="passes-offers-heading">
-        <h2 id="passes-offers-heading" className="bcq-passes__heading">
+        <h2 id="passes-offers-heading" className="bcq-section-subheader">
           Available Passes
         </h2>
         {offers.length === 0 ? (
-          <EmptyState title="No Passes on Sale">
-            No series are currently open for pass purchases.
+          <EmptyState title="No Passes on Sale" icon={<TicketIcon />}>
+            No series are open for passes right now
+          </EmptyState>
+        ) : availableOffers.length === 0 ? (
+          <EmptyState title="All Passes Held" tone="success" icon={<CheckCircleIcon />}>
+            You hold a pass for every open series
           </EmptyState>
         ) : (
           <ul className="bcq-passes__list" aria-label="Available passes">
-            {offers.map((offer) => (
+            {availableOffers.map((offer) => (
               <OfferCard key={offer.seriesId} offer={offer} onSelect={setBuying} />
             ))}
           </ul>
         )}
       </section>
 
-      {passes.length > 0 ? (
-        <section className="bcq-passes__section" aria-labelledby="passes-owned-heading">
-          <h2 id="passes-owned-heading" className="bcq-passes__heading">
-            Your Passes
-          </h2>
-          <ul className="bcq-passes__list" aria-label="Your passes">
-            {passes.map((p) => (
+      {revokedPasses.length > 0 ? (
+        <DisclosureSection label={`Revoked Passes (${String(revokedPasses.length)})`}>
+          <ul className="bcq-passes__list" aria-label="Revoked passes">
+            {revokedPasses.map((p) => (
               <OwnedPassCard key={p.id} pass={p} />
             ))}
           </ul>
-        </section>
+        </DisclosureSection>
       ) : null}
 
       {buying ? (

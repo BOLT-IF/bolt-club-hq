@@ -175,7 +175,11 @@ test("member sees prorated offer and terms notice before purchasing a pass", asy
     "Covers up to 6 sessions; no refunds; cancelled nights not compensated.",
   );
   await dialog.getByRole("button", { name: /confirm purchase/i }).click();
-  await expect(page.getByText("You hold a pass")).toBeVisible();
+  const ownedList = page.getByRole("list", { name: /your passes/i });
+  await expect(ownedList).toContainText("Thursday XD");
+  await expect(ownedList).toContainText("Active");
+  await expect(page.getByRole("button", { name: /buy pass/i })).toBeHidden();
+  await expect(page.getByText("All Passes Held")).toBeVisible();
 });
 
 test("admin filters pass holders and revokes an unpaid pass", async ({ page }) => {

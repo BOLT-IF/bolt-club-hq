@@ -210,7 +210,7 @@ describe("passes routes (S5.3)", () => {
         priceSek: 51, // round_half_up(101 * 1 / 2)
         remainingEvents: 1,
         totalEvents: 2,
-        termsNotice: "Covers up to 1 sessions; no refunds; cancelled nights not compensated.",
+        termsNotice: "Covers up to 1 session; no refunds; cancelled nights not compensated.",
       });
 
       // Move past the last close: 0 remaining -> not offered.

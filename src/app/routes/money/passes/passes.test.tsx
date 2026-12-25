@@ -200,6 +200,170 @@ describe("member passes page", () => {
     expect(posts[0]?.key).toBeTruthy();
     expect(posts[1]?.key).toBe(posts[0]?.key);
   });
+
+  it("orders Your Passes before Available Passes, deduplicates owned offers, and shows live details on the owned card", async () => {
+    stubApi(undefined, {
+      passesPayload: {
+        offers: [
+          {
+            ...offer1,
+            seriesId: "ser_2",
+            seriesName: "Sunday Mixed",
+            weekday: 7,
+            startTime: "18:00",
+            location: "Komethallen",
+            remainingEvents: 1,
+            totalEvents: 5,
+            alreadyOwned: true,
+          },
+        ],
+        passes: [ownedPass],
+      },
+    });
+    renderWith(<PassesPage />);
+
+    const yourHeading = await screen.findByRole("heading", { name: "Your Passes" });
+    const availableHeading = screen.getByRole("heading", { name: "Available Passes" });
+    expect(
+      yourHeading.compareDocumentPosition(availableHeading) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    const ownedList = screen.getByRole("list", { name: "Your passes" });
+    expect(within(ownedList).getByText("Sunday Mixed")).toBeTruthy();
+    expect(within(ownedList).getByText("Spring 2027 · Sun 18:00 · Komethallen")).toBeTruthy();
+    expect(within(ownedList).getByText("1 of 5 sessions left")).toBeTruthy();
+    expect(within(ownedList).getByText(/Paid 1200 kr · Covered 10 sessions/)).toBeTruthy();
+
+    expect(screen.queryByRole("list", { name: "Available passes" })).toBeNull();
+    expect(screen.getByText("All Passes Held")).toBeTruthy();
+    expect(screen.getByText("You hold a pass for every open series")).toBeTruthy();
+  });
+
+  it("omits duplicate session count on owned pass receipt when covered equals total", async () => {
+    stubApi(undefined, {
+      passesPayload: {
+        offers: [
+          {
+            ...offer1,
+            seriesId: "ser_2",
+            seriesName: "Sunday Mixed",
+            remainingEvents: 1,
+            totalEvents: 5,
+            alreadyOwned: true,
+          },
+        ],
+        passes: [{ ...ownedPass, priceCharged: 850, eventsCovered: 5 }],
+      },
+    });
+    renderWith(<PassesPage />);
+
+    const ownedList = await screen.findByRole("list", { name: "Your passes" });
+    expect(within(ownedList).getByText("1 of 5 sessions left")).toBeTruthy();
+    expect(within(ownedList).getByText(/^Paid 850 kr · Purchased /)).toBeTruthy();
+  });
+
+  it("collapses revoked passes below Available Passes and sorts sold-out offers last", async () => {
+    stubApi(undefined, {
+      passesPayload: {
+        offers: [
+          {
+            ...offer1,
+            seriesId: "ser_full",
+            seriesName: "Sold Out Series",
+            passPrice: 450,
+            regularPassPrice: 600,
+            discounted: true,
+            priceSek: 450,
+            passesSold: 12,
+            passCap: 12,
+            seatsRemaining: 0,
+            termsNotice: "Covers up to 6 sessions; no refunds; cancelled nights not compensated.",
+          },
+          {
+            ...offer1,
+            seriesId: "ser_open",
+            seriesName: "Open Series",
+            passPrice: 700,
+            regularPassPrice: 1000,
+            discounted: true,
+            priceSek: 700,
+            passesSold: 4,
+            passCap: 12,
+            seatsRemaining: 8,
+          },
+        ],
+        passes: [
+          {
+            ...ownedPass,
+            id: "pas_rev",
+            seriesName: "Old Revoked Pass",
+            status: "revoked" as const,
+            revokedAt: "2027-02-01T10:00:00.000Z",
+          },
+        ],
+      },
+    });
+    renderWith(<PassesPage />);
+
+    const availableList = await screen.findByRole("list", { name: "Available passes" });
+    const items = within(availableList).getAllByRole("listitem");
+    expect(within(items[0]!).getByText("Open Series")).toBeTruthy();
+    expect(within(items[0]!).getByText("1000 kr")).toBeTruthy();
+    expect(within(items[0]!).getByRole("button", { name: "Buy Pass" })).toBeTruthy();
+
+    expect(within(items[1]!).getByText("Sold Out Series")).toBeTruthy();
+    expect(within(items[1]!).getByText("Sold Out")).toBeTruthy();
+    expect(within(items[1]!).queryByText("Returning Member Rate")).toBeNull();
+    expect(within(items[1]!).queryByText("600 kr")).toBeNull();
+    expect(within(items[1]!).queryByRole("button", { name: "Buy Pass" })).toBeNull();
+    expect(within(items[1]!).queryByText(/no refunds/)).toBeNull();
+
+    expect(screen.queryByRole("heading", { name: "Your Passes" })).toBeNull();
+    const toggle = screen.getByRole("button", { name: "Revoked Passes (1)" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    const revokedList = screen.getByRole("list", { name: "Revoked passes" });
+    expect(within(revokedList).getByText("Old Revoked Pass")).toBeTruthy();
+    expect(within(revokedList).getByText("Revoked")).toBeTruthy();
+  });
+
+  it("renders singular 1 session copy, concise Buy Pass sheet copy, and dash-separated titles", async () => {
+    stubApi(undefined, {
+      passesPayload: {
+        offers: [
+          {
+            ...offer1,
+            seriesId: "ser_one",
+            seriesName: "Thursday XD - Social Play",
+            passPrice: 200,
+            priceSek: 200,
+            remainingEvents: 1,
+            totalEvents: 1,
+            termsNotice: "Covers up to 1 session; no refunds; cancelled nights not compensated.",
+          },
+        ],
+        passes: [],
+      },
+    });
+    renderWith(<PassesPage />);
+
+    expect(await screen.findByText("Thursday XD - Social Play")).toBeTruthy();
+    expect(screen.getByText("1 session")).toBeTruthy();
+    expect(
+      screen.getByText("Covers up to 1 session; no refunds; cancelled nights not compensated."),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Buy Pass" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText("This amount will be added to your club balance."),
+    ).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "Covers up to 1 session; no refunds; cancelled nights not compensated.",
+      ),
+    ).toBeTruthy();
+  });
 });
 
 describe("admin balances revocable filter and pass revocation", () => {
@@ -236,7 +400,7 @@ describe("admin balances revocable filter and pass revocation", () => {
     expect(post?.key).toBeTruthy();
   });
 
-  it("shows a returning member rate badge on discounted pass offers", async () => {
+  it("shows a returning member rate badge and regular strikethrough price on non-prorated discounted pass offers", async () => {
     stubApi(undefined, {
       passesPayload: {
         offers: [
@@ -248,5 +412,6 @@ describe("admin balances revocable filter and pass revocation", () => {
     renderWith(<PassesPage />);
     expect(await screen.findByText("Returning Member Rate")).toBeTruthy();
     expect(screen.getByText("700 kr")).toBeTruthy();
+    expect(screen.getByText("1000 kr")).toBeTruthy();
   });
 });

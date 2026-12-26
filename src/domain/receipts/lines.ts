@@ -1,6 +1,9 @@
 /**
- * Grouping a statement's charges into receipt lines (plan §4.4). Amounts are never editable;
- * descriptions are defaults the issuer may edit (D18, `applyLineDescriptions`).
+ * Grouping a statement's charges into receipt lines. Amounts are never editable;
+ * descriptions are defaults the admin issuer may edit (D18, `applyLineDescriptions`).
+ *
+ * Every non-membership charge (`pass`, `adhoc`, `guest`, `manual`) in a term collapses
+ * into a single `Terminsavgift för badmintonspel, {termLabel}` line (`sum × 1`).
  */
 import type { ClassifiedCharge } from "./charges";
 import { indexContext, type ReceiptContext } from "./context";
@@ -17,8 +20,8 @@ export interface StatementItem {
   attribution: ChargeAttribution;
 }
 
-/** Line-group order: club fees, then term groups (by term start; no term last), then manual. */
-type GroupRank = 0 | 1 | 2;
+/** Line-group order: club fees first, then term groups (by term start; no term last). */
+type GroupRank = 0 | 1;
 
 interface Group {
   rank: GroupRank;
@@ -36,7 +39,7 @@ function groupMeta(
 ): Omit<Group, "items"> & { key: string } {
   const meta = groupOf(item, context);
   // Every default must pass validateLineDescription unchanged (bulk issue sends defaults back).
-  return { ...meta, description: toLineDescription(meta.description, RECEIPT_TEXT.otherFee) };
+  return { ...meta, description: toLineDescription(meta.description, RECEIPT_TEXT.noTermFee) };
 }
 
 function groupOf(
@@ -54,14 +57,6 @@ function groupOf(
       description: `${RECEIPT_TEXT.clubFee}, ${swedishSeason(season)} ${String(year)}`,
     };
   }
-  if (entry.reason === "manual") {
-    return {
-      key: `manual:${entry.id}`,
-      rank: 2,
-      sortKey: `${pad(entry.createdAt, 15)}:${entry.id}`,
-      description: toLineDescription(entry.note, RECEIPT_TEXT.otherFee),
-    };
-  }
   const termId = item.attribution.termId;
   const term = termId === null ? undefined : indexContext(context).terms.get(termId);
   if (!term) {
@@ -75,36 +70,15 @@ function groupOf(
   };
 }
 
-/**
- * Within a group, each distinct receiptable amount is one line. An entry whose receiptable
- * amount was reduced by non-cash cover always gets its own line (§4.1), never merged.
- */
-function linesOfGroup(group: Group): ReceiptLine[] {
-  const buckets = new Map<
-    string,
-    { unit: number; count: number; merged: boolean; first: string }
-  >();
-  for (const { charge } of group.items) {
-    const unit = charge.receiptableSek;
-    const merged = unit === charge.entry.amountSek;
-    const key = merged ? `full:${String(unit)}` : `reduced:${charge.entry.id}`;
-    const bucket = buckets.get(key);
-    if (bucket) bucket.count += 1;
-    else buckets.set(key, { unit, count: 1, merged, first: charge.entry.id });
-  }
-  return [...buckets.values()]
-    .sort(
-      (a, b) =>
-        b.unit - a.unit ||
-        Number(b.merged) - Number(a.merged) ||
-        (a.first < b.first ? -1 : a.first > b.first ? 1 : 0),
-    )
-    .map((b) => ({
-      description: group.description,
-      unitPriceSek: b.unit,
-      quantity: b.count,
-      sumSek: b.unit * b.count,
-    }));
+/** Collapses all items in a group into a single line (`sum × 1`). */
+function lineOfGroup(group: Group): ReceiptLine {
+  const sumSek = group.items.reduce((sum, item) => sum + item.charge.receiptableSek, 0);
+  return {
+    description: group.description,
+    unitPriceSek: sumSek,
+    quantity: 1,
+    sumSek,
+  };
 }
 
 /** Throws `receipt_total_mismatch` unless Σ line sums equals `expectedTotalSek`. */
@@ -133,7 +107,7 @@ export function buildLines(
   }
   const lines = [...groups.values()]
     .sort((a, b) => a.rank - b.rank || (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : 0))
-    .flatMap(linesOfGroup);
+    .map(lineOfGroup);
   assertLinesTotal(
     lines,
     items.reduce((sum, item) => sum + item.charge.receiptableSek, 0),

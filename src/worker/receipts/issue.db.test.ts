@@ -7,7 +7,9 @@ import { eq, sql } from "drizzle-orm";
 
 import {
   auditLog,
+  clubFee,
   clubSettings,
+  ledgerEntry,
   member,
   notification,
   outboundPush,
@@ -748,7 +750,26 @@ describe("printable text (integrator rule: unprintable_text)", () => {
 
   it("refuses text the PDF can't draw, naming the field, on issue and reissue", async () => {
     const m = await h.member();
-    await h.paid(m, [100, 300]);
+    await h.t.db.insert(ledgerEntry).values({
+      id: "le-unprint-cf",
+      memberId: m.id,
+      kind: "charge",
+      amountSek: 100,
+      reason: "club_fee",
+      createdBy: h.admin.id,
+      idempotencyKey: "t-unprint-cf",
+      createdAt: h.clock.now(),
+    });
+    await h.t.db.insert(clubFee).values({
+      id: "cf-unprint",
+      memberId: m.id,
+      clubYear: 2026,
+      season: "spring",
+      kind: "charged",
+      amountSek: 100,
+      ledgerEntryId: "le-unprint-cf",
+    });
+    await h.paid(m, [300], 400);
     const preview = await h.preview(m);
     const base = {
       kind: "calendar_year",

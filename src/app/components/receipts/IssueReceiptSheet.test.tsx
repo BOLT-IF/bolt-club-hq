@@ -43,7 +43,7 @@ describe("IssueReceiptSheet — issue mode copy (§8.1 C)", () => {
     expect(screen.getByRole("heading", { name: "Items" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Payer" })).toBeTruthy();
     expect(screen.getByText("120 kr × 9 = 1 080 kr")).toBeTruthy();
-    expect(screen.getByText("150 kr × 1 = 150 kr")).toBeTruthy();
+    expect(screen.getByText("150 kr")).toBeTruthy();
     expect(screen.getByText("Total")).toBeTruthy();
     expect(screen.getByText("1 230 kr")).toBeTruthy();
     expect(

@@ -4,6 +4,10 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2026-12-26: Receipts — single `Terminsavgift` line per term
+
+- **Decision (Ashok, 2026-12-26):** Collapse all non-membership charges (`pass`, `adhoc`, `guest`, and `manual`) within a term into **one** line (`Terminsavgift för badmintonspel, {termLabel}`, `sum × 1`), rather than splitting by distinct unit price or printing raw `manual` charge notes as separate lines. Charges with no term collapse into one `Badmintonspel` line (`sum × 1`). `Medlemsavgift` (`club_fee`) stays on its own separate line first. Already-issued receipts remain frozen as issued.
+
 ## 2026-12-21: Hide `draft`-term events until term opens
 
 - **Decision:** Hide series events in `draft` terms from member reads, RSVPs/attendees, `/e/:slug` & `/s/:slug` share links, OG KV publishing, and auto-close until the term leaves `draft` (`open_for_passes`+); `PATCH /terms/:id` schedules `markDue` on opening while admins manage draft schedules via `/series/:id/occurrences`.

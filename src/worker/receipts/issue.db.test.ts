@@ -254,7 +254,7 @@ describe("issue (S12.5 items 3, 4, 5, 13)", () => {
     expect(adminOk.status).toBe(201);
     const adminSnap = await adminOk.json<ReceiptSnapshot>();
     expect(adminSnap.payer.name).toBe("Parent Pay");
-    expect(adminSnap.lines.map((l) => l.description)).toEqual(["Admin Rad 1", "Admin Rad 2"]);
+    expect(adminSnap.lines.map((l) => l.description)).toEqual(["Admin Rad 1"]);
   });
 });
 

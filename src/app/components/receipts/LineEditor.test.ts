@@ -14,10 +14,20 @@ describe("singleLine", () => {
 describe("lineCalculation", () => {
   it("shows just the sum when quantity is 1, and full equation otherwise", () => {
     expect(
-      lineCalculation({ description: "Terminsavgift", unitPriceSek: 1181, quantity: 1, sumSek: 1181 }),
+      lineCalculation({
+        description: "Terminsavgift",
+        unitPriceSek: 1181,
+        quantity: 1,
+        sumSek: 1181,
+      }),
     ).toBe("1\u00a0181\u00a0kr");
     expect(
-      lineCalculation({ description: "Terminsavgift", unitPriceSek: 120, quantity: 9, sumSek: 1080 }),
+      lineCalculation({
+        description: "Terminsavgift",
+        unitPriceSek: 120,
+        quantity: 9,
+        sumSek: 1080,
+      }),
     ).toBe("120\u00a0kr × 9 = 1\u00a0080\u00a0kr");
   });
 });

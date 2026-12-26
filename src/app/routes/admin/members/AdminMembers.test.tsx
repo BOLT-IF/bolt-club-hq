@@ -243,6 +243,39 @@ describe("admin members page", () => {
     expect(screen.getByRole("listitem", { name: /Cy Dahl/ })).toBeTruthy();
   });
 
+  it("filters to pending members who need approval and shows a clean empty state when none are pending", async () => {
+    const pending: Row = {
+      ...bo,
+      id: "m4",
+      displayName: "Dee Direct",
+      status: "pending",
+      paymentRef: "BC-DEE",
+    };
+    setup([ada, bo, cy, pending]);
+    await screen.findByRole("listitem", { name: /Ada Lovelace/ });
+
+    const pendingBtn = screen.getByRole("button", { name: /Pending \(1\)/i });
+    expect(pendingBtn.className).toContain("bcq-filter-chip--attention");
+    fireEvent.click(pendingBtn);
+
+    expect(screen.getByRole("listitem", { name: /Dee Direct/ })).toBeTruthy();
+    expect(screen.queryByRole("listitem", { name: /Ada Lovelace/ })).toBeNull();
+    expect(screen.queryByRole("listitem", { name: /Bo Berg/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Approve Dee Direct" })).toBeTruthy();
+
+    cleanup();
+    setup([ada, bo, cy]);
+    await screen.findByRole("listitem", { name: /Ada Lovelace/ });
+
+    const zeroPendingBtn = screen.getByRole("button", { name: /Pending \(0\)/i });
+    expect(zeroPendingBtn.className).not.toContain("bcq-filter-chip--attention");
+    fireEvent.click(zeroPendingBtn);
+
+    expect(screen.getByText("No Pending Approvals")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show All Members" }));
+    expect(screen.getByRole("listitem", { name: /Ada Lovelace/ })).toBeTruthy();
+  });
+
   it("shows You badge and disables self-demotion and self-deactivation for signed-in admin", async () => {
     setup([ada, bo], undefined, "m1");
     const selfItem = await screen.findByRole("listitem", { name: /Ada Lovelace/ });

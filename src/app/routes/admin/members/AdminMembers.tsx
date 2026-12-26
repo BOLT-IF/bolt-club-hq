@@ -5,6 +5,7 @@ import { navigate } from "../../../lib/navigate";
 import {
   BottomSheet,
   Button,
+  CheckCircleIcon,
   ClearIcon,
   EmptyState,
   ErrorState,
@@ -26,7 +27,7 @@ const STATUS_LABEL: Record<MemberRow["status"], { label: string; tone: StatusTon
   erased: { label: "Erased", tone: "neutral" },
 };
 
-type FilterKey = "all" | "active" | "admins" | "inactive";
+type FilterKey = "all" | "pending" | "active" | "admins" | "inactive";
 
 type State =
   | { readonly kind: "loading" }
@@ -196,10 +197,11 @@ export function AdminMembers() {
     }
   }
 
-  const members = state.kind === "ready" ? state.members : [];
+  const members = useMemo(() => (state.kind === "ready" ? state.members : []), [state]);
   const counts = useMemo(
     () => ({
       all: members.length,
+      pending: members.filter((m) => m.status === "pending").length,
       active: members.filter((m) => m.status === "active").length,
       admins: members.filter((m) => m.role === "admin").length,
       inactive: members.filter((m) => m.status === "inactive").length,
@@ -210,6 +212,7 @@ export function AdminMembers() {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return members.filter((m) => {
+      if (filter === "pending" && m.status !== "pending") return false;
       if (filter === "active" && m.status !== "active") return false;
       if (filter === "admins" && m.role !== "admin") return false;
       if (filter === "inactive" && m.status !== "inactive") return false;
@@ -233,6 +236,7 @@ export function AdminMembers() {
 
   const filterChips: ReadonlyArray<{ key: FilterKey; label: string }> = [
     { key: "all", label: `All (${String(counts.all)})` },
+    { key: "pending", label: `Pending (${String(counts.pending)})` },
     { key: "active", label: `Active (${String(counts.active)})` },
     { key: "admins", label: `Admins (${String(counts.admins)})` },
     { key: "inactive", label: `Inactive (${String(counts.inactive)})` },
@@ -293,11 +297,16 @@ export function AdminMembers() {
           <div className="bcq-filter-row" role="group" aria-label="Filter members">
             {filterChips.map((chip) => {
               const active = filter === chip.key;
+              const attention = chip.key === "pending" && counts.pending > 0 && !active;
               return (
                 <button
                   key={chip.key}
                   type="button"
-                  className={cx("bcq-filter-chip", active && "is-active")}
+                  className={cx(
+                    "bcq-filter-chip",
+                    active && "is-active",
+                    attention && "bcq-filter-chip--attention",
+                  )}
                   aria-pressed={active}
                   onClick={() => {
                     setFilter(chip.key);
@@ -314,25 +323,45 @@ export function AdminMembers() {
       {state.members.length === 0 ? (
         <EmptyState title="No Members Yet">Members appear here once they join</EmptyState>
       ) : filtered.length === 0 ? (
-        <EmptyState
-          title="No Matching Members"
-          icon={<SearchIcon size={16} />}
-          action={
-            hasActiveFilters ? (
+        filter === "pending" && query.trim().length === 0 ? (
+          <EmptyState
+            title="No Pending Approvals"
+            tone="success"
+            icon={<CheckCircleIcon />}
+            action={
               <Button
                 variant="tonal"
                 onClick={() => {
-                  setQuery("");
                   setFilter("all");
                 }}
               >
-                Clear Filters
+                Show All Members
               </Button>
-            ) : undefined
-          }
-        >
-          Try another search term or filter
-        </EmptyState>
+            }
+          >
+            All member requests have been reviewed
+          </EmptyState>
+        ) : (
+          <EmptyState
+            title="No Matching Members"
+            icon={<SearchIcon size={16} />}
+            action={
+              hasActiveFilters ? (
+                <Button
+                  variant="tonal"
+                  onClick={() => {
+                    setQuery("");
+                    setFilter("all");
+                  }}
+                >
+                  Clear Filters
+                </Button>
+              ) : undefined
+            }
+          >
+            Try another search term or filter
+          </EmptyState>
+        )
       ) : (
         <ul className="bcq-members">
           {filtered.map((m) => {

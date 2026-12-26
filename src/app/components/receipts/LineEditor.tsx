@@ -11,12 +11,12 @@ const COUNTER_FROM = 100;
 
 /**
  * Occurrence-disambiguated keys so identical lines never collide, while a `preview_stale`
- * refresh that changes only a line's quantity keeps any wording edits attached.
+ * refresh that changes a line's amount or quantity keeps any admin wording edits attached.
  */
 export function lineKeys(lines: readonly ReceiptLine[]): string[] {
   const seen = new Map<string, number>();
   return lines.map((line) => {
-    const base = `${line.description}|${String(line.unitPriceSek)}`;
+    const base = line.description;
     const occ = seen.get(base) ?? 0;
     seen.set(base, occ + 1);
     return `${base}#${String(occ)}`;
@@ -32,8 +32,9 @@ export interface LineEditorProps {
   readonly readOnly?: boolean;
 }
 
-/** `120 kr × 9 = 1 080 kr`, with plain spaces so it reads the same everywhere. */
+/** `1 181 kr` for single-item lines, or `120 kr × 9 = 1 080 kr` when quantity ≠ 1. */
 export function lineCalculation(line: ReceiptLine): string {
+  if (line.quantity === 1) return formatKr(line.sumSek);
   return `${formatKr(line.unitPriceSek)} × ${String(line.quantity)} = ${formatKr(line.sumSek)}`;
 }
 

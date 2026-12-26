@@ -165,7 +165,7 @@ describe("default descriptions always pass the validator (bulk issue sends them 
     ).toEqual(s.lines);
   });
 
-  it("a manual note with emoji, newlines and a lone surrogate becomes a valid default", () => {
+  it("a manual charge with emoji/newlines in its note still gets the clean term default", () => {
     const L = makeLedger();
     const note = `Racketsträngar\nnya ${"🏸".repeat(130)} \uD83D`;
     L.charge("manual", 300, "2027-03-01T10:00:00Z", { note });
@@ -173,8 +173,7 @@ describe("default descriptions always pass the validator (bulk issue sends them 
     const s = buildStatement(input(L.rows), VT27);
     const description = s.lines[0]!.description;
     expect(validateLineDescription(description)).toBe(description);
-    expect(Array.from(description)).toHaveLength(120);
-    expect(description.startsWith("Racketsträngar nya 🏸")).toBe(true);
+    expect(description).toBe("Terminsavgift för badmintonspel, Vårtermin 2027");
   });
 });
 

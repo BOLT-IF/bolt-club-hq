@@ -35,7 +35,6 @@ export const RECEIPT_TEXT = {
   termFee: "Terminsavgift för badmintonspel",
   noTermFee: "Badmintonspel",
   clubFee: "Medlemsavgift",
-  otherFee: "Övrig avgift",
   clubYear: "Verksamhetsår",
   calendarYear: "Kalenderår",
 } as const;

@@ -918,10 +918,12 @@ describe("member ledger page", () => {
     const rows = within(list).getAllByRole("listitem");
     expect(rows).toHaveLength(2);
     expect(within(rows[0]!).getByText("Payment Claim · 300 kr")).toBeTruthy();
-    expect(within(rows[0]!).getByText(/Paid 20 Feb 2027 · Swish/)).toBeTruthy();
+    expect(rows[0]!.querySelector(".bcq-ledger-card__meta")?.textContent).toBe(
+      "Paid 20 Feb 2027 · Swish",
+    );
     expect(within(rows[0]!).getByText("Pending")).toBeTruthy();
     expect(within(rows[1]!).getByText("Payment Claim · 100 kr")).toBeTruthy();
-    expect(within(rows[1]!).getByText("Paid 21 Feb 2027")).toBeTruthy();
+    expect(rows[1]!.querySelector(".bcq-ledger-card__meta")?.textContent).toBe("Paid 21 Feb 2027");
 
     const confirmBtn = screen.getByRole("button", { name: "Confirm Bo Berg 300 kr" });
     fireEvent.click(confirmBtn);

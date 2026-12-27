@@ -1,11 +1,12 @@
 import "../../../members/members.css";
 import "../money.css";
-import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import { ApiError, apiFetch, isFinalRefusal, newIdempotencyKey } from "../../../../api/client";
+import { apiFetch, isFinalRefusal, newIdempotencyKey } from "../../../../api/client";
 import {
-  BottomSheet,
+  AppLink,
   Button,
+  ChevronRightIcon,
   DisclosureSection,
   EmptyState,
   ErrorState,
@@ -15,6 +16,12 @@ import {
 } from "../../../../components/ui";
 import { useFeatureFlag } from "../../../../lib/flags";
 import { balanceTone, describeBalance } from "../moneyApi";
+import {
+  RejectClaimSheet,
+  confirmPaymentClaim,
+  describeAdminClaimError,
+  formatClaimDay,
+} from "./claimActions";
 
 export interface AdminPaymentClaim {
   readonly id: string;
@@ -29,45 +36,6 @@ export interface AdminPaymentClaim {
   readonly paymentRef: string;
   readonly balanceSek: number;
   readonly isOwn: boolean;
-}
-
-const claimDayFmt = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "short",
-  year: "numeric",
-  timeZone: "UTC",
-});
-
-function formatDay(day: string): string {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return day;
-  const parsed = new Date(`${day}T00:00:00Z`);
-  return Number.isNaN(parsed.getTime()) ? day : claimDayFmt.format(parsed);
-}
-
-const ADMIN_CLAIM_ERROR_MESSAGES: Record<string, string> = {
-  own_claim: "You can't confirm or reject your own payment claim. Another admin must review it.",
-  reason_required: "A reason is required.",
-  claim_not_found: "That claim no longer exists. Reload the queue.",
-  claim_decided: "This claim has already been decided. Reloading the queue.",
-  self_ledger_blocked: "This is your own ledger. Another admin must confirm it.",
-  idempotency_key_in_progress: "Still saving the first attempt. Try again in a moment.",
-  idempotency_conflict: "This was already saved with different details. Reload the page.",
-};
-
-function describeAdminClaimError(error: unknown): { message: string; reload: boolean } {
-  if (error instanceof ApiError) {
-    const code = (error.body as { error?: unknown } | null)?.error;
-    if (typeof code === "string" && ADMIN_CLAIM_ERROR_MESSAGES[code]) {
-      return {
-        message: ADMIN_CLAIM_ERROR_MESSAGES[code],
-        reload: code === "claim_decided" || code === "claim_not_found",
-      };
-    }
-    if (error.status === 403) {
-      return { message: "You don't have permission to do that.", reload: false };
-    }
-  }
-  return { message: "Couldn't save. Check your connection and try again.", reload: false };
 }
 
 type LoadState =
@@ -135,13 +103,9 @@ export function AdminClaimsPage() {
     confirmKeysRef.current.set(claim.id, key);
     setBusyId(claim.id);
     try {
-      await apiFetch(`/admin/payment-claims/${encodeURIComponent(claim.id)}/confirm`, {
-        method: "POST",
-        body: {},
-        idempotencyKey: key,
-      });
+      const { message, tone } = await confirmPaymentClaim(claim, key);
       confirmKeysRef.current.delete(claim.id);
-      toast.show(`Payment confirmed (${String(claim.amountSek)} kr)`, "success");
+      toast.show(message, tone);
       await load();
     } catch (error) {
       const { message, reload } = describeAdminClaimError(error);
@@ -167,7 +131,15 @@ export function AdminClaimsPage() {
           {state.claims.map((claim) => (
             <li key={claim.id} className="bcq-member">
               <div className="bcq-member__head">
-                <span className="bcq-member__name">{claim.displayName}</span>
+                <AppLink
+                  href={`/admin/money/members/${encodeURIComponent(claim.memberId)}`}
+                  className="bcq-claim-member-link"
+                >
+                  <span>{claim.displayName}</span>
+                  <span className="bcq-claim-member-link__chevron">
+                    <ChevronRightIcon />
+                  </span>
+                </AppLink>
                 <span className="bcq-money-amount">{claim.amountSek} kr</span>
                 <StatusChip tone={balanceTone(claim.balanceSek)}>
                   {describeBalance(claim.balanceSek)}
@@ -175,7 +147,7 @@ export function AdminClaimsPage() {
                 {claim.isOwn ? <StatusChip tone="info">Your claim</StatusChip> : null}
               </div>
               <p className="bcq-member__meta">
-                Paid <time dateTime={claim.paidOn}>{formatDay(claim.paidOn)}</time> · Ref{" "}
+                Paid <time dateTime={claim.paidOn}>{formatClaimDay(claim.paidOn)}</time> · Ref{" "}
                 {claim.paymentRef}
                 {claim.note ? ` · ${claim.note}` : ""}
               </p>
@@ -214,18 +186,24 @@ export function AdminClaimsPage() {
             {state.history.map((claim) => (
               <li key={claim.id} className="bcq-member">
                 <div className="bcq-member__head">
-                  <span className="bcq-member__name">{claim.displayName}</span>
+                  <AppLink
+                    href={`/admin/money/members/${encodeURIComponent(claim.memberId)}`}
+                    className="bcq-claim-member-link"
+                  >
+                    <span>{claim.displayName}</span>
+                    <span className="bcq-claim-member-link__chevron">
+                      <ChevronRightIcon />
+                    </span>
+                  </AppLink>
                   <span className="bcq-money-amount">{claim.amountSek} kr</span>
                   <StatusChip tone={claim.status === "confirmed" ? "success" : "danger"}>
                     {claim.status === "confirmed" ? "Confirmed" : "Rejected"}
                   </StatusChip>
                 </div>
                 <p className="bcq-member__meta">
-                  Paid <time dateTime={claim.paidOn}>{formatDay(claim.paidOn)}</time> · Ref{" "}
+                  Paid <time dateTime={claim.paidOn}>{formatClaimDay(claim.paidOn)}</time> · Ref{" "}
                   {claim.paymentRef}
-                  {claim.decidedAt
-                    ? ` · Decided ${claimDayFmt.format(new Date(claim.decidedAt))}`
-                    : ""}
+                  {claim.decidedAt ? ` · Decided ${formatClaimDay(claim.decidedAt)}` : ""}
                   {claim.note ? ` · ${claim.note}` : ""}
                 </p>
                 {claim.rejectReason ? (
@@ -251,76 +229,5 @@ export function AdminClaimsPage() {
         />
       ) : null}
     </section>
-  );
-}
-
-function RejectClaimSheet({
-  claim,
-  onClose,
-  onRejected,
-}: {
-  readonly claim: AdminPaymentClaim;
-  readonly onClose: () => void;
-  readonly onRejected: () => Promise<void>;
-}) {
-  const [key, setKey] = useState(newIdempotencyKey);
-  const [reason, setReason] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  async function submit(event: SyntheticEvent) {
-    event.preventDefault();
-    const trimmed = reason.trim();
-    if (trimmed === "") {
-      setError("A reason is required.");
-      return;
-    }
-    setError(null);
-    setBusy(true);
-    try {
-      await apiFetch(`/admin/payment-claims/${encodeURIComponent(claim.id)}/reject`, {
-        method: "POST",
-        body: { reason: trimmed },
-        idempotencyKey: key,
-      });
-      await onRejected();
-    } catch (failure) {
-      const { message } = describeAdminClaimError(failure);
-      setError(message);
-      if (isFinalRefusal(failure)) setKey(newIdempotencyKey());
-      setBusy(false);
-    }
-  }
-
-  return (
-    <BottomSheet open title={`Reject ${claim.displayName}'s claim`} onClose={onClose}>
-      <p className="bcq-member__meta">
-        {claim.amountSek} kr · paid {formatDay(claim.paidOn)}
-      </p>
-      <form className="bcq-form" noValidate onSubmit={(e) => void submit(e)}>
-        <div className="bcq-field">
-          <label className="bcq-field__label" htmlFor="claim-reject-reason">
-            Reason
-          </label>
-          <textarea
-            id="claim-reject-reason"
-            className="bcq-input bcq-textarea"
-            maxLength={500}
-            value={reason}
-            onChange={(e) => {
-              setReason(e.target.value);
-            }}
-          />
-        </div>
-        {error ? (
-          <p className="bcq-field__error" role="alert">
-            {error}
-          </p>
-        ) : null}
-        <Button type="submit" variant="destructive-solid" block disabled={busy}>
-          Reject Claim
-        </Button>
-      </form>
-    </BottomSheet>
   );
 }

@@ -178,3 +178,179 @@ test("admin confirms a member claim, rejects another with reason, and cannot dec
   const serious = axe.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
   expect(serious.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
 });
+
+test("admin navigates from claims queue to member ledger, reviews pending claims inline, and sees payment guardrail", async ({
+  page,
+}) => {
+  await setupConfig(page);
+  let pendingClaims = [
+    {
+      id: "clm_bo_dup",
+      memberId: "mem_bo",
+      amountSek: 100,
+      paidOn: "2027-02-19",
+      note: "Duplicate entry",
+      status: "pending" as const,
+      isOwn: false,
+    },
+    {
+      id: "clm_bo_ok",
+      memberId: "mem_bo",
+      amountSek: 240,
+      paidOn: "2027-02-20",
+      note: "Swish",
+      status: "pending" as const,
+      isOwn: false,
+    },
+  ];
+  let settled = false;
+  let confirmKey: string | null = null;
+  let rejectKey: string | null = null;
+
+  await page.route("**/api/v1/admin/payment-claims", (route) =>
+    route.fulfill(
+      reply(200, {
+        claims: [
+          {
+            id: "clm_bo_ok",
+            memberId: "mem_bo",
+            amountSek: 240,
+            paidOn: "2027-02-20",
+            note: "Swish",
+            status: "pending",
+            decidedAt: null,
+            rejectReason: null,
+            displayName: "Bo Berg",
+            paymentRef: "BOLT-BO",
+            balanceSek: 240,
+            isOwn: false,
+          },
+        ],
+      }),
+    ),
+  );
+  await page.route("**/api/v1/admin/balances/mem_bo", (route) =>
+    route.fulfill(
+      reply(200, {
+        member: { id: "mem_bo", displayName: "Bo Berg", paymentRef: "BOLT-BO", status: "active" },
+        balanceSek: settled ? 0 : 240,
+        owedSek: settled ? 0 : 240,
+        creditSek: 0,
+        pendingClaims,
+        items: settled
+          ? [
+              {
+                id: "led_c1",
+                kind: "charge",
+                reason: "adhoc",
+                amountSek: 240,
+                status: "paid",
+                allocatedSek: 240,
+                outstandingSek: 0,
+                note: "",
+                createdAt: "2027-02-10T10:00:00.000Z",
+                reversesEntryId: null,
+                eventTitle: "Thursday XD",
+                eventStartsAt: "2027-02-12T18:00:00.000Z",
+                waivable: false,
+                reversible: false,
+              },
+              {
+                id: "led_p1",
+                kind: "payment",
+                reason: "payment",
+                amountSek: -240,
+                status: "applied",
+                allocatedSek: 240,
+                outstandingSek: 0,
+                note: "Swish",
+                createdAt: "2027-02-20T10:00:00.000Z",
+                reversesEntryId: null,
+                eventTitle: null,
+                eventStartsAt: null,
+                waivable: false,
+                reversible: true,
+              },
+            ]
+          : [
+              {
+                id: "led_c1",
+                kind: "charge",
+                reason: "adhoc",
+                amountSek: 240,
+                status: "unpaid",
+                allocatedSek: 0,
+                outstandingSek: 240,
+                note: "",
+                createdAt: "2027-02-10T10:00:00.000Z",
+                reversesEntryId: null,
+                eventTitle: "Thursday XD",
+                eventStartsAt: "2027-02-12T18:00:00.000Z",
+                waivable: true,
+                reversible: true,
+              },
+            ],
+      }),
+    ),
+  );
+  await page.route("**/api/v1/admin/payment-claims/clm_bo_dup/reject", (route) => {
+    rejectKey = route.request().headers()["idempotency-key"] ?? null;
+    pendingClaims = pendingClaims.filter((c) => c.id !== "clm_bo_dup");
+    return route.fulfill(reply(200, { claimId: "clm_bo_dup", status: "rejected" }));
+  });
+  await page.route("**/api/v1/admin/payment-claims/clm_bo_ok/confirm", (route) => {
+    confirmKey = route.request().headers()["idempotency-key"] ?? null;
+    pendingClaims = pendingClaims.filter((c) => c.id !== "clm_bo_ok");
+    settled = true;
+    return route.fulfill(
+      reply(200, { claimId: "clm_bo_ok", status: "confirmed", entryId: "led_p1" }),
+    );
+  });
+
+  await page.goto("/admin/money/claims");
+  await page.getByRole("link", { name: "Bo Berg" }).click();
+  await expect(page).toHaveURL(/\/admin\/money\/members\/mem_bo$/);
+
+  await expect(page.getByRole("heading", { name: "Pending Claims (2)" })).toBeVisible();
+  await expect(
+    page.getByText("Reported by member — not included in balance until confirmed."),
+  ).toBeVisible();
+  const pendingList = page.getByRole("list", { name: "Pending payment claims" });
+  await expect(pendingList.getByRole("listitem")).toHaveCount(2);
+
+  // Accessibility check while pending claims section is rendered
+  await settle(page);
+  const pendingAxe = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  const pendingSerious = pendingAxe.violations.filter(
+    (v) => v.impact === "serious" || v.impact === "critical",
+  );
+  expect(pendingSerious.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+
+  // Soft guardrail inside Record Payment sheet
+  await page.getByRole("button", { name: "Record Payment" }).click();
+  const sheet = page.getByRole("dialog", { name: "Record payment for Bo Berg" });
+  await expect(sheet.getByRole("note")).toHaveText(
+    "2 pending claims (340 kr total) on file — confirm them instead if this is the same payment.",
+  );
+  await sheet.getByRole("button", { name: "Close" }).click();
+
+  // Reject one claim with reason
+  await page.getByRole("button", { name: "Reject Bo Berg 100 kr" }).click();
+  await page.getByLabel("Reason").fill("Duplicate claim");
+  await page.getByRole("button", { name: "Reject Claim" }).click();
+  await expect(page.getByRole("heading", { name: "Pending Claims (1)" })).toBeVisible();
+  expect(rejectKey).toBeTruthy();
+
+  // Confirm the remaining claim and verify balance & UI update
+  await page.getByRole("button", { name: "Confirm Bo Berg 240 kr" }).click();
+  await expect(page.getByRole("heading", { name: /Pending Claims/i })).toHaveCount(0);
+  await expect(page.getByText("Settled")).toBeVisible();
+  await expect(page.getByText("Payment · -240 kr")).toBeVisible();
+  expect(confirmKey).toBeTruthy();
+
+  await expect(page.locator(".bcq-toast").last()).toHaveCSS("opacity", "1");
+  await settle(page);
+  const axe = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  const serious = axe.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+  expect(serious.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+});

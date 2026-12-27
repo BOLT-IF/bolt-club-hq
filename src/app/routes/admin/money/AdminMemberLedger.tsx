@@ -15,6 +15,12 @@ import { ReceiptIcon } from "../../../components/receipts";
 import { useFeatureFlag } from "../../../lib/flags";
 import { useRouteParams } from "../../registry";
 import { AssignPassSheet } from "./AssignPassSheet";
+import {
+  RejectClaimSheet,
+  confirmPaymentClaim,
+  describeAdminClaimError,
+  formatClaimDay,
+} from "./claims/claimActions";
 import { IssueForMemberSheet } from "./receipts/IssueForMemberSheet";
 import {
   REASON_LABEL,
@@ -26,6 +32,7 @@ import {
   parseKronor,
   type LedgerItem,
   type MemberLedger,
+  type MemberPendingClaim,
 } from "./moneyApi";
 import "../../members/members.css";
 import "./money.css";
@@ -302,6 +309,9 @@ export function AdminMemberLedger() {
   const [pendingRevokePass, setPendingRevokePass] = useState<LedgerItem | null>(null);
   const [revokingPass, setRevokingPass] = useState(false);
   const [revokeKey, setRevokeKey] = useState(newIdempotencyKey);
+  const [busyClaimId, setBusyClaimId] = useState<string | null>(null);
+  const [rejectingClaim, setRejectingClaim] = useState<MemberPendingClaim | null>(null);
+  const confirmClaimKeysRef = useRef(new Map<string, string>());
   const [refCopied, setRefCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -351,8 +361,38 @@ export function AdminMemberLedger() {
     setAction(next);
   };
 
+  const pendingClaims = ledger.pendingClaims ?? [];
   const unpaidItems = ledger.items.filter(isUnpaidEntry);
   const historyItems = ledger.items.filter((item) => !isUnpaidEntry(item)).reverse();
+
+  const pendingTotalSek = pendingClaims.reduce((sum, claim) => sum + claim.amountSek, 0);
+  const paymentNotice =
+    action?.kind === "payment" && pendingClaims.length > 0
+      ? pendingClaims.length === 1
+        ? `Pending claim of ${String(pendingTotalSek)} kr on file — confirm it instead if this is the same payment.`
+        : `${String(pendingClaims.length)} pending claims (${String(pendingTotalSek)} kr total) on file — confirm them instead if this is the same payment.`
+      : undefined;
+
+  async function confirmClaim(claim: MemberPendingClaim) {
+    const key = confirmClaimKeysRef.current.get(claim.id) ?? newIdempotencyKey();
+    confirmClaimKeysRef.current.set(claim.id, key);
+    setBusyClaimId(claim.id);
+    try {
+      const { message, tone } = await confirmPaymentClaim(claim, key);
+      confirmClaimKeysRef.current.delete(claim.id);
+      toast.show(message, tone);
+      await load();
+    } catch (error) {
+      const { message, reload } = describeAdminClaimError(error);
+      toast.show(message, "danger");
+      if (isFinalRefusal(error)) {
+        confirmClaimKeysRef.current.delete(claim.id);
+      }
+      if (reload) await load();
+    } finally {
+      setBusyClaimId(null);
+    }
+  }
 
   const copyRef = () => {
     const clipboard = navigator.clipboard as Clipboard | undefined;
@@ -531,6 +571,68 @@ export function AdminMemberLedger() {
         ) : null}
       </div>
 
+      {pendingClaims.length > 0 ? (
+        <div className="bcq-money-section">
+          <div className="bcq-ledger-section-head">
+            <h2 className="bcq-ledger-subheader">Pending Claims ({pendingClaims.length})</h2>
+            <p className="bcq-ledger-section-note">
+              Reported by member — not included in balance until confirmed.
+            </p>
+          </div>
+          <ul className="bcq-members" aria-label="Pending payment claims">
+            {pendingClaims.map((claim) => {
+              const note = claim.note?.trim() ?? "";
+              return (
+                <li key={claim.id} className="bcq-member bcq-ledger-card bcq-ledger-claim-card">
+                  <div className="bcq-ledger-card__top">
+                    <div className="bcq-ledger-card__main">
+                      <h3 className="bcq-ledger-card__title bcq-tabular-nums">
+                        Payment Claim · {claim.amountSek} kr
+                      </h3>
+                      <p className="bcq-ledger-card__meta bcq-tabular-nums">
+                        Paid <time dateTime={claim.paidOn}>{formatClaimDay(claim.paidOn)}</time>
+                        {note ? ` · ${note}` : ""}
+                      </p>
+                    </div>
+                    <div className="bcq-ledger-card__badge bcq-ledger-claim-card__badges">
+                      <StatusChip tone="warning">Pending</StatusChip>
+                      {claim.isOwn ? <StatusChip tone="info">Your Claim</StatusChip> : null}
+                    </div>
+                  </div>
+                  {claim.isOwn ? (
+                    <p className="bcq-field__hint bcq-ledger-claim-card__hint">
+                      Another admin must confirm or reject your own claim.
+                    </p>
+                  ) : null}
+                  <div className="bcq-ledger-card__actions bcq-ledger-card__actions--pair">
+                    <button
+                      type="button"
+                      className="bcq-ledger-entry-btn bcq-ledger-entry-btn--tonal"
+                      aria-label={`Confirm ${name} ${String(claim.amountSek)} kr`}
+                      disabled={claim.isOwn || busyClaimId === claim.id}
+                      onClick={() => void confirmClaim(claim)}
+                    >
+                      {busyClaimId === claim.id ? "Confirming…" : "Confirm"}
+                    </button>
+                    <button
+                      type="button"
+                      className="bcq-ledger-entry-btn bcq-ledger-entry-btn--danger"
+                      aria-label={`Reject ${name} ${String(claim.amountSek)} kr`}
+                      disabled={claim.isOwn || busyClaimId === claim.id}
+                      onClick={() => {
+                        setRejectingClaim(claim);
+                      }}
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
+
       {ledger.items.length === 0 ? (
         <div className="bcq-money-section">
           <h2 className="bcq-ledger-subheader">Entries (0)</h2>
@@ -565,6 +667,7 @@ export function AdminMemberLedger() {
       {action ? (
         <EntrySheet
           spec={specOf(action, name)}
+          notice={paymentNotice}
           onClose={() => {
             setAction(null);
           }}
@@ -573,6 +676,25 @@ export function AdminMemberLedger() {
             await apiFetch(path, { method: "POST", body, idempotencyKey });
             toast.show(specOf(action, name).done, "success");
             setAction(null);
+            await load();
+          }}
+        />
+      ) : null}
+
+      {rejectingClaim ? (
+        <RejectClaimSheet
+          claim={{
+            id: rejectingClaim.id,
+            displayName: name,
+            amountSek: rejectingClaim.amountSek,
+            paidOn: rejectingClaim.paidOn,
+          }}
+          onClose={() => {
+            setRejectingClaim(null);
+          }}
+          onRejected={async () => {
+            setRejectingClaim(null);
+            toast.show("Claim rejected", "success");
             await load();
           }}
         />
@@ -658,10 +780,12 @@ export function AdminMemberLedger() {
  */
 function EntrySheet({
   spec,
+  notice,
   onClose,
   onSubmit,
 }: {
   readonly spec: SheetSpec;
+  readonly notice?: string | undefined;
   readonly onClose: () => void;
   readonly onSubmit: (amountSek: number | null, note: string, key: string) => Promise<void>;
 }) {
@@ -697,6 +821,11 @@ function EntrySheet({
     <BottomSheet open title={spec.title} onClose={onClose}>
       <form className="bcq-form" noValidate onSubmit={(e) => void submit(e)}>
         {spec.summary ? <p className="bcq-confirm__text bcq-tabular-nums">{spec.summary}</p> : null}
+        {notice ? (
+          <p className="bcq-ledger-claim-notice bcq-tabular-nums" role="note">
+            {notice}
+          </p>
+        ) : null}
         {spec.amount ? (
           <div className="bcq-field">
             <label className="bcq-field__label" htmlFor="money-amount">

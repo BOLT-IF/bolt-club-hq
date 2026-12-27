@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 
-import { auditLog, ledgerEntry } from "../../../db/schema";
+import { auditLog, ledgerEntry, paymentClaim } from "../../../db/schema";
 import { FixedClock } from "../core/clock";
 import { configureRequestDeps } from "../core/context";
 import { TEST_IDENTITY_HEADER } from "../core/test-identity";
@@ -30,6 +30,15 @@ interface DetailBody {
   balanceSek: number;
   owedSek: number;
   creditSek: number;
+  pendingClaims: Array<{
+    id: string;
+    memberId: string;
+    amountSek: number;
+    paidOn: string;
+    note: string | null;
+    status: "pending";
+    isOwn: boolean;
+  }>;
   items: Array<{
     id: string;
     kind: string;
@@ -530,6 +539,198 @@ describe("admin money routes", () => {
       const { entryId } = await res.json<WriteBody>();
       const [row] = await t.db.select().from(auditLog).where(eq(auditLog.entityId, entryId));
       expect(JSON.parse(row?.after ?? "{}")).toMatchObject({ selfLedgerFlagged: true });
+    });
+  });
+
+  describe("pending claims on member ledger", () => {
+    it("returns an empty pendingClaims array when the member has no pending claims", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const m = await makeMember(t.db);
+
+      const res = await get(`/admin/balances/${m.id}`, admin.clerkUserId);
+      expect(res.status).toBe(200);
+      const detail = await res.json<DetailBody>();
+      expect(detail.pendingClaims).toEqual([]);
+    });
+
+    it("returns only pending claims for the member, oldest paidOn then id asc, with accurate isOwn", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const m = await makeMember(t.db);
+      const other = await makeMember(t.db);
+
+      await t.db.insert(paymentClaim).values([
+        {
+          id: "clm_newer",
+          memberId: m.id,
+          amountSek: 300,
+          paidOn: new Date("2027-01-25T00:00:00Z"),
+          note: "Swish ref 2",
+          status: "pending",
+        },
+        {
+          id: "clm_older_b",
+          memberId: m.id,
+          amountSek: 120,
+          paidOn: new Date("2027-01-10T00:00:00Z"),
+          note: null,
+          status: "pending",
+        },
+        {
+          id: "clm_older_a",
+          memberId: m.id,
+          amountSek: 240,
+          paidOn: new Date("2027-01-10T00:00:00Z"),
+          note: "Bank transfer",
+          status: "pending",
+        },
+        {
+          id: "clm_confirmed",
+          memberId: m.id,
+          amountSek: 500,
+          paidOn: new Date("2027-01-05T00:00:00Z"),
+          note: "Already confirmed",
+          status: "confirmed",
+          decidedBy: admin.id,
+          decidedAt: new Date("2027-01-06T12:00:00Z"),
+        },
+        {
+          id: "clm_rejected",
+          memberId: m.id,
+          amountSek: 400,
+          paidOn: new Date("2027-01-07T00:00:00Z"),
+          note: "Already rejected",
+          status: "rejected",
+          decidedBy: admin.id,
+          decidedAt: new Date("2027-01-08T12:00:00Z"),
+          rejectReason: "Not received",
+        },
+        {
+          id: "clm_other_member",
+          memberId: other.id,
+          amountSek: 150,
+          paidOn: new Date("2027-01-01T00:00:00Z"),
+          note: "Other member",
+          status: "pending",
+        },
+        {
+          id: "clm_admin_own",
+          memberId: admin.id,
+          amountSek: 180,
+          paidOn: new Date("2027-01-15T00:00:00Z"),
+          note: "Own payment",
+          status: "pending",
+        },
+      ]);
+
+      const memberDetail = await (
+        await get(`/admin/balances/${m.id}`, admin.clerkUserId)
+      ).json<DetailBody>();
+      expect(memberDetail.pendingClaims).toEqual([
+        {
+          id: "clm_older_a",
+          memberId: m.id,
+          amountSek: 240,
+          paidOn: "2027-01-10",
+          note: "Bank transfer",
+          status: "pending",
+          isOwn: false,
+        },
+        {
+          id: "clm_older_b",
+          memberId: m.id,
+          amountSek: 120,
+          paidOn: "2027-01-10",
+          note: null,
+          status: "pending",
+          isOwn: false,
+        },
+        {
+          id: "clm_newer",
+          memberId: m.id,
+          amountSek: 300,
+          paidOn: "2027-01-25",
+          note: "Swish ref 2",
+          status: "pending",
+          isOwn: false,
+        },
+      ]);
+
+      const ownDetail = await (
+        await get(`/admin/balances/${admin.id}`, admin.clerkUserId)
+      ).json<DetailBody>();
+      expect(ownDetail.pendingClaims).toEqual([
+        {
+          id: "clm_admin_own",
+          memberId: admin.id,
+          amountSek: 180,
+          paidOn: "2027-01-15",
+          note: "Own payment",
+          status: "pending",
+          isOwn: true,
+        },
+      ]);
+    });
+
+    it("confirming a pending claim removes it from pendingClaims and updates balance and items", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const m = await makeMember(t.db);
+      await charge(m.id, 240, "c1");
+
+      const submitRes = await routes.request(
+        "/me/payment-claims",
+        {
+          method: "POST",
+          headers: as(m.clerkUserId, {
+            "Content-Type": "application/json",
+            "Idempotency-Key": "claim-submit-1",
+          }),
+          body: JSON.stringify({ amountSek: 240, paidOn: "2027-01-30", note: "Swish" }),
+        },
+        testEnv,
+      );
+      expect(submitRes.status).toBe(201);
+      const created = await submitRes.json<{ id: string }>();
+
+      const before = await (
+        await get(`/admin/balances/${m.id}`, admin.clerkUserId)
+      ).json<DetailBody>();
+      expect(before.balanceSek).toBe(240);
+      expect(before.pendingClaims).toEqual([
+        {
+          id: created.id,
+          memberId: m.id,
+          amountSek: 240,
+          paidOn: "2027-01-30",
+          note: "Swish",
+          status: "pending",
+          isOwn: false,
+        },
+      ]);
+
+      const confirmRes = await routes.request(
+        `/admin/payment-claims/${created.id}/confirm`,
+        {
+          method: "POST",
+          headers: as(admin.clerkUserId, {
+            "Content-Type": "application/json",
+            "Idempotency-Key": "claim-confirm-1",
+          }),
+          body: JSON.stringify({}),
+        },
+        testEnv,
+      );
+      expect(confirmRes.status).toBe(200);
+
+      const after = await (
+        await get(`/admin/balances/${m.id}`, admin.clerkUserId)
+      ).json<DetailBody>();
+      expect(after.pendingClaims).toEqual([]);
+      expect(after.balanceSek).toBe(0);
+      expect(after.owedSek).toBe(0);
+      expect(after.items.map((i) => [i.kind, i.status, i.amountSek])).toEqual([
+        ["charge", "paid", 240],
+        ["payment", "applied", -240],
+      ]);
     });
   });
 });

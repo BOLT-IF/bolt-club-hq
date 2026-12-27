@@ -241,5 +241,33 @@ describe("admin payment claims queue", () => {
     const history = screen.getByRole("list", { name: /decided payment claims/i });
     expect(within(history).getByText("Rejected")).toBeTruthy();
     expect(within(history).getByText(/Wrong amount/)).toBeTruthy();
+    expect(within(history).getByRole("link", { name: "Bo Berg" }).getAttribute("href")).toBe(
+      "/admin/money/members/mem_bo",
+    );
+  });
+
+  it("links member names to their member ledger and surfaces overpayment credit warning toast", async () => {
+    stubAdminClaimsApi([boClaim, ownClaim], () =>
+      json(200, {
+        claimId: "clm_bo",
+        status: "confirmed",
+        entryId: "led_claim:clm_bo",
+        warning: "claim_exceeds_balance",
+      }),
+    );
+
+    renderAdminClaims();
+    const list = await screen.findByRole("list", { name: /pending payment claims/i });
+    expect(within(list).getByRole("link", { name: "Bo Berg" }).getAttribute("href")).toBe(
+      "/admin/money/members/mem_bo",
+    );
+    expect(within(list).getByRole("link", { name: "Ada Admin" }).getAttribute("href")).toBe(
+      "/admin/money/members/mem_ada",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /confirm Bo Berg/i }));
+    expect(
+      await screen.findByText("Payment confirmed (240 kr) — exceeds balance, credit created."),
+    ).toBeTruthy();
   });
 });

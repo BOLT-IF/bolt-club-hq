@@ -835,6 +835,340 @@ describe("member ledger page", () => {
     fireEvent.click(within(reverseSheet).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  it("hides Pending Claims and Record Payment guardrail when pendingClaims is omitted or empty", async () => {
+    stub();
+    renderWith(<AdminMemberLedger />);
+    await screen.findByRole("heading", { name: "Bo Berg" });
+
+    expect(screen.queryByRole("heading", { name: /pending claims/i })).toBeNull();
+    expect(screen.queryByRole("list", { name: /pending payment claims/i })).toBeNull();
+    expect(screen.queryByText(/not included in balance until confirmed/i)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /record payment/i }));
+    const dialog = await screen.findByRole("dialog", { name: /record payment for Bo Berg/i });
+    expect(within(dialog).queryByRole("note")).toBeNull();
+  });
+
+  it("renders Pending Claims above Unpaid, confirms with idempotency retry and overpayment warning, and reloads", async () => {
+    const claimWithNote = {
+      id: "clm_1",
+      memberId: "m2",
+      amountSek: 300,
+      paidOn: "2027-02-20",
+      note: "Swish",
+      status: "pending" as const,
+      isOwn: false,
+    };
+    const claimNoNote = {
+      id: "clm_2",
+      memberId: "m2",
+      amountSek: 100,
+      paidOn: "2027-02-21",
+      note: null,
+      status: "pending" as const,
+      isOwn: false,
+    };
+    let pending = [claimWithNote, claimNoNote];
+    let confirmAttempts = 0;
+    const calls: Call[] = [];
+
+    configureApiClient({
+      fetch: vi.fn((input: string, init?: RequestInit) => {
+        const path = input.replace("/api/v1", "");
+        const method = init?.method ?? "GET";
+        const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+        const key = new Headers(init?.headers).get("Idempotency-Key");
+        calls.push({ method, path, body, key });
+        if (method === "GET" && path === "/admin/balances/m2") {
+          return Promise.resolve(json(200, { ...detail, pendingClaims: pending }));
+        }
+        if (method === "POST" && path === "/admin/payment-claims/clm_1/confirm") {
+          confirmAttempts += 1;
+          if (confirmAttempts === 1) {
+            return Promise.resolve(json(409, { error: "idempotency_key_in_progress" }));
+          }
+          pending = [claimNoNote];
+          return Promise.resolve(
+            json(200, {
+              claimId: "clm_1",
+              status: "confirmed",
+              entryId: "led_claim:clm_1",
+              warning: "claim_exceeds_balance",
+            }),
+          );
+        }
+        return Promise.resolve(json(500, { error: "unexpected" }));
+      }),
+    });
+
+    renderWith(<AdminMemberLedger />);
+    await screen.findByRole("heading", { name: "Bo Berg" });
+
+    const pendingHeading = screen.getByRole("heading", { name: "Pending Claims (2)" });
+    const unpaidHeading = screen.getByRole("heading", { name: "Unpaid (2)" });
+    expect(
+      pendingHeading.compareDocumentPosition(unpaidHeading) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      screen.getByText("Reported by member — not included in balance until confirmed."),
+    ).toBeTruthy();
+
+    const list = screen.getByRole("list", { name: "Pending payment claims" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]!).getByText("Payment Claim · 300 kr")).toBeTruthy();
+    expect(rows[0]!.querySelector(".bcq-ledger-card__meta")?.textContent).toBe(
+      "Paid 20 Feb 2027 · Swish",
+    );
+    expect(within(rows[0]!).getByText("Pending")).toBeTruthy();
+    expect(within(rows[1]!).getByText("Payment Claim · 100 kr")).toBeTruthy();
+    expect(rows[1]!.querySelector(".bcq-ledger-card__meta")?.textContent).toBe("Paid 21 Feb 2027");
+
+    const confirmBtn = screen.getByRole("button", { name: "Confirm Bo Berg 300 kr" });
+    fireEvent.click(confirmBtn);
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+    });
+    expect(await screen.findByText(/still saving the first attempt/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Bo Berg 300 kr" }));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === "POST")).toHaveLength(2);
+    });
+
+    const posts = calls.filter((c) => c.method === "POST");
+    expect(posts[0]).toMatchObject({
+      path: "/admin/payment-claims/clm_1/confirm",
+      body: {},
+    });
+    expect(posts[0]?.key).toBeTruthy();
+    expect(posts[1]?.key).toBe(posts[0]?.key);
+    expect(
+      await screen.findByText("Payment confirmed (300 kr) — exceeds balance, credit created."),
+    ).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Pending Claims (1)" })).toBeTruthy();
+    });
+    expect(calls.filter((c) => c.method === "GET" && c.path === "/admin/balances/m2")).toHaveLength(
+      2,
+    );
+  });
+
+  it("rejects a pending claim from the member ledger with required reason and reloads", async () => {
+    let pending = [
+      {
+        id: "clm_rej",
+        memberId: "m2",
+        amountSek: 240,
+        paidOn: "2027-02-20",
+        note: "Swish",
+        status: "pending" as const,
+        isOwn: false,
+      },
+    ];
+    const calls: Call[] = [];
+
+    configureApiClient({
+      fetch: vi.fn((input: string, init?: RequestInit) => {
+        const path = input.replace("/api/v1", "");
+        const method = init?.method ?? "GET";
+        const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+        const key = new Headers(init?.headers).get("Idempotency-Key");
+        calls.push({ method, path, body, key });
+        if (method === "GET" && path === "/admin/balances/m2") {
+          return Promise.resolve(json(200, { ...detail, pendingClaims: pending }));
+        }
+        if (method === "POST" && path === "/admin/payment-claims/clm_rej/reject") {
+          pending = [];
+          return Promise.resolve(json(200, { claimId: "clm_rej", status: "rejected" }));
+        }
+        return Promise.resolve(json(500, { error: "unexpected" }));
+      }),
+    });
+
+    renderWith(<AdminMemberLedger />);
+    await screen.findByRole("heading", { name: "Pending Claims (1)" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Reject Bo Berg 240 kr" }));
+    const dialog = await screen.findByRole("dialog", { name: "Reject Bo Berg's Claim" });
+
+    fireEvent.change(within(dialog).getByLabelText(/reason/i), { target: { value: "   " } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reject Claim" }));
+    expect(await within(dialog).findByText("A reason is required.")).toBeTruthy();
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+
+    fireEvent.change(within(dialog).getByLabelText(/reason/i), {
+      target: { value: "Transfer not received" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reject Claim" }));
+
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+    });
+    const post = calls.find((c) => c.method === "POST");
+    expect(post).toMatchObject({
+      path: "/admin/payment-claims/clm_rej/reject",
+      body: { reason: "Transfer not received" },
+    });
+    expect(post?.key).toBeTruthy();
+    expect(await screen.findByText("Claim rejected")).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.queryByRole("heading", { name: /pending claims/i })).toBeNull();
+    });
+  });
+
+  it("shows Your Claim badge, hint, and disables Confirm and Reject for own pending claims", async () => {
+    configureApiClient({
+      fetch: vi.fn((input: string) => {
+        const path = input.replace("/api/v1", "");
+        if (path === "/admin/balances/m2") {
+          return Promise.resolve(
+            json(200, {
+              ...detail,
+              pendingClaims: [
+                {
+                  id: "clm_own",
+                  memberId: "m2",
+                  amountSek: 120,
+                  paidOn: "2027-02-22",
+                  note: null,
+                  status: "pending",
+                  isOwn: true,
+                },
+              ],
+            }),
+          );
+        }
+        return Promise.resolve(json(500, { error: "unexpected" }));
+      }),
+    });
+
+    renderWith(<AdminMemberLedger />);
+    const list = await screen.findByRole("list", { name: "Pending payment claims" });
+    expect(within(list).getByText("Your Claim")).toBeTruthy();
+    expect(
+      within(list).getByText("Another admin must confirm or reject your own claim."),
+    ).toBeTruthy();
+    expect(
+      within(list).getByRole<HTMLButtonElement>("button", { name: "Confirm Bo Berg 120 kr" })
+        .disabled,
+    ).toBe(true);
+    expect(
+      within(list).getByRole<HTMLButtonElement>("button", { name: "Reject Bo Berg 120 kr" })
+        .disabled,
+    ).toBe(true);
+  });
+
+  it("shows soft guardrail only in Record Payment when pending claims exist without blocking submission", async () => {
+    const calls: Call[] = [];
+    configureApiClient({
+      fetch: vi.fn((input: string, init?: RequestInit) => {
+        const path = input.replace("/api/v1", "");
+        const method = init?.method ?? "GET";
+        const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+        const key = new Headers(init?.headers).get("Idempotency-Key");
+        calls.push({ method, path, body, key });
+        if (method === "GET" && path === "/admin/balances/m2") {
+          return Promise.resolve(
+            json(200, {
+              ...detail,
+              pendingClaims: [
+                {
+                  id: "clm_a",
+                  memberId: "m2",
+                  amountSek: 240,
+                  paidOn: "2027-02-20",
+                  note: "Swish",
+                  status: "pending",
+                  isOwn: false,
+                },
+              ],
+            }),
+          );
+        }
+        if (method === "POST" && path === "/admin/payments") {
+          return Promise.resolve(json(201, { entryId: "led_p", balanceSek: 140 }));
+        }
+        return Promise.resolve(json(500, { error: "unexpected" }));
+      }),
+    });
+
+    renderWith(<AdminMemberLedger />);
+    await screen.findByRole("heading", { name: "Pending Claims (1)" });
+
+    // Add Charge must NOT show the guardrail.
+    fireEvent.click(screen.getByRole("button", { name: /add charge/i }));
+    const chargeDialog = await screen.findByRole("dialog", { name: /add a charge for Bo Berg/i });
+    expect(within(chargeDialog).queryByRole("note")).toBeNull();
+    fireEvent.click(within(chargeDialog).getByRole("button", { name: /close/i }));
+
+    // Write Off must NOT show the guardrail.
+    fireEvent.click(screen.getByRole("button", { name: /write off/i }));
+    const writeoffDialog = await screen.findByRole("dialog", {
+      name: /write off an amount for Bo Berg/i,
+    });
+    expect(within(writeoffDialog).queryByRole("note")).toBeNull();
+    fireEvent.click(within(writeoffDialog).getByRole("button", { name: /close/i }));
+
+    // Record Payment MUST show the guardrail and still allow submitting a payment.
+    fireEvent.click(screen.getByRole("button", { name: /record payment/i }));
+    const payDialog = await screen.findByRole("dialog", { name: /record payment for Bo Berg/i });
+    const notice = within(payDialog).getByRole("note");
+    expect(notice.textContent).toBe(
+      "Pending claim of 240 kr on file — confirm it instead if this is the same payment.",
+    );
+
+    fireEvent.change(within(payDialog).getByLabelText(/amount/i), { target: { value: "100" } });
+    fireEvent.click(within(payDialog).getByRole("button", { name: /save payment/i }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === "POST" && c.path === "/admin/payments")).toBe(true);
+    });
+  });
+
+  it("summarizes multiple pending claims in the Record Payment guardrail", async () => {
+    configureApiClient({
+      fetch: vi.fn((input: string) => {
+        const path = input.replace("/api/v1", "");
+        if (path === "/admin/balances/m2") {
+          return Promise.resolve(
+            json(200, {
+              ...detail,
+              pendingClaims: [
+                {
+                  id: "clm_a",
+                  memberId: "m2",
+                  amountSek: 240,
+                  paidOn: "2027-02-20",
+                  note: null,
+                  status: "pending",
+                  isOwn: false,
+                },
+                {
+                  id: "clm_b",
+                  memberId: "m2",
+                  amountSek: 100,
+                  paidOn: "2027-02-21",
+                  note: null,
+                  status: "pending",
+                  isOwn: false,
+                },
+              ],
+            }),
+          );
+        }
+        return Promise.resolve(json(500, { error: "unexpected" }));
+      }),
+    });
+
+    renderWith(<AdminMemberLedger />);
+    await screen.findByRole("heading", { name: "Pending Claims (2)" });
+    fireEvent.click(screen.getByRole("button", { name: /record payment/i }));
+    const payDialog = await screen.findByRole("dialog", { name: /record payment for Bo Berg/i });
+    expect(within(payDialog).getByRole("note").textContent).toBe(
+      "2 pending claims (340 kr total) on file — confirm them instead if this is the same payment.",
+    );
+  });
 });
 
 describe("club fees page", () => {

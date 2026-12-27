@@ -73,11 +73,22 @@ export interface LedgerItem {
   readonly reversible: boolean;
 }
 
+export interface MemberPendingClaim {
+  readonly id: string;
+  readonly memberId: string;
+  readonly amountSek: number;
+  readonly paidOn: string;
+  readonly note: string | null;
+  readonly status: "pending";
+  readonly isOwn: boolean;
+}
+
 export interface MemberLedger {
   readonly member: Pick<BalanceRow, "id" | "displayName" | "paymentRef" | "status">;
   readonly balanceSek: number;
   readonly owedSek: number;
   readonly creditSek: number;
+  readonly pendingClaims?: readonly MemberPendingClaim[];
   readonly items: readonly LedgerItem[];
 }
 

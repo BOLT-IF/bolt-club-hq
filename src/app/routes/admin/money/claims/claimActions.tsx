@@ -19,8 +19,8 @@ export function formatClaimDay(day: string): string {
 const ADMIN_CLAIM_ERROR_MESSAGES: Record<string, string> = {
   own_claim: "You can't confirm or reject your own payment claim. Another admin must review it.",
   reason_required: "A reason is required.",
-  claim_not_found: "That claim no longer exists. Reload the queue.",
-  claim_decided: "This claim has already been decided. Reloading the queue.",
+  claim_not_found: "That claim no longer exists.",
+  claim_decided: "This claim has already been decided.",
   self_ledger_blocked: "This is your own ledger. Another admin must confirm it.",
   idempotency_key_in_progress: "Still saving the first attempt. Try again in a moment.",
   idempotency_conflict: "This was already saved with different details. Reload the page.",
@@ -113,7 +113,7 @@ export function RejectClaimSheet({
 
   return (
     <BottomSheet open title={`Reject ${claim.displayName}'s Claim`} onClose={onClose}>
-      <p className="bcq-member__meta bcq-tabular-nums">
+      <p className="bcq-member__meta bcq-tabular-nums bcq-reject-claim__meta">
         {claim.amountSek} kr · Paid {formatClaimDay(claim.paidOn)}
       </p>
       <form className="bcq-form" noValidate onSubmit={(e) => void submit(e)}>

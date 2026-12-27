@@ -136,7 +136,7 @@ export function AdminClaimsPage() {
                   className="bcq-claim-member-link"
                 >
                   <span>{claim.displayName}</span>
-                  <span className="bcq-claim-member-link__chevron">
+                  <span className="bcq-claim-member-link__chevron" aria-hidden="true">
                     <ChevronRightIcon />
                   </span>
                 </AppLink>
@@ -191,7 +191,7 @@ export function AdminClaimsPage() {
                     className="bcq-claim-member-link"
                   >
                     <span>{claim.displayName}</span>
-                    <span className="bcq-claim-member-link__chevron">
+                    <span className="bcq-claim-member-link__chevron" aria-hidden="true">
                       <ChevronRightIcon />
                     </span>
                   </AppLink>

@@ -41,7 +41,7 @@ Money in (payments, waivers, reversals of charges) is matched against money owed
 |---|---|---|
 | `GET /api/v1/me/ledger` | member, `allowInactive` | Own entries only, with FIFO status, event title/date and guest name. `?memberId=` other than your own is 403, admins included. |
 | `GET /api/v1/admin/balances` | admin | Every member: `id`, `displayName`, `paymentRef`, `status`, `balanceSek`, `owedSek`, `creditSek`. |
-| `GET /api/v1/admin/balances/:memberId` | admin | One member's FIFO itemization, plus `waivable` / `reversible` per entry. |
+| `GET /api/v1/admin/balances/:memberId` | admin | One member's FIFO itemization, plus `waivable` / `reversible` per entry and `pendingClaims` (pending payment claims, oldest `paidOn` then `id` asc, with `isOwn`). |
 | `POST /api/v1/admin/payments` | admin, `Idempotency-Key` | `{ memberId, amountSek, note? }`, whole kronor > 0. Returns `{ entryId, balanceSek }` (201). |
 | `POST /api/v1/admin/adjustments` | admin, `Idempotency-Key` | `{ type, note, … }`, note required. `waiver`+`entryId` (reversal), `waiver`+`memberId`+`amountSek` (write-off), `charge`+`memberId`+`amountSek` (manual), `reversal`+`entryId`. |
 | `GET /api/v1/me/payment-claims` | member, `allowInactive` | Caller's own claims (`pending \| confirmed \| rejected`), newest `paidOn` first. |
@@ -65,7 +65,7 @@ Admin routes live in `src/worker/ledger/admin-routes.ts` (S5.4), claims in `clai
 ## Payment claims (S5.5, `#81`)
 
 - **Member UI (`/money/claims`):** `src/app/routes/money/claims/routes.tsx` (`MemberClaimsPage`), gated on `useFeatureFlag("money")`. Shows the "I've Paid" form (`amountSek` whole kronor > 0, `paidOn` date in Stockholm not after today, optional `note`) and the member's pending claims above a collapsible `Past Claims (N)` section with status chips and rejection reasons. Holds one `Idempotency-Key` per submission attempt.
-- **Admin UI (`/admin/money/claims`):** `src/app/routes/admin/money/claims/routes.tsx` (`AdminClaimsPage`), gated on `useFeatureFlag("money")`. Shows the pending queue (`claims`), one-tap **Confirm**, soft-red **Reject** → bottom sheet requiring a non-blank reason, and recent decided claims (`history`) under collapsible `Past Claims (N)`. Rows with `isOwn` disable Confirm/Reject; server `403 own_claim` is also handled.
+- **Admin UI (`/admin/money/claims` & `/admin/money/members/:id`):** `src/app/routes/admin/money/claims/routes.tsx` (`AdminClaimsPage`), gated on `useFeatureFlag("money")`. Shows the pending queue (`claims`) with member links to `/admin/money/members/:memberId`, one-tap **Confirm**, soft-red **Reject** → bottom sheet requiring a non-blank reason, and recent decided claims (`history`) under collapsible `Past Claims (N)`. Rows with `isOwn` disable Confirm/Reject; server `403 own_claim` is also handled. `AdminMemberLedger` (`/admin/money/members/:id`) also surfaces that member's `pendingClaims` inline (hidden when empty) with the same Confirm/Reject actions and shows a non-blocking guardrail notice in `Record Payment` when pending claims exist.
 
 ## Club fees (`#86`, `0004_club_fees.sql`)
 

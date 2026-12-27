@@ -4,6 +4,10 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2026-12-27: Pending payment claims on Admin Member Ledger
+
+- **Decision:** Return `pendingClaims` (pending-only, oldest `paidOn` then `id` asc, with `isOwn`) directly on `GET /api/v1/admin/balances/:memberId` so `AdminMemberLedger` can surface inline Confirm/Reject and a non-blocking `Record Payment` guardrail without a new endpoint or DB migration. Keep pending claims visually and financially separate from `ledger_entry` (never altering `balanceSek` until confirmed), hide the section completely when empty, and keep decided claim history on `/admin/money/claims` (with member links to `/admin/money/members/:id`).
+
 ## 2026-12-26: Receipts — single `Terminsavgift` line per term
 
 - **Decision (Ashok, 2026-12-26):** Collapse all non-membership charges (`pass`, `adhoc`, `guest`, and `manual`) within a term into **one** line (`Terminsavgift för badmintonspel, {termLabel}`, `sum × 1`), rather than splitting by distinct unit price or printing raw `manual` charge notes as separate lines. Charges with no term collapse into one `Badmintonspel` line (`sum × 1`). `Medlemsavgift` (`club_fee`) stays on its own separate line first. Already-issued receipts remain frozen as issued.

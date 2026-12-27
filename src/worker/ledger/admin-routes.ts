@@ -1,8 +1,8 @@
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
-import { event, guest, ledgerEntry, member, pass } from "../../../db/schema";
+import { event, guest, ledgerEntry, member, pass, paymentClaim } from "../../../db/schema";
 import { LedgerError, type LedgerErrorCode } from "../../domain/ledger";
 import { contextMiddleware } from "../core/context";
 import { idempotent } from "../core/idempotency";
@@ -121,31 +121,42 @@ adminRoutes.get("/admin/balances/:memberId", context, admin, async (c) => {
     .where(eq(member.id, memberId));
   if (!who) return c.json({ error: "member_not_found" }, 404);
 
+  const me = actorOf(c).id;
   const result = await createLedgerService({ db: c.var.db, clock: c.var.clock }).itemize(memberId);
   const eventIds = [...new Set(result.items.flatMap((i) => i.entry.eventId ?? []))];
   const guestIds = [...new Set(result.items.flatMap((i) => i.entry.guestId ?? []))];
   const passIds = [...new Set(result.items.flatMap((i) => i.entry.passId ?? []))];
-  const events =
+  const [events, guests, passes, pendingClaimRows] = await Promise.all([
     eventIds.length === 0
       ? []
-      : await c.var.db
+      : c.var.db
           .select({ id: event.id, title: event.title, startsAt: event.startsAt })
           .from(event)
-          .where(inArray(event.id, eventIds));
-  const guests =
+          .where(inArray(event.id, eventIds)),
     guestIds.length === 0
       ? []
-      : await c.var.db
+      : c.var.db
           .select({ id: guest.id, name: guest.name })
           .from(guest)
-          .where(inArray(guest.id, guestIds));
-  const passes =
+          .where(inArray(guest.id, guestIds)),
     passIds.length === 0
       ? []
-      : await c.var.db
+      : c.var.db
           .select({ id: pass.id, status: pass.status })
           .from(pass)
-          .where(inArray(pass.id, passIds));
+          .where(inArray(pass.id, passIds)),
+    c.var.db
+      .select({
+        id: paymentClaim.id,
+        memberId: paymentClaim.memberId,
+        amountSek: paymentClaim.amountSek,
+        paidOn: paymentClaim.paidOn,
+        note: paymentClaim.note,
+      })
+      .from(paymentClaim)
+      .where(and(eq(paymentClaim.memberId, memberId), eq(paymentClaim.status, "pending")))
+      .orderBy(asc(paymentClaim.paidOn), asc(paymentClaim.id)),
+  ]);
   const eventById = new Map(events.map((e) => [e.id, e]));
   const guestById = new Map(guests.map((g) => [g.id, g]));
   const passStatusById = new Map(passes.map((p) => [p.id, p.status]));
@@ -155,6 +166,15 @@ adminRoutes.get("/admin/balances/:memberId", context, admin, async (c) => {
     balanceSek: result.balanceSek,
     owedSek: result.owedSek,
     creditSek: result.creditSek,
+    pendingClaims: pendingClaimRows.map((row) => ({
+      id: row.id,
+      memberId: row.memberId,
+      amountSek: row.amountSek,
+      paidOn: row.paidOn.toISOString().slice(0, 10),
+      note: row.note,
+      status: "pending" as const,
+      isOwn: row.memberId === me,
+    })),
     items: result.items.map(({ entry, status, allocatedSek, outstandingSek }) => {
       const ev = entry.eventId ? eventById.get(entry.eventId) : undefined;
       const passStatus = entry.passId ? passStatusById.get(entry.passId) : undefined;

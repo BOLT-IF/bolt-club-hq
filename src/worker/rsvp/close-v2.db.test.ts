@@ -47,7 +47,10 @@ describe("S14.1 v2 close finality, total-mode split, unsettled block & close rac
     clerkUserId: string,
     opts: { body?: unknown; key?: string } = {},
   ) => {
-    const headers: Record<string, string> = { [TEST_IDENTITY_HEADER]: clerkUserId };
+    const headers: Record<string, string> = {
+      [TEST_IDENTITY_HEADER]: clerkUserId,
+      "X-Booking-Contract": "2",
+    };
     if (method !== "GET") {
       headers["Idempotency-Key"] = opts.key ?? `k${String(++keySeq)}`;
     }
@@ -129,9 +132,13 @@ describe("S14.1 v2 close finality, total-mode split, unsettled block & close rac
 
     // Cancel one player and add a newcomer -> settledShareSek remains frozen at 14 kr, newcomer charged 14 kr.
     clock.set(at(25));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, players[0]!.clerkUserId, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, players[0]!.clerkUserId, {
+      body: { action: "late_cancel" },
+    });
     const newcomer = await makeMember(t.db);
-    await send("PUT", `/events/${ev.id}/rsvp/late`, newcomer.clerkUserId, { body: { guests: [] } });
+    await send("PUT", `/events/${ev.id}/rsvp/late`, newcomer.clerkUserId, {
+      body: { action: "join", guests: [], expectedFeeSek: 14 },
+    });
 
     const [afterRosterChange] = await t.db.select().from(event).where(eq(event.id, ev.id));
     expect(afterRosterChange?.settledShareSek).toBe(14);
@@ -165,13 +172,13 @@ describe("S14.1 v2 close finality, total-mode split, unsettled block & close rac
 
     clock.set(at(25));
     const lateRes = await send("PUT", `/events/${ev.id}/rsvp/late`, joiner.clerkUserId, {
-      body: { guests: [] },
+      body: { action: "join", guests: [], expectedFeeSek: 0 },
     });
     expect(lateRes.status).toBe(409);
     expect(await lateRes.json()).toEqual({ error: "event_not_settled" });
 
     const claimRes = await send("POST", `/events/${ev.id}/claim`, claimant.clerkUserId, {
-      body: {},
+      body: { offerId: "off_unsettled", expectedFeeSek: 0 },
     });
     expect(claimRes.status).toBe(409);
     expect(await claimRes.json()).toEqual({ error: "event_not_settled" });
@@ -242,7 +249,9 @@ describe("S14.1 v2 close finality, total-mode split, unsettled block & close rac
       send("PATCH", `/events/${ev.id}/details`, admin.clerkUserId, {
         body: { location: "Hall B" },
       }),
-      send("POST", `/events/${ev.id}/rsvp/late-cancel`, p2.clerkUserId, { body: {} }),
+      send("POST", `/events/${ev.id}/rsvp/late-cancel`, p2.clerkUserId, {
+        body: { action: "late_cancel" },
+      }),
     ]);
 
     const [closed] = await t.db.select().from(event).where(eq(event.id, ev.id));

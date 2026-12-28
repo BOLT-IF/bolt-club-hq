@@ -20,12 +20,14 @@ import { reverseMemberEventCharges } from "./eventchange";
 import {
   cancelLocked,
   fillInstant,
+  toRsvpView,
   type EventRow,
   type GuestRow,
   type RsvpRow,
   type RsvpStatus,
   type RsvpView,
 } from "./model";
+import { reconcilePaidOffers } from "./offers";
 import { runPromotionAndRefill } from "./postclose";
 import { afterSeatsFilled, chargeConfirmedCandidate, isUnsettledTotalEvent } from "./refill";
 
@@ -57,18 +59,7 @@ function parseRemoveBody(body: unknown): { memberId: string; guestId?: string } 
   return { memberId: memberId.trim(), guestId: guestId.trim() };
 }
 
-function toView(row: RsvpRow, guests: readonly GuestRow[]): RsvpView {
-  return {
-    id: row.id,
-    status: row.status,
-    tier: row.tier,
-    guests: isActive(row.status)
-      ? guests
-          .filter((g) => isActive(g.status))
-          .map((g) => ({ id: g.id, name: g.name, status: g.status }))
-      : [],
-  };
-}
+const toView = toRsvpView;
 
 async function guestsOf(tx: Tx, rsvpId: string): Promise<GuestRow[]> {
   return tx
@@ -212,6 +203,7 @@ export async function organizerAddMember(
           tier,
           requestedAt: isActive(existing.status) ? existing.requestedAt : now,
           confirmedAt,
+          offerId: null,
           cancelledAt: null,
           cancelledAtCapacity: null,
         })
@@ -248,6 +240,7 @@ export async function organizerAddMember(
         { skipIfAlreadyCharged: true, prepaid },
       );
       await afterSeatsFilled(tx, clock, e, 1);
+      await reconcilePaidOffers(tx, clock, e);
     }
 
     const currentGuests = await guestsOf(tx, saved.id);
@@ -317,7 +310,7 @@ export async function organizerRemoveMember(
       if (e.status === "scheduled") {
         await tx
           .update(guest)
-          .set({ status: "cancelled", cancelledAt: now, activeChargeEntryId: null })
+          .set({ status: "cancelled", cancelledAt: now, offerId: null, activeChargeEntryId: null })
           .where(eq(guest.id, target.id));
         if (e.allocationMode === "instant" && target.status === "confirmed") {
           await fillInstant(tx, clock, e, row.id);
@@ -332,7 +325,7 @@ export async function organizerRemoveMember(
         });
         await tx
           .update(guest)
-          .set({ status: "cancelled", cancelledAt: now, activeChargeEntryId: null })
+          .set({ status: "cancelled", cancelledAt: now, offerId: null, activeChargeEntryId: null })
           .where(eq(guest.id, target.id));
         if (target.status === "confirmed") {
           await runPromotionAndRefill(tx, clock, e, row.id);
@@ -395,6 +388,7 @@ export async function organizerRemoveMember(
         .set({
           status: "cancelled",
           cancelledAt: now,
+          offerId: null,
           activeChargeEntryId: null,
           activeChargeReused: false,
         })
@@ -409,7 +403,7 @@ export async function organizerRemoveMember(
         if (g.status === "confirmed") freedSpot = true;
         await tx
           .update(guest)
-          .set({ status: "cancelled", cancelledAt: now, activeChargeEntryId: null })
+          .set({ status: "cancelled", cancelledAt: now, offerId: null, activeChargeEntryId: null })
           .where(eq(guest.id, g.id));
       }
 

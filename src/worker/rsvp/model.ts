@@ -40,7 +40,9 @@ export interface RsvpView {
   id: string;
   status: RsvpStatus;
   tier: number;
-  guests: Array<{ id: string; name: string; status: RsvpStatus }>;
+  offerId?: string | null;
+  firstLateCancelledAt?: string | null;
+  guests: Array<{ id: string; name: string; status: RsvpStatus; offerId?: string | null }>;
 }
 
 export type RsvpResult =
@@ -57,18 +59,34 @@ const ACTIVE_STATUS_SET = new Set<string>(ACTIVE_STATUSES);
 const isActive = (status: RsvpStatus): status is (typeof ACTIVE_STATUSES)[number] =>
   ACTIVE_STATUS_SET.has(status);
 
-function toView(row: RsvpRow, guests: readonly GuestRow[]): RsvpView {
+export function toRsvpView(
+  row: RsvpRow,
+  guests: readonly GuestRow[],
+  options?: { hideExpiredOffers?: boolean },
+): RsvpView {
+  const hide = options?.hideExpiredOffers === true;
   return {
     id: row.id,
     status: row.status,
     tier: row.tier,
+    ...(row.offerId ? { offerId: hide ? null : row.offerId } : {}),
+    ...(row.firstLateCancelledAt
+      ? { firstLateCancelledAt: row.firstLateCancelledAt.toISOString() }
+      : {}),
     guests: isActive(row.status)
       ? guests
           .filter((g) => isActive(g.status))
-          .map((g) => ({ id: g.id, name: g.name, status: g.status }))
+          .map((g) => ({
+            id: g.id,
+            name: g.name,
+            status: g.status,
+            ...(g.offerId ? { offerId: hide ? null : g.offerId } : {}),
+          }))
       : [],
   };
 }
+
+const toView = toRsvpView;
 
 async function lockEvent(tx: Tx, eventId: string): Promise<EventRow | undefined> {
   const [row] = await tx.select().from(event).where(eq(event.id, eventId)).for("update");
@@ -91,11 +109,19 @@ async function guestsOf(db: Db | Tx, rsvpId: string): Promise<GuestRow[]> {
     .orderBy(asc(guest.requestedAt), asc(guest.id));
 }
 
-export async function getRsvp(db: Db, eventId: string, memberId: string) {
+export async function getRsvp(
+  db: Db,
+  eventId: string,
+  memberId: string,
+  options?: { hideExpiredOffers?: boolean },
+) {
   const [e] = await db.select({ id: event.id }).from(event).where(eq(event.id, eventId));
   if (!e) return { ok: false as const, error: "not_found" as const };
   const row = await findRsvp(db, eventId, memberId);
-  return { ok: true as const, rsvp: row ? toView(row, await guestsOf(db, row.id)) : null };
+  return {
+    ok: true as const,
+    rsvp: row ? toView(row, await guestsOf(db, row.id), options) : null,
+  };
 }
 
 interface ChangeEvent {

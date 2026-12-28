@@ -249,4 +249,95 @@ describe("migrations", () => {
     `);
     expect(idxRow.rows).toHaveLength(1);
   });
+
+  it("0017_series_access_mode defaults series.access_mode to open, enforces check, and wires series_invited_member FKs and PK", async () => {
+    await t.db.execute(sql`
+      insert into member (id, clerk_user_id, email, display_name, payment_ref, role, status)
+      values
+        ('mem_mig17_admin', 'clk_mig17_admin', 'mig17a@example.com', 'Mig 17 Admin', 'BC-MIG17A', 'admin', 'active'),
+        ('mem_mig17_user', 'clk_mig17_user', 'mig17u@example.com', 'Mig 17 User', 'BC-MIG17U', 'member', 'active')
+    `);
+    await t.db.execute(sql`
+      insert into term (id, name, starts_on, ends_on, status)
+      values ('term_mig17', 'Spring 2027', '2027-01-01', '2027-06-30', 'active')
+    `);
+
+    // Old-app insert omitting access_mode defaults to 'open'.
+    await t.db.execute(sql`
+      insert into series (
+        id, term_id, name, format, weekday, start_time, duration_min,
+        capacity, pass_price, adhoc_fee, share_slug, pass_cap
+      ) values (
+        'ser_mig17_old', 'term_mig17', 'Open Night', 'Open', 4, '19:00', 90,
+        12, 1000, 100, 'mig17-open', 12
+      )
+    `);
+    const serRow = await t.db.execute<{ access_mode: string }>(
+      sql`select access_mode from series where id = 'ser_mig17_old'`,
+    );
+    expect(serRow.rows).toEqual([{ access_mode: "open" }]);
+
+    // CHECK rejects unknown access_mode values.
+    await expect(
+      t.db.execute(sql`
+        insert into series (
+          id, term_id, name, format, weekday, start_time, duration_min,
+          capacity, pass_price, adhoc_fee, share_slug, pass_cap, access_mode
+        ) values (
+          'ser_mig17_bad', 'term_mig17', 'Bad Mode', 'Open', 4, '19:00', 90,
+          12, 1000, 100, 'mig17-bad', 12, 'private'
+        )
+      `),
+    ).rejects.toThrow();
+
+    // series_invited_member composite PK, index, and FK behavior.
+    await t.db.execute(sql`
+      insert into series_invited_member (series_id, member_id, invited_by)
+      values ('ser_mig17_old', 'mem_mig17_user', 'mem_mig17_admin')
+    `);
+    await expect(
+      t.db.execute(sql`
+        insert into series_invited_member (series_id, member_id, invited_by)
+        values ('ser_mig17_old', 'mem_mig17_user', 'mem_mig17_admin')
+      `),
+    ).rejects.toThrow();
+
+    // invited_by ON DELETE SET NULL keeps the invitation when inviter is deleted.
+    await t.db.execute(sql`delete from member where id = 'mem_mig17_admin'`);
+    const keptInvite = await t.db.execute<{ invited_by: string | null }>(sql`
+      select invited_by from series_invited_member
+      where series_id = 'ser_mig17_old' and member_id = 'mem_mig17_user'
+    `);
+    expect(keptInvite.rows).toEqual([{ invited_by: null }]);
+
+    // member_id ON DELETE CASCADE deletes invitation when invitee is deleted.
+    await t.db.execute(sql`delete from member where id = 'mem_mig17_user'`);
+    const afterMemberDelete = await t.db.execute(sql`
+      select 1 from series_invited_member where series_id = 'ser_mig17_old'
+    `);
+    expect(afterMemberDelete.rows).toHaveLength(0);
+
+    // series_id ON DELETE CASCADE deletes invitation when series is deleted.
+    await t.db.execute(sql`
+      insert into member (id, clerk_user_id, email, display_name, payment_ref, role, status)
+      values ('mem_mig17_user2', 'clk_mig17_user2', 'mig17u2@example.com', 'Mig 17 User 2', 'BC-MIG17U2', 'member', 'active')
+    `);
+    await t.db.execute(sql`
+      insert into series_invited_member (series_id, member_id)
+      values ('ser_mig17_old', 'mem_mig17_user2')
+    `);
+    await t.db.execute(sql`delete from series where id = 'ser_mig17_old'`);
+    const afterSeriesDelete = await t.db.execute(sql`
+      select 1 from series_invited_member where member_id = 'mem_mig17_user2'
+    `);
+    expect(afterSeriesDelete.rows).toHaveLength(0);
+
+    const inviteIdx = await t.db.execute<{ indexname: string }>(sql`
+      select indexname from pg_indexes
+      where schemaname = current_schema()
+        and tablename = 'series_invited_member'
+        and indexname = 'series_invited_member_member_idx'
+    `);
+    expect(inviteIdx.rows).toHaveLength(1);
+  });
 });

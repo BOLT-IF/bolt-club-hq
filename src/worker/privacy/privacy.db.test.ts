@@ -34,6 +34,7 @@ import {
   series,
   seriesCaptain,
   seriesDiscountEligible,
+  seriesInvitedMember,
   term,
 } from "../../../db/schema";
 import { FixedClock } from "../core/clock";
@@ -63,6 +64,7 @@ const EXPORT_TABLE_SPEC: Record<string, { exportKey: string; excludedColumns: re
     join_request: { exportKey: "joinRequests", excludedColumns: [] },
     series_captain: { exportKey: "seriesCaptains", excludedColumns: [] },
     series_discount_eligible: { exportKey: "seriesDiscountEligibles", excludedColumns: [] },
+    series_invited_member: { exportKey: "seriesInvitations", excludedColumns: ["invitedBy"] },
     event_eligible_member: { exportKey: "eventEligibilities", excludedColumns: [] },
     pass: { exportKey: "passes", excludedColumns: ["grantedBy"] },
     rsvp: { exportKey: "rsvps", excludedColumns: [] },
@@ -246,6 +248,12 @@ describe("privacy: export, erasure, retention (S2.5)", () => {
     await t.db.insert(seriesDiscountEligible).values({
       seriesId: "ser_1",
       memberId: m.id,
+    });
+    await t.db.insert(seriesInvitedMember).values({
+      seriesId: "ser_1",
+      memberId: m.id,
+      invitedBy: adminId,
+      createdAt: new Date("2027-01-03T10:00:00.000Z"),
     });
     await t.db.insert(eventEligibleMember).values({
       eventId: "evt_1",
@@ -523,6 +531,7 @@ describe("privacy: export, erasure, retention (S2.5)", () => {
     it("strips all PII, keeps ledger sums unchanged, pseudonymizes audit JSON, and deletes the Clerk user", async () => {
       const admin = await makeMember(t.db, { role: "admin", displayName: "Club Admin" });
       await seedClubFixture(admin.id);
+      const otherInvitee = await makeMember(t.db, { displayName: "Invited By Target" });
       const target = await makeMember(t.db, {
         displayName: "Alice Secret",
         status: "inactive",
@@ -568,6 +577,12 @@ describe("privacy: export, erasure, retention (S2.5)", () => {
         },
       ]);
       // Admin notification from target's join request also contains target's display name.
+      await t.db.insert(seriesInvitedMember).values({
+        seriesId: "ser_1",
+        memberId: otherInvitee.id,
+        invitedBy: target.id,
+        createdAt: new Date("2027-01-04T10:00:00.000Z"),
+      });
       await t.db.insert(notification).values({
         id: "ntf_admin_jr",
         memberId: admin.id,
@@ -649,6 +664,17 @@ describe("privacy: export, erasure, retention (S2.5)", () => {
       expect(
         await t.db.select().from(seriesCaptain).where(eq(seriesCaptain.memberId, target.id)),
       ).toHaveLength(0);
+      expect(
+        await t.db
+          .select()
+          .from(seriesInvitedMember)
+          .where(eq(seriesInvitedMember.memberId, target.id)),
+      ).toHaveLength(0);
+      const [keptOtherInvite] = await t.db
+        .select()
+        .from(seriesInvitedMember)
+        .where(eq(seriesInvitedMember.memberId, otherInvitee.id));
+      expect(keptOtherInvite?.invitedBy).toBeNull();
       expect(
         await t.db.select().from(joinRequest).where(eq(joinRequest.memberId, target.id)),
       ).toHaveLength(0);

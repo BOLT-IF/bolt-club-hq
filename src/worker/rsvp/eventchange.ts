@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, notExists } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, notExists, or } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { alias } from "drizzle-orm/pg-core";
 
@@ -195,6 +195,22 @@ export async function reverseMemberEventCharges(
       )
       .orderBy(asc(ledgerEntry.createdAt), asc(ledgerEntry.id));
   } else {
+    let scopeFilter;
+    if (input.seatScope !== undefined || input.guestId !== undefined) {
+      const includeMember = input.seatScope?.includeMember === true;
+      const guestIds =
+        input.seatScope?.guestIds !== undefined
+          ? [...new Set(input.seatScope.guestIds)]
+          : input.guestId !== undefined
+            ? [input.guestId]
+            : [];
+      if (!includeMember && guestIds.length === 0) return 0;
+      const scopeClauses = [
+        ...(includeMember ? [isNull(ledgerEntry.guestId)] : []),
+        ...(guestIds.length > 0 ? [inArray(ledgerEntry.guestId, guestIds)] : []),
+      ];
+      scopeFilter = scopeClauses.length === 1 ? scopeClauses[0] : or(...scopeClauses);
+    }
     unreversed = await tx
       .select({
         id: ledgerEntry.id,
@@ -207,7 +223,7 @@ export async function reverseMemberEventCharges(
           eq(ledgerEntry.eventId, input.eventId),
           eq(ledgerEntry.memberId, input.memberId),
           eq(ledgerEntry.kind, "charge"),
-          input.guestId ? eq(ledgerEntry.guestId, input.guestId) : undefined,
+          scopeFilter,
           notExists(
             tx
               .select({ id: reversal.id })

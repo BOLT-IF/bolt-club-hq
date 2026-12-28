@@ -723,15 +723,17 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     await send("PUT", `/events/${ev2.id}/rsvp`, early.clerkUserId, { body: { guests: [] } });
     clock.advance(1_000);
     await send("PUT", `/events/${ev2.id}/rsvp`, waived.clerkUserId, { body: { guests: [] } });
-    clock.set(at(25));
+    clock.set(at(29));
     await closeEvent(t.db, clock, ev2.id);
     // Pay ev's 55 kr balance first so a second 30 kr waiver covers ev2's 85 kr charge.
+    clock.advance(1_000);
     await ledger.recordPayment({
       memberId: waived.id,
       amountSek: 55,
       actor: { ...admin, seriesIds: [] },
       idempotencyKey: "pay-ev-before-ev2",
     });
+    clock.advance(1_000);
     await ledger.adjust({
       memberId: waived.id,
       amountSek: -30,
@@ -818,5 +820,51 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
       activeChargeReused: false,
     });
     expect(afterFreeCancel?.firstLateCancelledAt?.toISOString()).toBe(at(26).toISOString());
+  });
+
+  it("Legacy capacity-override member bump leaves an unrefilled late-cancelled guest charge intact", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const carol = await makeMember(t.db, { displayName: "Carol" });
+    const alice = await makeMember(t.db, { displayName: "Alice" });
+    const ev = await seedSeriesEvent(admin.id, {
+      bookingPolicy: "legacy",
+      capacity: 3,
+      maxGuestsPerMember: 1,
+      startsAt: at(72),
+      endsAt: at(74),
+    });
+
+    await send("PUT", `/events/${ev.id}/rsvp`, carol.clerkUserId, { body: { guests: [] } });
+    clock.set(at(2));
+    await send("PUT", `/events/${ev.id}/rsvp`, alice.clerkUserId, { body: { guests: ["G1"] } });
+    clock.set(at(25));
+    await closeEvent(t.db, clock, ev.id);
+
+    const [aliceRsvp] = await t.db
+      .select()
+      .from(rsvp)
+      .where(and(eq(rsvp.eventId, ev.id), eq(rsvp.memberId, alice.id)));
+    const [g1] = await t.db.select().from(guest).where(eq(guest.rsvpId, aliceRsvp!.id));
+    expect(g1?.status).toBe("confirmed");
+
+    // G1 late-cancels (2/3 confirmed, 1 free spot -> G1's 85 kr is retained and unrefilled).
+    clock.set(at(70));
+    expect(
+      (
+        await send("POST", `/events/${ev.id}/rsvp/late-cancel`, alice.clerkUserId, {
+          body: { guestId: g1!.id },
+        })
+      ).status,
+    ).toBe(200);
+    const ledger = createLedgerService({ db: t.db, clock });
+    expect(await ledger.balance(alice.id)).toBe(170);
+
+    // Override capacity 3 -> 1 bumps Alice (later requestedAt than Carol). Only Alice's own 85 kr reverses.
+    const cut = await send("PATCH", `/events/${ev.id}/capacity`, admin.clerkUserId, {
+      body: { capacity: 1, override: true },
+    });
+    expect(cut.status).toBe(200);
+    expect(await ledger.balance(alice.id)).toBe(85);
+    expect(await ledger.balance(carol.id)).toBe(85);
   });
 });

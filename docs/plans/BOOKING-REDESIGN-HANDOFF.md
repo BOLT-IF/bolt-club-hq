@@ -16,7 +16,7 @@
 | S14.1 Owns contract (`capacity.ts`, `deps.ts`) | `chore/s14.1-owns-contract` | #267 | `4aba565` | **MERGED** |
 | **S14.1** — Allocation, money, cancellations & passes (`A03, A07–A10`) | `story/s14.1-booking-money` | #268 | `8dd5b57` | **MERGED** |
 | S14.2 Owns contract (`capacity.ts`, `organizer.ts`, 4 v2 test files) | `chore/s14.2-owns-contract` | #269 | `69d1162` | **MERGED** |
-| **S14.2** — Waitlist, offer claims & action safety (`A04–A06`) | `story/s14.2-waitlist-offers` | *(not opened yet)* | `22f7258` + 7 dirty files | **IN PROGRESS (Round 1 fixes edited locally, uncommitted)** |
+| **S14.2** — Waitlist, offer claims & action safety (`A04–A06`) | `story/s14.2-waitlist-offers` | *(not opened yet)* | `c9d81d3` (clean, all checks green) | **READY FOR ROUND 2 REVIEW & PR** |
 | **S14.3** — Captain roster, removals & capacity (`A11`) | *(not started)* | — | — | **NOT STARTED** |
 | **S14.4** — Member RSVP card, History & comms (`A02, A12`) | *(not started)* | — | — | **NOT STARTED** |
 | **Gate A** — Independent adversarial review (§5.3–§5.4) | *(not started)* | — | — | **NOT STARTED** |
@@ -30,19 +30,10 @@
 **Worktree:** `/home/ashok/devd/bolt-club-hq.story-s14.2-waitlist-offers`  
 **Branch:** `story/s14.2-waitlist-offers` (currently based on `087874f`, NOT yet re-anchored onto merged `origin/main` `69d1162`)
 
-### Existing commits on `story/s14.2-waitlist-offers`
+### Existing commits on `story/s14.2-waitlist-offers` (clean working tree)
 - `f290d35` — `test(s14.2): add failing waitlist, offer reconciliation and concurrency race tests` (confirmed failing red before implementation)
 - `22f7258` — `feat(s14.2): implement shared paid offer reconciliation, explicit booking actions and durable retry safety` (15/15 new race & offer tests green; `typecheck`, `lint`, `build`, `check-migrations`, `check-owns` green; `toRsvpView` omits null keys to keep `routes.db.test.ts` green)
-
-### Uncommitted working-tree edits (Round 1 `ponytail-review` fixes)
-An engineer subagent (`cf052867-c6c6-4d27-a46b-e5ebd04b8ef6`) was applying all 8 Round 1 review findings and running tests when handoff was requested. **Modified files (check `git diff` and verify tests before committing):**
-- `src/worker/rsvp/claim.ts`
-- `src/worker/rsvp/close-v2.db.test.ts`
-- `src/worker/rsvp/offers.db.test.ts`
-- `src/worker/rsvp/offers.ts`
-- `src/worker/rsvp/organizer.ts`
-- `src/worker/rsvp/postclose.ts`
-- `src/worker/rsvp/refill-v2.db.test.ts`
+- `c9d81d3` — `fix(s14.2): address ponytail review findings` (7 files changed, `+475/-142`; **all 8 Round 1 findings fixed and verified**: `typecheck` 0 errors, `lint` clean, `build` clean, **10/10 DB suites / 123/123 tests passed** across `offers`, `refill-v2`, `close-v2`, `eventchange-v2`, `passes-v2`, `routes`, `postclose`, `claim`, `capacity`, `organizer`; `check-migrations.sh` 17 migrations, `check-owns.sh` 17 entries)
 
 ### The 8 Round 1 `ponytail-review` findings that must be confirmed fixed
 1. **Must fix:** Require `offerId` and `expectedFeeSek` on `v2` `claimSpot` (`400 invalid_body` when omitted; `409 stale_action` when mismatched), and require explicit `action` (`"join" | "waitlist_join" | "guest_edit"`) on `v2` `putLateRsvp` plus `expectedFeeSek` on `action: "join"`. Keep `legacy` optional. Verify all `v2` calls across `refill-v2`, `close-v2`, `eventchange-v2`, `passes-v2`, and `offers.db.test.ts`.
@@ -57,20 +48,13 @@ An engineer subagent (`cf052867-c6c6-4d27-a46b-e5ebd04b8ef6`) was applying all 8
 8. **Nice to have:** Omit null `offerId` / `firstLateCancelledAt` keys in `hydrateBookingActionResponse` (`offers.ts`) so replayed JSON matches `toRsvpView`.
 
 ### Immediate steps to finish `S14.2`
-1. In `/home/ashok/devd/bolt-club-hq.story-s14.2-waitlist-offers`, inspect `git status` and `git diff` against the 8 items above (finish any incomplete edit if the previous subagent stopped mid-way).
-2. Run verification against `bolt-club-pg18`:
-   - `npm run typecheck && npm run lint && npm run build`
-   - `DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/club_test npx vitest run --project db src/worker/rsvp/offers.db.test.ts src/worker/rsvp/refill-v2.db.test.ts src/worker/rsvp/close-v2.db.test.ts src/worker/rsvp/eventchange-v2.db.test.ts src/worker/passes/passes-v2.db.test.ts src/worker/rsvp/routes.db.test.ts src/worker/rsvp/postclose.db.test.ts src/worker/rsvp/claim.db.test.ts src/worker/rsvp/capacity.db.test.ts src/worker/rsvp/organizer.db.test.ts`
-   - Also run full `--project domain --testTimeout=15000`, `--project worker`, `--project ui --testTimeout=15000` (if `draw.test.ts` or `media.test.ts` times out under parallel CPU load, rerun solo with higher `--testTimeout`).
-   - `bash scripts/ci/check-migrations.sh db/migrations`
-3. Commit the review fixes: `git -c commit.gpgsign=false commit -m "fix(s14.2): address ponytail review findings"`.
-4. Run a fresh **Round 2 `ponytail-review`** (`Verdict: Ship.`) reading the diff + connected callers.
-5. Re-anchor `story/s14.2-waitlist-offers` cleanly onto `origin/main` (`69d1162` — since #268 & #269 are already merged):
+1. Run a fresh **Round 2 `ponytail-review`** (`Verdict: Ship.`) on commit `c9d81d3` (and full diff `087874f..c9d81d3`) in `/home/ashok/devd/bolt-club-hq.story-s14.2-waitlist-offers`.
+2. Re-anchor `story/s14.2-waitlist-offers` cleanly onto `origin/main` (`69d1162` — since #268 & #269 are already merged):
    - `git fetch origin main`
    - `git reset --hard origin/main`
-   - `git -c commit.gpgsign=false cherry-pick <red-sha> <green-sha> <fix-sha>`
+   - `git -c commit.gpgsign=false cherry-pick f290d35 22f7258 c9d81d3`
    - Verify `git diff --name-only origin/main..HEAD > /tmp/s14.2-main-changed.txt && bash scripts/ci/check-owns.sh docs/STORIES.md S14.2 /tmp/s14.2-main-changed.txt` exits 0.
-6. Push (`git push -u origin story/s14.2-waitlist-offers`) and open PR targeting **`main`** (`gh pr create`) with summary, all 10 concurrency races checked off, verification numbers, and 2-round `ponytail-review` summary.
+3. Push (`git push -u origin story/s14.2-waitlist-offers`) and open PR targeting **`main`** (`gh pr create`) with summary, all 10 concurrency races checked off, verification numbers (`10/10` DB suites / `123/123` tests after `c9d81d3`), and 2-round `ponytail-review` summary.
 
 ---
 
@@ -83,7 +67,7 @@ An engineer subagent (`cf052867-c6c6-4d27-a46b-e5ebd04b8ef6`) was applying all 8
   - `/home/ashok/devd/bolt-club-hq.chore-s14.1-owns-contract` (`chore/s14.1-owns-contract`, merged)
   - `/home/ashok/devd/bolt-club-hq.story-s14.1-booking-money` (`story/s14.1-booking-money`, merged)
   - `/home/ashok/devd/bolt-club-hq.chore-s14.2-owns-contract` (`chore/s14.2-owns-contract`, merged)
-  - `/home/ashok/devd/bolt-club-hq.story-s14.2-waitlist-offers` (`story/s14.2-waitlist-offers`, **in progress**)
+  - `/home/ashok/devd/bolt-club-hq.story-s14.2-waitlist-offers` (`story/s14.2-waitlist-offers`, `c9d81d3`, **ready for Round 2 review & PR**)
   - `/home/ashok/devd/bolt-club-hq.docs-handoff` (`docs/booking-redesign-handoff`, this handoff doc)
 - **Fast `node_modules` for new worktrees:** `cp -al /home/ashok/devd/bolt-club-hq.story-s14.1-booking-money/node_modules <new-worktree>/node_modules` (instant hardlink copy on same filesystem).
 - **Local PostgreSQL 18 via Podman (no Docker installed):**
@@ -166,5 +150,5 @@ Hard rules:
 - One story at a time, tests first, strict `check-owns.sh` compliance, push & open PRs targeting `main`.
 - Run independent `ponytail-review` until `Verdict: Ship.` on every story; for UI stories (`S14.3`, `S14.4`), also run `design-taste-frontend` + live browser visual checks with `320px`/`375×667`/desktop screenshots attached to the PR.
 
-Start by inspecting `/home/ashok/devd/bolt-club-hq.story-s14.2-waitlist-offers` (where `S14.2` Round 1 review fixes are currently uncommitted across 7 files), verify all 8 Round 1 findings are fixed and tests pass, commit, get Round 2 `ponytail-review` (`Verdict: Ship.`), re-anchor onto `origin/main` (`69d1162` — PRs #268 and #269 are already merged), push, and open the `S14.2` PR against `main`. Then execute `S14.3` → `S14.4` → Gate A adversarial review, and stop before Release B/C for evaluation.
+Start in `/home/ashok/devd/bolt-club-hq.story-s14.2-waitlist-offers`, where `S14.2` is cleanly committed at `c9d81d3` (`f290d35` → `22f7258` → `c9d81d3`) with all 8 Round 1 review findings fixed and all 10 affected DB suites (`123/123` tests), `typecheck`, `lint`, `build`, `check-migrations`, and `check-owns` green. Run a fresh Round 2 `ponytail-review` (`Verdict: Ship.`), re-anchor onto `origin/main` (`69d1162` — PRs #268 and #269 are already merged), push, and open the `S14.2` PR against `main`. Then execute `S14.3` → `S14.4` → Gate A adversarial review, and stop before Release B/C for evaluation.
 ```

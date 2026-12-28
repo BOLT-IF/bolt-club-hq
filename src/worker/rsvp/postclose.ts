@@ -15,7 +15,6 @@ import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
 import type { Db, Tx } from "../core/db/client";
 import { publishEvent } from "../core/events";
-import { idempotent } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { PrepaidPort } from "../core/ports";
 import { canAccessEvent } from "../events/audience";
@@ -36,7 +35,10 @@ import {
   toRsvpView,
 } from "./model";
 import {
+  bookingIdempotent,
   buildBookingActionKey,
+  canBookSeat,
+  lockBookingEvent,
   checkBookingContract,
   computeSeatFeeSek,
   countEligibleQueue,
@@ -357,6 +359,7 @@ export async function runPromotionAndRefill(
 
 type PostCloseError =
   | "not_found"
+  | "not_eligible"
   | "invalid_body"
   | "rsvp_not_closed"
   | "rsvp_cutoff_frozen"
@@ -387,19 +390,21 @@ export async function putLateRsvp(
   },
 ): Promise<PostCloseResult> {
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
-  const now = clock.now();
 
   return db.transaction(async (tx) => {
-    const [e] = await tx.select().from(event).where(eq(event.id, input.eventId)).for("update");
+    const e = await lockBookingEvent(tx, input.eventId);
     if (!e) return { ok: false, error: "not_found" } as const;
     const isV2 = resolveEventBookingPolicy(e) === "v2";
     if (isV2) {
       const replayed = await replayBookingAction(tx, input.bookingAction);
       if (replayed) return replayed;
+      if (!(await canBookSeat(tx, e, input.memberId)))
+        return { ok: false, error: "not_eligible" } as const;
       if (!input.action || (input.action === "join" && input.expectedFeeSek === undefined)) {
         return { ok: false, error: "invalid_body" } as const;
       }
     }
+    const now = clock.now();
     if (e.status === "cancelled" || e.status === "completed" || e.startsAt <= now) {
       return { ok: false, error: "event_ended" } as const;
     }
@@ -465,6 +470,10 @@ export async function putLateRsvp(
         }
         canImmediateConfirm = false;
       } else if (input.action === "guest_edit") {
+        // Removing a seat requires a guest-specific leave or cancellation.
+        if (before && input.guests.length < before.guests.length) {
+          return { ok: false, error: "stale_action", reason: "status_changed" } as const;
+        }
         canImmediateConfirm = false;
       } else if (input.action === "join") {
         if (existing?.status === "confirmed") {
@@ -545,7 +554,9 @@ export async function putLateRsvp(
         row.memberId,
         row.tier,
         null,
-        `${row.id}:${String(now.getTime())}`,
+        isV2 && input.bookingAction
+          ? `${row.id}:join:${input.bookingAction.idempotencyKey}`
+          : `${row.id}:${String(now.getTime())}`,
         { skipIfAlreadyCharged: true, prepaid },
       );
       chargedSek = chargeRes.reused || !chargeRes.entryId ? 0 : eventSeatFeeSek(e);
@@ -639,7 +650,6 @@ export async function lateCancelRsvp(
   },
 ): Promise<PostCloseResult> {
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
-  const now = clock.now();
 
   return db.transaction(async (tx) => {
     const [e] = await tx.select().from(event).where(eq(event.id, input.eventId)).for("update");
@@ -648,7 +658,11 @@ export async function lateCancelRsvp(
     if (isV2) {
       const replayed = await replayBookingAction(tx, input.bookingAction);
       if (replayed) return replayed;
+      // Membership exit calls directly without an HTTP action.
+      if (input.bookingAction && !input.action)
+        return { ok: false, error: "invalid_body" } as const;
     }
+    const now = clock.now();
     if (e.status === "cancelled" || e.status === "completed" || e.startsAt <= now) {
       return { ok: false, error: "event_ended" } as const;
     }
@@ -675,7 +689,10 @@ export async function lateCancelRsvp(
           actualStatus: target.status,
         } as const;
       }
-      if (input.expectedStatus !== undefined && target.status !== input.expectedStatus) {
+      if (
+        (isV2 && input.action === "late_cancel" && target.status !== "confirmed") ||
+        (input.expectedStatus !== undefined && target.status !== input.expectedStatus)
+      ) {
         return {
           ok: false,
           error: "stale_action",
@@ -717,7 +734,10 @@ export async function lateCancelRsvp(
         actualStatus: row.status,
       } as const;
     }
-    if (input.expectedStatus !== undefined && row.status !== input.expectedStatus) {
+    if (
+      (isV2 && input.action === "late_cancel" && row.status !== "confirmed") ||
+      (input.expectedStatus !== undefined && row.status !== input.expectedStatus)
+    ) {
       return {
         ok: false,
         error: "stale_action",
@@ -861,33 +881,43 @@ export default new Hono<AppEnv>()
       contactNames,
     });
   })
-  .put(LATE_PATH, requireGuard("member"), idempotent(`PUT /api/v1${LATE_PATH}`), async (c) => {
-    const rawBody: unknown = await c.req.json().catch(() => ({}));
-    const parsed = parseLateBody(rawBody);
-    if (!parsed) return c.json({ error: "invalid_body" }, 400);
-    const eventId = c.req.param("id");
-    const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
-    if (e && !(await canAccessEvent(c.var.db, requireActor(c), e))) {
-      return c.json({ error: "not_eligible" }, 403);
-    }
-    const contractErr = checkBookingContract(c, e);
-    if (contractErr) return contractErr;
-    const bookingAction = await buildBookingActionKey(c, eventId, parsed.action ?? "join", rawBody);
-    const result = await putLateRsvp(c.var.db, c.var.clock, rsvpDeps().prepaid(c.var.db), {
-      eventId,
-      memberId: actorId(c),
-      guests: parsed.guests,
-      ...(parsed.action !== undefined ? { action: parsed.action } : {}),
-      ...(parsed.expectedFeeSek !== undefined ? { expectedFeeSek: parsed.expectedFeeSek } : {}),
-      ...(parsed.expectedStatus !== undefined ? { expectedStatus: parsed.expectedStatus } : {}),
-      ...(bookingAction ? { bookingAction } : {}),
-    });
-    return reply(c, result);
-  })
+  .put(
+    LATE_PATH,
+    requireGuard("member"),
+    bookingIdempotent(`PUT /api/v1${LATE_PATH}`),
+    async (c) => {
+      const rawBody: unknown = await c.req.json().catch(() => ({}));
+      const parsed = parseLateBody(rawBody);
+      if (!parsed) return c.json({ error: "invalid_body" }, 400);
+      const eventId = c.req.param("id");
+      const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
+      if (e && !(await canAccessEvent(c.var.db, requireActor(c), e))) {
+        return c.json({ error: "not_eligible" }, 403);
+      }
+      const contractErr = checkBookingContract(c, e);
+      if (contractErr) return contractErr;
+      const bookingAction = await buildBookingActionKey(
+        c,
+        eventId,
+        parsed.action ?? "join",
+        rawBody,
+      );
+      const result = await putLateRsvp(c.var.db, c.var.clock, rsvpDeps().prepaid(c.var.db), {
+        eventId,
+        memberId: actorId(c),
+        guests: parsed.guests,
+        ...(parsed.action !== undefined ? { action: parsed.action } : {}),
+        ...(parsed.expectedFeeSek !== undefined ? { expectedFeeSek: parsed.expectedFeeSek } : {}),
+        ...(parsed.expectedStatus !== undefined ? { expectedStatus: parsed.expectedStatus } : {}),
+        ...(bookingAction ? { bookingAction } : {}),
+      });
+      return reply(c, result);
+    },
+  )
   .post(
     CANCEL_PATH,
     requireGuard("member"),
-    idempotent(`POST /api/v1${CANCEL_PATH}`),
+    bookingIdempotent(`POST /api/v1${CANCEL_PATH}`),
     async (c) => {
       const rawBody: unknown = await c.req.json().catch(() => ({}));
       const parsed = parseCancelBody(rawBody);

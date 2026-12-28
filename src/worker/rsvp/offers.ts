@@ -1,13 +1,14 @@
 import { and, eq, inArray } from "drizzle-orm";
-import type { Context } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
 
-import { guest, rsvp } from "../../../db/schema";
+import { event, guest, member, rsvp, series } from "../../../db/schema";
 import type { Roster } from "../../domain/allocation";
 import type { Clock } from "../core/clock";
 import type { Tx } from "../core/db/client";
-import { SKIP_IDEMPOTENCY_STORE_HEADER } from "../core/idempotency";
+import { idempotent, SKIP_IDEMPOTENCY_STORE_HEADER } from "../core/idempotency";
 import { requireActor } from "../core/permissions";
 import type { PrepaidPort } from "../core/ports";
+import { canAccessEvent } from "../events/audience";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import {
@@ -57,6 +58,27 @@ export interface StoredBookingSnapshot {
     }>;
   };
   readonly chargedSek?: number;
+}
+
+// Pass issuance and revocation lock the series for update. Share that lock
+// before taking the event lock so coverage cannot change between quote and charge.
+export async function lockBookingEvent(tx: Tx, eventId: string) {
+  await tx
+    .select({ id: series.id })
+    .from(series)
+    .innerJoin(event, eq(event.seriesId, series.id))
+    .where(and(eq(event.id, eventId), eq(event.bookingPolicy, "v2")))
+    .for("share", { of: series });
+  const [locked] = await tx.select().from(event).where(eq(event.id, eventId)).for("update");
+  return locked;
+}
+
+export async function canBookSeat(tx: Tx, e: EventRow, memberId: string) {
+  const [actor] = await tx
+    .select({ id: member.id, role: member.role, status: member.status })
+    .from(member)
+    .where(eq(member.id, memberId));
+  return actor && canAccessEvent(tx, { ...actor, seriesIds: [] }, e);
 }
 
 function confirmedHostSet(roster: Roster): Set<string> {
@@ -286,6 +308,28 @@ export function checkBookingContract(
   return c.json(check.body, check.status);
 }
 
+/** A worker can stop after the booking commits but before the HTTP cache
+ * records its response. Only replay a committed match, never rerun the write. */
+export function bookingIdempotent(route: string): MiddlewareHandler<AppEnv> {
+  const guard = idempotent(route);
+  return async (c, next) => {
+    const response = await guard(c, next);
+    if (!response || response.status !== 409) return response;
+    const conflict = await response.clone().json<{ error?: string }>();
+    if (conflict.error !== "idempotency_key_in_progress") return response;
+
+    const eventId = c.req.param("id");
+    if (!eventId) return response;
+    const body = await c.req.json<{ action?: BookingActionKind }>().catch(() => null);
+    if (!body) return response;
+    const key = await buildBookingActionKey(c, eventId, body.action ?? "claim", body);
+    const replay = await c.var.db.transaction((tx) => replayBookingAction(tx, key));
+    if (!replay?.ok) return response;
+    c.header("Idempotent-Replayed", "true");
+    return c.json(replay.body, replay.statusCode as 200);
+  };
+}
+
 /** Builds a durable `booking_action` lookup key from the request's `Idempotency-Key` header. */
 export async function buildBookingActionKey(
   c: Context<AppEnv>,
@@ -428,6 +472,7 @@ export function replyBookingResult(c: Context<AppEnv>, result: BookingRouteResul
   }
   if (result.error === "invalid_body") return c.json({ error: "invalid_body" }, 400);
   if (result.error === "guest_limit") return c.json({ error: "guest_limit", max: result.max }, 400);
+  if (result.error === "not_eligible") return c.json({ error: result.error }, 403);
   if (result.error === "not_found") return c.json({ error: "not_found" }, 404);
   return c.json({ error: result.error }, 409);
 }

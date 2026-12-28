@@ -7,7 +7,6 @@ import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
 import type { Db, Tx } from "../core/db/client";
 import { publishEvent } from "../core/events";
-import { idempotent } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { PrepaidPort } from "../core/ports";
 import { canAccessEvent } from "../events/audience";
@@ -18,7 +17,10 @@ import { recordBookingAction, type BookingActionKey } from "./contracts";
 import { rsvpDeps } from "./deps";
 import { toRsvpView, type EventRow, type GuestRow, type RsvpStatus, type RsvpView } from "./model";
 import {
+  bookingIdempotent,
   buildBookingActionKey,
+  canBookSeat,
+  lockBookingEvent,
   checkBookingContract,
   computeSeatFeeSek,
   reconcilePaidOffers,
@@ -143,6 +145,7 @@ async function clearRemainingOffersIfFull(
 
 export type ClaimError =
   | "not_found"
+  | "not_eligible"
   | "invalid_body"
   | "event_ended"
   | "rsvp_not_closed"
@@ -176,19 +179,21 @@ export async function claimSpot(
   },
 ): Promise<ClaimSpotResult> {
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
-  const now = clock.now();
 
   return db.transaction(async (tx) => {
-    const [e] = await tx.select().from(event).where(eq(event.id, input.eventId)).for("update");
+    const e = await lockBookingEvent(tx, input.eventId);
     if (!e) return { ok: false, error: "not_found" } as const;
     const isV2 = resolveEventBookingPolicy(e) === "v2";
     if (isV2) {
       const replayed = await replayBookingAction(tx, input.bookingAction);
       if (replayed) return replayed;
+      if (!(await canBookSeat(tx, e, input.memberId)))
+        return { ok: false, error: "not_eligible" } as const;
       if (input.offerId === undefined || input.expectedFeeSek === undefined) {
         return { ok: false, error: "invalid_body" } as const;
       }
     }
+    const now = clock.now();
     if (e.status === "cancelled" || e.status === "completed" || e.startsAt <= now) {
       return { ok: false, error: "event_ended" } as const;
     }
@@ -389,28 +394,33 @@ export async function claimSpot(
 
 export default new Hono<AppEnv>()
   .use(CLAIM_PATH, contextMiddleware())
-  .post(CLAIM_PATH, requireGuard("member"), idempotent(`POST /api/v1${CLAIM_PATH}`), async (c) => {
-    const rawBody: unknown = await c.req.json().catch(() => ({}));
-    const parsed = parseClaimBody(rawBody);
-    if (!parsed) return c.json({ error: "invalid_body" }, 400);
-    const eventId = c.req.param("id");
-    const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
-    if (e && !(await canAccessEvent(c.var.db, requireActor(c), e))) {
-      return c.json({ error: "not_eligible" }, 403);
-    }
-    const contractErr = checkBookingContract(c, e);
-    if (contractErr) return contractErr;
-    const bookingAction = await buildBookingActionKey(c, eventId, "claim", rawBody);
+  .post(
+    CLAIM_PATH,
+    requireGuard("member"),
+    bookingIdempotent(`POST /api/v1${CLAIM_PATH}`),
+    async (c) => {
+      const rawBody: unknown = await c.req.json().catch(() => ({}));
+      const parsed = parseClaimBody(rawBody);
+      if (!parsed) return c.json({ error: "invalid_body" }, 400);
+      const eventId = c.req.param("id");
+      const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
+      if (e && !(await canAccessEvent(c.var.db, requireActor(c), e))) {
+        return c.json({ error: "not_eligible" }, 403);
+      }
+      const contractErr = checkBookingContract(c, e);
+      if (contractErr) return contractErr;
+      const bookingAction = await buildBookingActionKey(c, eventId, "claim", rawBody);
 
-    const result = await claimSpot(c.var.db, c.var.clock, {
-      eventId,
-      memberId: actorId(c),
-      prepaid: rsvpDeps().prepaid(c.var.db),
-      ...(parsed.guestId ? { guestId: parsed.guestId } : {}),
-      ...(parsed.offerId !== undefined ? { offerId: parsed.offerId } : {}),
-      ...(parsed.expectedFeeSek !== undefined ? { expectedFeeSek: parsed.expectedFeeSek } : {}),
-      ...(bookingAction ? { bookingAction } : {}),
-    });
+      const result = await claimSpot(c.var.db, c.var.clock, {
+        eventId,
+        memberId: actorId(c),
+        prepaid: rsvpDeps().prepaid(c.var.db),
+        ...(parsed.guestId ? { guestId: parsed.guestId } : {}),
+        ...(parsed.offerId !== undefined ? { offerId: parsed.offerId } : {}),
+        ...(parsed.expectedFeeSek !== undefined ? { expectedFeeSek: parsed.expectedFeeSek } : {}),
+        ...(bookingAction ? { bookingAction } : {}),
+      });
 
-    return replyBookingResult(c, result);
-  });
+      return replyBookingResult(c, result);
+    },
+  );

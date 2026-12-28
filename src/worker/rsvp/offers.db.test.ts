@@ -275,17 +275,15 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     const admin = await makeMember(t.db, { role: "admin" });
     const player = await makeMember(t.db);
     const ev = await seedSeriesEvent(admin.id);
-    await t.db
-      .insert(pass)
-      .values({
-        id: "pas_race",
-        memberId: player.id,
-        seriesId: "ser_1",
-        priceCharged: 1000,
-        eventsCovered: 5,
-        status: "active",
-        purchasedAt: new Date(T_SETUP),
-      });
+    await t.db.insert(pass).values({
+      id: "pas_race",
+      memberId: player.id,
+      seriesId: "ser_1",
+      priceCharged: 1000,
+      eventsCovered: 5,
+      status: "active",
+      purchasedAt: new Date(T_SETUP),
+    });
     clock.set(new Date(T_CLOSE));
     await closeEvent(t.db, clock, ev.id);
     await send("PUT", `/events/${ev.id}/rsvp/late`, player, { body: { action: "waitlist_join" } });
@@ -751,6 +749,20 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
       body: guestClaimBody,
     });
     expect(guestClaim1.status).toBe(200);
+
+    // A worker can stop after COMMIT but before the middleware caches the response.
+    clock.set(new Date(T_1801));
+    await t.db
+      .update(idempotencyRecord)
+      .set({ responseBody: null, responseStatus: null })
+      .where(eq(idempotencyRecord.key, "claim-1759-guest"));
+    const interrupted = await send("POST", `/events/${ev.id}/claim`, player, {
+      key: "claim-1759-guest",
+      body: guestClaimBody,
+    });
+    expect(interrupted.status).toBe(200);
+    expect(interrupted.headers.get("Idempotent-Replayed")).toBe("true");
+    expect(await interrupted.json()).toEqual(await guestClaim1.json());
 
     // Delete HTTP idempotency_record cache rows to simulate lost response + cache purge.
     await t.db.delete(idempotencyRecord);

@@ -27,7 +27,7 @@ import {
   type RsvpView,
 } from "./model";
 import { runPromotionAndRefill } from "./postclose";
-import { afterSeatsFilled, chargeConfirmedCandidate } from "./refill";
+import { afterSeatsFilled, chargeConfirmedCandidate, isUnsettledTotalEvent } from "./refill";
 
 const ADD_PATH = "/events/:id/roster/add";
 const REMOVE_PATH = "/events/:id/roster/remove";
@@ -119,6 +119,7 @@ export type OrganizerRosterError =
   | "not_found"
   | "forbidden"
   | "event_read_only"
+  | "event_not_settled"
   | "member_not_found"
   | "member_inactive"
   | "not_eligible"
@@ -162,6 +163,9 @@ export async function organizerAddMember(
     const locked = await lockManageableEvent(tx, input.eventId, input.actor, now);
     if (!locked.ok) return locked;
     const e = locked.event;
+    if (e.status === "closed" && isUnsettledTotalEvent(e)) {
+      return { ok: false, error: "event_not_settled" } as const;
+    }
 
     const [target] = await tx.select().from(member).where(eq(member.id, input.memberId));
     if (!target) return { ok: false, error: "member_not_found" } as const;
@@ -241,7 +245,7 @@ export async function organizerAddMember(
         tier,
         null,
         `org-add:${e.id}:${target.id}:${String(now.getTime())}`,
-        { skipIfAlreadyCharged: true },
+        { skipIfAlreadyCharged: true, prepaid },
       );
       await afterSeatsFilled(tx, clock, e, 1);
     }
@@ -310,12 +314,11 @@ export async function organizerRemoveMember(
       const target = currentGuests.find((g) => g.id === input.guestId && isActive(g.status));
       if (!target) return { ok: false, error: "guest_not_found" } as const;
 
-      await tx
-        .update(guest)
-        .set({ status: "cancelled", cancelledAt: now })
-        .where(eq(guest.id, target.id));
-
       if (e.status === "scheduled") {
+        await tx
+          .update(guest)
+          .set({ status: "cancelled", cancelledAt: now, activeChargeEntryId: null })
+          .where(eq(guest.id, target.id));
         if (e.allocationMode === "instant" && target.status === "confirmed") {
           await fillInstant(tx, clock, e, row.id);
         }
@@ -324,8 +327,13 @@ export async function organizerRemoveMember(
           eventId: e.id,
           memberId: input.memberId,
           guestId: target.id,
+          actorId: input.actor.id,
           keyPrefix: "org-remove",
         });
+        await tx
+          .update(guest)
+          .set({ status: "cancelled", cancelledAt: now, activeChargeEntryId: null })
+          .where(eq(guest.id, target.id));
         if (target.status === "confirmed") {
           await runPromotionAndRefill(tx, clock, e, row.id);
         }
@@ -369,30 +377,41 @@ export async function organizerRemoveMember(
       cancelled = await cancelLocked(tx, clock, e, row, "cancel");
     } else {
       const wasConfirmed = row.status === "confirmed";
+      const currentGuests = await guestsOf(tx, row.id);
+      const confirmedGuestIds = currentGuests
+        .filter((g) => isActive(g.status) && g.status === "confirmed")
+        .map((g) => g.id);
+
+      await reverseMemberEventCharges(tx, clock, {
+        eventId: e.id,
+        memberId: input.memberId,
+        seatScope: { includeMember: wasConfirmed, guestIds: confirmedGuestIds },
+        actorId: input.actor.id,
+        keyPrefix: "org-remove",
+      });
+
       const [updated] = await tx
         .update(rsvp)
-        .set({ status: "cancelled", cancelledAt: now })
+        .set({
+          status: "cancelled",
+          cancelledAt: now,
+          activeChargeEntryId: null,
+          activeChargeReused: false,
+        })
         .where(eq(rsvp.id, row.id))
         .returning();
       if (!updated) throw new Error("organizerRemoveMember: update returned no row");
       cancelled = updated;
 
-      const currentGuests = await guestsOf(tx, row.id);
       let freedSpot = wasConfirmed;
       for (const g of currentGuests) {
         if (!isActive(g.status)) continue;
         if (g.status === "confirmed") freedSpot = true;
         await tx
           .update(guest)
-          .set({ status: "cancelled", cancelledAt: now })
+          .set({ status: "cancelled", cancelledAt: now, activeChargeEntryId: null })
           .where(eq(guest.id, g.id));
       }
-
-      await reverseMemberEventCharges(tx, clock, {
-        eventId: e.id,
-        memberId: input.memberId,
-        keyPrefix: "org-remove",
-      });
 
       if (freedSpot) {
         await runPromotionAndRefill(tx, clock, e, cancelled.id);
@@ -443,6 +462,7 @@ function reply(c: Context<AppEnv>, result: OrganizerRosterResult) {
     case "not_eligible":
       return c.json({ error: result.error }, 403);
     case "event_read_only":
+    case "event_not_settled":
     case "member_inactive":
     case "event_full":
       return c.json({ error: result.error }, 409);

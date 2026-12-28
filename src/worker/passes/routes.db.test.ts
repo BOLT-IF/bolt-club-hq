@@ -210,7 +210,8 @@ describe("passes routes (S5.3)", () => {
         priceSek: 51, // round_half_up(101 * 1 / 2)
         remainingEvents: 1,
         totalEvents: 2,
-        termsNotice: "Covers up to 1 session; no refunds; cancelled nights not compensated.",
+        termsNotice:
+          "Covers up to 1 session; no refunds; cancelled nights not compensated. Unpaid passes may be revoked; upcoming RSVPs move to requested at the drop-in rate and already-closed sessions are billed once.",
       });
 
       // Move past the last close: 0 remaining -> not offered.
@@ -422,13 +423,21 @@ describe("passes routes (S5.3)", () => {
       });
       expect(revoked.status).toBe(200);
       expect(revoked.body.pass.status).toBe("revoked");
-      // F-I1-005: event 0's close deadline has passed but its close processing has
-      // not run (lazy close). Its tier-1 RSVP is downgraded too — previously it was
-      // silently kept at tier 1 and the member was never charged at close.
-      expect(revoked.body.downgradedRsvps).toBe(2);
+      // S14.1: event 0's close deadline passed while still unclosed. Revocation resolves
+      // close FIRST (leaving event 0 closed + confirmed tier 1, retro-charged once at 120 kr)
+      // and only downgrades event 1 (still open before close) to requested tier 2.
+      expect(revoked.body.downgradedRsvps).toBe(1);
+      expect(revoked.body.retroChargedRsvps).toBe(1);
+      expect(revoked.body.retroChargedSek).toBe(120);
       const buyerRows = await t.db.select().from(rsvp).where(eq(rsvp.memberId, buyer.id));
-      expect(buyerRows.filter((row) => row.tier === 1)).toHaveLength(0);
-      expect(buyerRows.every((row) => row.status === "requested")).toBe(true);
+      expect(buyerRows.filter((row) => row.eventId === events[0]!.id)[0]).toMatchObject({
+        status: "confirmed",
+        tier: 1,
+      });
+      expect(buyerRows.filter((row) => row.eventId === events[1]!.id)[0]).toMatchObject({
+        status: "requested",
+        tier: 2,
+      });
 
       // Replayed idempotent request returns 200 without duplicating effects.
       const replay = await call(admin, "POST", `/admin/passes/${passId}/revoke`, {
@@ -443,9 +452,10 @@ describe("passes routes (S5.3)", () => {
       expect(second.status).toBe(409);
       expect(second.body.error).toBe("pass_already_revoked");
 
-      // Ledger: pass charge was reversed with reason "revocation"; Spring club fee (85 kr) remains.
+      // Ledger: pass charge was reversed with reason "revocation"; Spring club fee (85 kr)
+      // plus retro-charge for already-closed event 0 (120 kr) remain = 205 kr.
       const ledger = createLedgerService({ db: t.db, clock });
-      expect(await ledger.balance(buyer.id)).toBe(85);
+      expect(await ledger.balance(buyer.id)).toBe(205);
       const entries = await t.db
         .select()
         .from(ledgerEntry)
@@ -456,8 +466,7 @@ describe("passes routes (S5.3)", () => {
       const nextBuy = await call(otherBuyer, "POST", "/passes", { body: { seriesId: "ser_1" } });
       expect(nextBuy.status).toBe(201);
 
-      // Both future RSVPs downgraded to requested tier 2 — including event 0, whose
-      // close deadline passed but whose close processing has not run (F-I1-005).
+      // Event 0 was closed first (confirmed, tier 1, retro-charged once); event 1 was open and downgraded to requested tier 2.
       const [r0] = await t.db
         .select()
         .from(rsvp)
@@ -466,7 +475,7 @@ describe("passes routes (S5.3)", () => {
         .select()
         .from(rsvp)
         .where(and(eq(rsvp.eventId, events[1]!.id), eq(rsvp.memberId, buyer.id)));
-      expect(r0).toMatchObject({ status: "requested", tier: 2, confirmedAt: null });
+      expect(r0).toMatchObject({ status: "confirmed", tier: 1 });
       expect(r1).toMatchObject({ status: "requested", tier: 2, confirmedAt: null });
 
       // New RSVP by revoked member is tier 2 requested.

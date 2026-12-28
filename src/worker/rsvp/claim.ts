@@ -14,7 +14,7 @@ import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { closeDueEvents } from "./close";
 import type { EventRow, GuestRow, RsvpRow, RsvpStatus, RsvpView } from "./model";
-import { afterSeatsFilled, chargeConfirmedCandidate } from "./refill";
+import { afterSeatsFilled, chargeConfirmedCandidate, isUnsettledTotalEvent } from "./refill";
 import { loadRoster } from "./roster";
 
 const CLAIM_PATH = "/events/:id/claim";
@@ -116,6 +116,7 @@ export type ClaimError =
   | "not_found"
   | "event_ended"
   | "rsvp_not_closed"
+  | "event_not_settled"
   | "not_offered"
   | "no_seat"
   | "host_not_confirmed";
@@ -142,6 +143,9 @@ export async function claimSpot(
     }
     if (e.status !== "closed") {
       return { ok: false, error: "rsvp_not_closed" } as const;
+    }
+    if (isUnsettledTotalEvent(e)) {
+      return { ok: false, error: "event_not_settled" } as const;
     }
 
     const [row] = await tx

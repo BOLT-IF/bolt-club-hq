@@ -1,8 +1,17 @@
-import { and, asc, eq, inArray, notExists } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, notExists, or } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { alias } from "drizzle-orm/pg-core";
 
-import { event, guest, ledgerEntry, rsvp, type AdhocFeeMode } from "../../../db/schema";
+import {
+  event,
+  guest,
+  ledgerEntry,
+  rsvp,
+  series,
+  term,
+  type AdhocFeeMode,
+} from "../../../db/schema";
+import { waiverCoverSek } from "../../domain/ledger";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
@@ -16,7 +25,8 @@ import { canManageEvent, eventOgKey, ogSnapshot } from "../events/rules";
 import { createLedgerService } from "../ledger/service";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
-import { closeDueEvents } from "./close";
+import { closeEventLocked } from "./close";
+import { resolveEventBookingPolicy } from "./policy";
 
 const CANCEL_PATH = "/events/:id/cancel";
 const DETAILS_PATH = "/events/:id/details";
@@ -31,9 +41,59 @@ export function isInMaterialChangeWindow(e: { materialChangeAt: Date | null }, n
   );
 }
 
+async function reverseIfNotPartiallyWaived(
+  tx: Tx,
+  clock: Clock,
+  ledger: ReturnType<typeof createLedgerService>,
+  itemizedCache: Map<string, Awaited<ReturnType<typeof ledger.itemize>>>,
+  row: { id: string; memberId: string; amountSek: number },
+  eventId: string,
+  keyPrefix: string,
+  actorId?: string,
+): Promise<"reversed" | "review_needed"> {
+  let itemized = itemizedCache.get(row.memberId);
+  if (!itemized) {
+    itemized = await ledger.itemize(row.memberId);
+    itemizedCache.set(row.memberId, itemized);
+  }
+  const cover = waiverCoverSek(
+    itemized.items.map((i) => i.entry),
+    row.id,
+  );
+  if (cover > 0) {
+    await audit(
+      tx,
+      clock,
+      {
+        actorId: actorId ?? null,
+        action: "ledger.reversal_review_needed",
+        entity: "ledger_entry",
+        entityId: row.id,
+        after: {
+          entryId: row.id,
+          memberId: row.memberId,
+          eventId,
+          amountSek: row.amountSek,
+          waiverCoverSek: cover,
+          reason: "partially_waived_charge",
+        },
+      },
+      crypto.randomUUID(),
+    );
+    return "review_needed";
+  }
+  await ledger.reverse({
+    entryId: row.id,
+    idempotencyKey: `${keyPrefix}:${row.id}`,
+  });
+  return "reversed";
+}
+
 /**
- * Reverses any unreversed charges for a member (or a single guest) on an event.
- * Used by both event cancellation and 24h material-change free cancels.
+ * Reverses unreversed charges for a member (or scoped seats on `v2`) on an event.
+ * On `v2`, reverses only targeted seats' `activeChargeEntryId` (skipping reused member
+ * charges) and clears attribution; never runs a broad member-wide charge query.
+ * Partially waived charges are skipped and audited as `ledger.reversal_review_needed`.
  */
 export async function reverseMemberEventCharges(
   tx: Tx,
@@ -42,39 +102,213 @@ export async function reverseMemberEventCharges(
     eventId: string;
     memberId: string;
     guestId?: string;
+    seatScope?: { includeMember?: boolean; guestIds?: readonly string[] };
+    actorId?: string;
     keyPrefix: string;
   },
 ): Promise<number> {
+  const [e] = await tx.select().from(event).where(eq(event.id, input.eventId));
+  if (!e) return 0;
+
   const reversal = alias(ledgerEntry, "reversal");
-  const unreversed = await tx
-    .select({ id: ledgerEntry.id })
-    .from(ledgerEntry)
-    .where(
-      and(
-        eq(ledgerEntry.eventId, input.eventId),
-        eq(ledgerEntry.memberId, input.memberId),
-        eq(ledgerEntry.kind, "charge"),
-        input.guestId ? eq(ledgerEntry.guestId, input.guestId) : undefined,
-        notExists(
-          tx
-            .select({ id: reversal.id })
-            .from(reversal)
-            .where(eq(reversal.reversesEntryId, ledgerEntry.id)),
+  let unreversed: Array<{ id: string; memberId: string; amountSek: number }>;
+
+  if (resolveEventBookingPolicy(e) === "v2") {
+    const includeMember = input.seatScope?.includeMember === true;
+    const guestIds =
+      input.seatScope?.guestIds !== undefined
+        ? [...new Set(input.seatScope.guestIds)]
+        : input.guestId !== undefined
+          ? [input.guestId]
+          : [];
+    const targetEntryIds: string[] = [];
+
+    if (includeMember) {
+      const [row] = await tx
+        .select({
+          id: rsvp.id,
+          activeChargeEntryId: rsvp.activeChargeEntryId,
+          activeChargeReused: rsvp.activeChargeReused,
+        })
+        .from(rsvp)
+        .where(and(eq(rsvp.eventId, input.eventId), eq(rsvp.memberId, input.memberId)));
+      if (row) {
+        if (row.activeChargeEntryId && !row.activeChargeReused) {
+          targetEntryIds.push(row.activeChargeEntryId);
+        }
+        await tx
+          .update(rsvp)
+          .set({ activeChargeEntryId: null, activeChargeReused: false })
+          .where(eq(rsvp.id, row.id));
+      }
+    }
+
+    if (guestIds.length > 0) {
+      const guestRows = await tx
+        .select({ id: guest.id, activeChargeEntryId: guest.activeChargeEntryId })
+        .from(guest)
+        .innerJoin(rsvp, eq(guest.rsvpId, rsvp.id))
+        .where(
+          and(
+            eq(rsvp.eventId, input.eventId),
+            eq(rsvp.memberId, input.memberId),
+            inArray(guest.id, guestIds),
+          ),
+        );
+      for (const g of guestRows) {
+        if (g.activeChargeEntryId) targetEntryIds.push(g.activeChargeEntryId);
+      }
+      if (guestRows.length > 0) {
+        await tx
+          .update(guest)
+          .set({ activeChargeEntryId: null })
+          .where(
+            inArray(
+              guest.id,
+              guestRows.map((g) => g.id),
+            ),
+          );
+      }
+    }
+
+    if (targetEntryIds.length === 0) return 0;
+    unreversed = await tx
+      .select({
+        id: ledgerEntry.id,
+        memberId: ledgerEntry.memberId,
+        amountSek: ledgerEntry.amountSek,
+      })
+      .from(ledgerEntry)
+      .where(
+        and(
+          inArray(ledgerEntry.id, targetEntryIds),
+          eq(ledgerEntry.eventId, input.eventId),
+          eq(ledgerEntry.memberId, input.memberId),
+          eq(ledgerEntry.kind, "charge"),
+          notExists(
+            tx
+              .select({ id: reversal.id })
+              .from(reversal)
+              .where(eq(reversal.reversesEntryId, ledgerEntry.id)),
+          ),
         ),
-      ),
-    )
-    .orderBy(asc(ledgerEntry.createdAt), asc(ledgerEntry.id));
+      )
+      .orderBy(asc(ledgerEntry.createdAt), asc(ledgerEntry.id));
+  } else {
+    let scopeFilter;
+    if (input.seatScope !== undefined || input.guestId !== undefined) {
+      const includeMember = input.seatScope?.includeMember === true;
+      const guestIds =
+        input.seatScope?.guestIds !== undefined
+          ? [...new Set(input.seatScope.guestIds)]
+          : input.guestId !== undefined
+            ? [input.guestId]
+            : [];
+      if (!includeMember && guestIds.length === 0) return 0;
+      const scopeClauses = [
+        ...(includeMember ? [isNull(ledgerEntry.guestId)] : []),
+        ...(guestIds.length > 0 ? [inArray(ledgerEntry.guestId, guestIds)] : []),
+      ];
+      scopeFilter = scopeClauses.length === 1 ? scopeClauses[0] : or(...scopeClauses);
+    }
+    unreversed = await tx
+      .select({
+        id: ledgerEntry.id,
+        memberId: ledgerEntry.memberId,
+        amountSek: ledgerEntry.amountSek,
+      })
+      .from(ledgerEntry)
+      .where(
+        and(
+          eq(ledgerEntry.eventId, input.eventId),
+          eq(ledgerEntry.memberId, input.memberId),
+          eq(ledgerEntry.kind, "charge"),
+          scopeFilter,
+          notExists(
+            tx
+              .select({ id: reversal.id })
+              .from(reversal)
+              .where(eq(reversal.reversesEntryId, ledgerEntry.id)),
+          ),
+        ),
+      )
+      .orderBy(asc(ledgerEntry.createdAt), asc(ledgerEntry.id));
+  }
 
   if (unreversed.length === 0) return 0;
 
   const ledger = createLedgerService({ db: tx, clock });
+  const itemizedCache = new Map<string, Awaited<ReturnType<typeof ledger.itemize>>>();
+  let reversed = 0;
   for (const row of unreversed) {
-    await ledger.reverse({
-      entryId: row.id,
-      idempotencyKey: `${input.keyPrefix}:${row.id}`,
-    });
+    const outcome = await reverseIfNotPartiallyWaived(
+      tx,
+      clock,
+      ledger,
+      itemizedCache,
+      row,
+      input.eventId,
+      input.keyPrefix,
+      input.actorId,
+    );
+    if (outcome === "reversed") {
+      reversed += 1;
+    }
   }
-  return unreversed.length;
+  return reversed;
+}
+
+/**
+ * Shared commitment-safe edit guard for both `/events/:id/details` and
+ * `/series/:id/occurrences/:eventId` (S14.1).
+ */
+export async function validateCommitmentSafeEdit(
+  tx: Tx,
+  e: typeof event.$inferSelect,
+  next: {
+    adhocFee?: number;
+    adhocFeeMode?: AdhocFeeMode;
+    rsvpCloseAt?: Date;
+  },
+  now: Date,
+): Promise<{ ok: true } | { ok: false; error: "event_closed" | "commitment_protected" }> {
+  const touchesTerms =
+    next.adhocFee !== undefined ||
+    next.adhocFeeMode !== undefined ||
+    next.rsvpCloseAt !== undefined;
+  if (!touchesTerms) return { ok: true };
+
+  if (
+    e.status !== "scheduled" ||
+    e.closedProcessedAt !== null ||
+    e.settledShareSek !== null ||
+    e.rsvpCloseAt <= now
+  ) {
+    return { ok: false, error: "event_closed" };
+  }
+
+  const feeChanged = next.adhocFee !== undefined && next.adhocFee !== e.adhocFee;
+  const modeChanged = next.adhocFeeMode !== undefined && next.adhocFeeMode !== e.adhocFeeMode;
+  const closeEarlier =
+    next.rsvpCloseAt !== undefined && next.rsvpCloseAt.getTime() < e.rsvpCloseAt.getTime();
+  if (!feeChanged && !modeChanged && !closeEarlier) return { ok: true };
+
+  if (e.kind !== "member_oneoff") {
+    const [active] = await tx
+      .select({ id: rsvp.id })
+      .from(rsvp)
+      .where(and(eq(rsvp.eventId, e.id), inArray(rsvp.status, [...ACTIVE_STATUSES])))
+      .limit(1);
+    if (active) {
+      const nextFee = next.adhocFee ?? e.adhocFee;
+      if (modeChanged) return { ok: false, error: "commitment_protected" };
+      if (e.adhocFee > 0 !== nextFee > 0) return { ok: false, error: "commitment_protected" };
+      if (nextFee > e.adhocFee) return { ok: false, error: "commitment_protected" };
+      if (closeEarlier) return { ok: false, error: "commitment_protected" };
+    }
+  }
+
+  return { ok: true };
 }
 
 export type EventChangeResult =
@@ -88,7 +322,8 @@ export type EventChangeResult =
         | "event_cancelled"
         | "event_ended"
         | "event_read_only"
-        | "event_closed";
+        | "event_closed"
+        | "commitment_protected";
     };
 
 async function refreshOg(
@@ -114,10 +349,22 @@ export async function cancelEvent(
   },
 ): Promise<EventChangeResult> {
   const now = clock.now();
+  const [peek] = await db
+    .select({ seriesId: event.seriesId })
+    .from(event)
+    .where(eq(event.id, input.eventId));
+  if (!peek) return { ok: false, error: "not_found" };
 
   const result = await db.transaction(async (tx): Promise<EventChangeResult> => {
+    if (peek.seriesId !== null) {
+      await tx
+        .select({ id: series.id })
+        .from(series)
+        .where(eq(series.id, peek.seriesId))
+        .for("update");
+    }
     const [e] = await tx.select().from(event).where(eq(event.id, input.eventId)).for("update");
-    if (!e) return { ok: false, error: "not_found" };
+    if (!e || e.seriesId !== peek.seriesId) return { ok: false, error: "not_found" };
     if (!canManageEvent(input.actor, e)) return { ok: false, error: "forbidden" };
     if (e.status === "cancelled") return { ok: false, error: "event_cancelled" };
     if (e.status === "completed" || e.endsAt <= now) return { ok: false, error: "event_ended" };
@@ -149,7 +396,11 @@ export async function cancelEvent(
 
     const reversal = alias(ledgerEntry, "reversal");
     const unreversed = await tx
-      .select({ id: ledgerEntry.id, memberId: ledgerEntry.memberId })
+      .select({
+        id: ledgerEntry.id,
+        memberId: ledgerEntry.memberId,
+        amountSek: ledgerEntry.amountSek,
+      })
       .from(ledgerEntry)
       .where(
         and(
@@ -166,11 +417,29 @@ export async function cancelEvent(
       .orderBy(asc(ledgerEntry.createdAt), asc(ledgerEntry.id));
 
     const ledger = createLedgerService({ db: tx, clock });
+    const itemizedCache = new Map<string, Awaited<ReturnType<typeof ledger.itemize>>>();
+    let reversedCount = 0;
+    let reviewNeededCount = 0;
+    const reversedMembers = new Set<string>();
+    const reviewMembers = new Set<string>();
     for (const row of unreversed) {
-      await ledger.reverse({
-        entryId: row.id,
-        idempotencyKey: `event-cancel:${row.id}`,
-      });
+      const outcome = await reverseIfNotPartiallyWaived(
+        tx,
+        clock,
+        ledger,
+        itemizedCache,
+        row,
+        e.id,
+        "event-cancel",
+        input.actor.id,
+      );
+      if (outcome === "reversed") {
+        reversedCount += 1;
+        reversedMembers.add(row.memberId);
+      } else {
+        reviewNeededCount += 1;
+        reviewMembers.add(row.memberId);
+      }
     }
 
     const notifyMemberIds = new Set<string>([
@@ -179,14 +448,21 @@ export async function cancelEvent(
     ]);
     const notify = createNotifyPort({ db: tx, clock });
     for (const memberId of notifyMemberIds) {
+      const hadReversal = reversedMembers.has(memberId);
+      const hadReview = reviewMembers.has(memberId);
+      const body =
+        hadReversal && hadReview
+          ? `${updated.title} has been cancelled. Eligible charges have been reversed and a partially waived charge is queued for admin review.`
+          : hadReview
+            ? `${updated.title} has been cancelled. Your partially waived charge is queued for admin review.`
+            : hadReversal
+              ? `${updated.title} has been cancelled. Any charges have been reversed.`
+              : `${updated.title} has been cancelled.`;
       await notify.notify({
         memberId,
         category: "event_changes",
         title: "Event cancelled",
-        body:
-          unreversed.length > 0
-            ? `${updated.title} has been cancelled. Any charges have been reversed.`
-            : `${updated.title} has been cancelled.`,
+        body,
         link: `/events/${updated.shareSlug}`,
         idempotencyKey: `event-cancel-notify:${updated.id}:${memberId}`,
       });
@@ -201,7 +477,7 @@ export async function cancelEvent(
         entity: "event",
         entityId: updated.id,
         before: { status: e.status },
-        after: { status: "cancelled", reversedCount: unreversed.length },
+        after: { status: "cancelled", reversedCount, reviewNeededCount },
       },
       crypto.randomUUID(),
     );
@@ -299,18 +575,49 @@ export async function updateEventDetails(
     onOgError?: (error: unknown) => void;
   },
 ): Promise<EventChangeResult> {
-  await closeDueEvents(db, clock, { targetEventId: input.eventId });
   const now = clock.now();
+  const [peek] = await db
+    .select({ seriesId: event.seriesId })
+    .from(event)
+    .where(eq(event.id, input.eventId));
+  if (!peek) return { ok: false, error: "not_found" };
 
   const result = await db.transaction(async (tx): Promise<EventChangeResult> => {
-    const [e] = await tx.select().from(event).where(eq(event.id, input.eventId)).for("update");
-    if (!e) return { ok: false, error: "not_found" };
+    if (peek.seriesId !== null) {
+      await tx
+        .select({ id: series.id })
+        .from(series)
+        .where(eq(series.id, peek.seriesId))
+        .for("update");
+    }
+    let [e] = await tx.select().from(event).where(eq(event.id, input.eventId)).for("update");
+    if (!e || e.seriesId !== peek.seriesId) return { ok: false, error: "not_found" };
     if (!canManageEvent(input.actor, e)) return { ok: false, error: "forbidden" };
     if (e.status === "cancelled") return { ok: false, error: "event_cancelled" };
     if (e.status === "completed" || e.endsAt <= now) return { ok: false, error: "event_read_only" };
 
+    if (e.status === "scheduled" && e.closedProcessedAt === null && e.rsvpCloseAt <= now) {
+      let inDraftTerm = false;
+      if (e.seriesId !== null) {
+        const [parentTerm] = await tx
+          .select({ status: term.status })
+          .from(series)
+          .innerJoin(term, eq(series.termId, term.id))
+          .where(eq(series.id, e.seriesId));
+        inDraftTerm = parentTerm?.status === "draft";
+      }
+      if (!inDraftTerm) {
+        const closed = await closeEventLocked(tx, clock, e);
+        if (closed) e = closed;
+      }
+    }
+
     const { patch } = input;
-    if (patch.adhocFee !== undefined || patch.adhocFeeMode !== undefined) {
+    if (
+      patch.adhocFee !== undefined ||
+      patch.adhocFeeMode !== undefined ||
+      patch.rsvpCloseAt !== undefined
+    ) {
       if (e.status !== "scheduled" || e.closedProcessedAt !== null || e.settledShareSek !== null) {
         return { ok: false, error: "event_closed" };
       }
@@ -340,6 +647,18 @@ export async function updateEventDetails(
     if (e.status === "scheduled" && nextRsvpCloseAt > nextStartsAt) {
       return { ok: false, error: "invalid_body" };
     }
+
+    const safe = await validateCommitmentSafeEdit(
+      tx,
+      e,
+      {
+        ...(patch.adhocFee !== undefined ? { adhocFee: patch.adhocFee } : {}),
+        ...(patch.adhocFeeMode !== undefined ? { adhocFeeMode: patch.adhocFeeMode } : {}),
+        ...(patch.rsvpCloseAt !== undefined ? { rsvpCloseAt: patch.rsvpCloseAt } : {}),
+      },
+      now,
+    );
+    if (!safe.ok) return { ok: false, error: safe.error };
 
     const timeChanged =
       (patch.startsAt !== undefined && patch.startsAt.getTime() !== e.startsAt.getTime()) ||

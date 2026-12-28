@@ -4,9 +4,12 @@ import { alias } from "drizzle-orm/pg-core";
 import { guest, ledgerEntry, rsvp } from "../../../db/schema";
 import type { Clock } from "../core/clock";
 import type { Tx } from "../core/db/client";
+import type { PrepaidPort } from "../core/ports";
 import { createLedgerService } from "../ledger/service";
 import { createNotifyPort } from "../notifications/notify";
+import { rsvpDeps } from "./deps";
 import type { EventRow } from "./model";
+import { resolveEventBookingPolicy } from "./policy";
 
 /**
  * Refill engine (WHITEBOX-PLAN-v2 I1 fix, F-I1-003/F-I1-004; council triage 2026-12-02).
@@ -133,6 +136,13 @@ export async function findUnreversedCharge(
   return row;
 }
 
+/** True for a club total-mode event that closed with zero confirmed seats (no settled price). */
+export function isUnsettledTotalEvent(
+  e: Pick<EventRow, "kind" | "adhocFeeMode" | "settledShareSek">,
+): boolean {
+  return e.kind !== "member_oneoff" && e.adhocFeeMode === "total" && e.settledShareSek === null;
+}
+
 /**
  * Per-seat fee charged on a closed event (0 for member one-offs; settled share in total mode).
  */
@@ -144,15 +154,10 @@ export function eventSeatFeeSek(
 }
 
 /**
- * Charge a seat that was just confirmed on a closed event (#137: one copy; it
- * previously existed as capacity.ts + postclose.ts `chargeConfirmedCandidate`
- * and claim.ts `chargeClaimed`, identical except for the guard below).
- *
- * `skipIfAlreadyCharged` — the postclose paths pass true: re-confirming an RSVP
- * that was late_cancelled without being refilled must not double-charge. The
- * capacity and claim paths keep their historical behaviour (no guard); whether
- * the guard would ever fire there is not provably unobservable, so it stays opt-in.
- * `keySuffix` completes the `postclose:<eventId>:` idempotency key.
+ * Charge a seat that was just confirmed on a closed event (#137, S14.1).
+ * On `v2`, always checks live pass coverage on series events, refuses unsettled total-mode
+ * events, reuses any unreversed charge for the same seat (`activeChargeReused = true`), and
+ * stamps `activeChargeEntryId` on the seat.
  */
 export async function chargeConfirmedCandidate(
   tx: Tx,
@@ -162,17 +167,43 @@ export async function chargeConfirmedCandidate(
   tier: number,
   guestId: string | null,
   keySuffix: string,
-  options: { skipIfAlreadyCharged?: boolean } = {},
-): Promise<void> {
+  options: { skipIfAlreadyCharged?: boolean; prepaid?: PrepaidPort } = {},
+): Promise<{ entryId: string | null; reused: boolean }> {
+  const isV2 = resolveEventBookingPolicy(e) === "v2";
+  if (isV2 && isUnsettledTotalEvent(e)) return { entryId: null, reused: false };
   const amountSek = eventSeatFeeSek(e);
-  if (amountSek <= 0) return;
-  if (!guestId && e.kind === "series" && tier === 1) return;
-  if (options.skipIfAlreadyCharged && (await findUnreversedCharge(tx, e.id, memberId, guestId))) {
-    return;
+  if (amountSek <= 0) return { entryId: null, reused: false };
+
+  if (!guestId && e.kind === "series") {
+    if (isV2) {
+      const prepaid = options.prepaid ?? rsvpDeps().prepaid(tx);
+      const covered = await prepaid.isPrepaid({ memberId, eventId: e.id, tx });
+      if (covered) return { entryId: null, reused: false };
+    } else if (tier === 1) {
+      return { entryId: null, reused: false };
+    }
+  }
+
+  if (isV2 || options.skipIfAlreadyCharged) {
+    const existing = await findUnreversedCharge(tx, e.id, memberId, guestId);
+    if (existing) {
+      if (guestId) {
+        await tx
+          .update(guest)
+          .set({ activeChargeEntryId: existing.id })
+          .where(eq(guest.id, guestId));
+      } else {
+        await tx
+          .update(rsvp)
+          .set({ activeChargeEntryId: existing.id, activeChargeReused: true })
+          .where(and(eq(rsvp.eventId, e.id), eq(rsvp.memberId, memberId)));
+      }
+      return { entryId: existing.id, reused: true };
+    }
   }
 
   const ledger = createLedgerService({ db: tx, clock });
-  await ledger.charge({
+  const res = await ledger.charge({
     memberId,
     amountSek,
     reason: guestId ? "guest" : "adhoc",
@@ -180,6 +211,15 @@ export async function chargeConfirmedCandidate(
     ...(guestId ? { guestId } : {}),
     idempotencyKey: `postclose:${e.id}:${keySuffix}`,
   });
+  if (guestId) {
+    await tx.update(guest).set({ activeChargeEntryId: res.entryId }).where(eq(guest.id, guestId));
+  } else {
+    await tx
+      .update(rsvp)
+      .set({ activeChargeEntryId: res.entryId, activeChargeReused: false })
+      .where(and(eq(rsvp.eventId, e.id), eq(rsvp.memberId, memberId)));
+  }
+  return { entryId: res.entryId, reused: false };
 }
 
 /**
@@ -202,6 +242,7 @@ export async function afterSeatsFilled(
   options: { fromCapacityRaise?: boolean } = {},
 ): Promise<void> {
   if (seatsFilled <= 0) return;
+  if (resolveEventBookingPolicy(e) === "v2") return;
   let candidates = await loadCandidates(tx, e.id);
   if (options.fromCapacityRaise) {
     candidates = candidates.filter((c) =>

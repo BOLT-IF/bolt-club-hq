@@ -822,7 +822,7 @@ S14.0 contracts & rollout
 
 ### S14.4 Member RSVP experience, History and communication · L
 - **Depends on:** S14.0 (integrates against S14.1–S14.3) · **Acceptance:** `A02, A12`
-- **Owns:** `src/app/components/rsvp/`, `src/app/routes/events/`, `src/app/routes/home/`, `src/app/routes/inbox/`, `src/app/routes/share/`, `src/app/routes/me/attendance/`, `src/app/routes/settings/`, `src/app/routes/money/passes/`, `src/worker/attendance/me*`, `src/worker/share/`, `docs/PUSH_NOTIFICATIONS.md`, `docs/PLAN.md`, `docs/STATUS.md`, `docs/plans/BOLT-delivery-checks-v3.md`
+- **Owns:** `src/app/components/rsvp/`, `src/app/routes/events/`, `src/app/routes/home/`, `src/app/routes/inbox/`, `src/app/routes/share/`, `src/app/routes/join/`, `src/app/routes/me/attendance/`, `src/app/routes/settings/`, `src/app/routes/money/passes/`, `src/worker/attendance/me*`, `src/worker/share/`, `src/worker/rsvp/postclose*`, `src/worker/rsvp/routes*`, `src/worker/rsvp/model.ts`, `docs/PUSH_NOTIFICATIONS.md`, `docs/PLAN.md`, `docs/STATUS.md`, `docs/plans/BOLT-delivery-checks-v3.md`
 - Consolidate booking and claim UI into one authoritative RSVP card with required copy states from Plan §3 `S14.4`; route paid shortcuts (Home, Inbox, push, share, auth continuation) into the event without mutating bookings; update History (`Late Cancelled` distinct from `No Show`, ordinary attendees see `Not Going`), settings, help, and push copy.
 - **Tests first:** 320px and 375×667 layouts, desktop/iPhone/Android Playwright, long names, keyboard/focus/screen-reader announcements, 44px targets, slow connection/double tap/background-foreground recovery, cancel with confirmed+waiting guests, qualifying free-cancel window copy, push disabled while offer remains visible, free-event shortcut regressions.
 

@@ -21,6 +21,7 @@ import type { Clock } from "../core/clock";
 import type { Db, Tx } from "../core/db/client";
 import { publishEvent } from "../core/events";
 import type { CurrentMember } from "../core/ports";
+import { canAccessSeries, filterAccessibleSeries } from "../events/audience";
 import { ensureClubFeeForMember } from "../ledger/club-fees";
 import { createLedgerService } from "../ledger/service";
 import { createNotifyPort } from "../notifications/notify";
@@ -263,16 +264,36 @@ async function transitionOpenSeriesRsvps(
 
 export async function listOffersAndPasses(
   db: Db,
-  memberId: string,
+  actorOrMemberId: CurrentMember | string,
   clock: Clock,
 ): Promise<{ offers: PassOfferView[]; passes: MemberPassView[] }> {
   const now = clock.now();
-  const seriesRows = await db
+  const memberId = typeof actorOrMemberId === "string" ? actorOrMemberId : actorOrMemberId.id;
+  let actor: CurrentMember | null;
+  if (typeof actorOrMemberId === "string") {
+    const [row] = await db
+      .select({ id: member.id, role: member.role, status: member.status })
+      .from(member)
+      .where(eq(member.id, memberId))
+      .limit(1);
+    actor = row ? { ...row, seriesIds: [] } : null;
+  } else {
+    actor = actorOrMemberId;
+  }
+
+  const allSeriesRows = await db
     .select({ series, term })
     .from(series)
     .innerJoin(term, eq(term.id, series.termId))
     .where(inArray(term.status, [...SALE_TERM_STATUSES]))
     .orderBy(asc(term.startsOn), asc(series.weekday), asc(series.startTime), asc(series.name));
+
+  const visibleSeries = await filterAccessibleSeries(
+    db,
+    actor,
+    allSeriesRows.map((r) => ({ id: r.series.id, accessMode: r.series.accessMode, row: r })),
+  );
+  const seriesRows = visibleSeries.map((v) => v.row);
 
   const seriesIds = seriesRows.map((r) => r.series.id);
   const events =
@@ -408,6 +429,16 @@ export async function issuePass(
     if (!t) return fail(404, "series_not_found");
     if (!(SALE_TERM_STATUSES as readonly string[]).includes(t.status)) {
       return fail(409, "term_not_open");
+    }
+    if (!input.grant) {
+      const [buyer] = await tx
+        .select({ id: member.id, role: member.role, status: member.status })
+        .from(member)
+        .where(eq(member.id, input.memberId))
+        .limit(1);
+      if (!buyer || !(await canAccessSeries(tx, { ...buyer, seriesIds: [] }, s.id))) {
+        return fail(403, "not_eligible");
+      }
     }
 
     const [existing] = await tx

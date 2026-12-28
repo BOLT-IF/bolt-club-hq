@@ -64,30 +64,38 @@ export const term = pgTable("term", {
   clonedFromTermId: text("cloned_from_term_id"),
 });
 
-export const series = pgTable("series", {
-  id: text("id").primaryKey(),
-  termId: text("term_id")
-    .notNull()
-    .references(() => term.id),
-  name: text("name").notNull(),
-  format: seriesFormat("format").notNull(),
-  level: text("level"),
-  weekday: integer("weekday").notNull(),
-  startTime: text("start_time").notNull(),
-  durationMin: integer("duration_min").notNull(),
-  location: text("location"),
-  capacity: integer("capacity").notNull(),
-  passPrice: integer("pass_price").notNull(),
-  discountedPassPrice: integer("discounted_pass_price"),
-  adhocFee: integer("adhoc_fee").notNull(),
-  maxGuestsDefault: integer("max_guests_default").notNull().default(0),
-  rsvpCloseOffsetMin: integer("rsvp_close_offset_min").notNull().default(1440),
-  autoPromoteCutoffMin: integer("auto_promote_cutoff_min"),
-  shareSlug: text("share_slug").notNull().unique(),
-  skipDates: date("skip_dates").array().notNull().default([]),
-  skipDatesLocked: boolean("skip_dates_locked").notNull().default(false),
-  passCap: integer("pass_cap").notNull(),
-});
+export const SERIES_ACCESS_MODES = ["open", "restricted"] as const;
+export type SeriesAccessMode = (typeof SERIES_ACCESS_MODES)[number];
+
+export const series = pgTable(
+  "series",
+  {
+    id: text("id").primaryKey(),
+    termId: text("term_id")
+      .notNull()
+      .references(() => term.id),
+    name: text("name").notNull(),
+    format: seriesFormat("format").notNull(),
+    level: text("level"),
+    weekday: integer("weekday").notNull(),
+    startTime: text("start_time").notNull(),
+    durationMin: integer("duration_min").notNull(),
+    location: text("location"),
+    capacity: integer("capacity").notNull(),
+    passPrice: integer("pass_price").notNull(),
+    discountedPassPrice: integer("discounted_pass_price"),
+    adhocFee: integer("adhoc_fee").notNull(),
+    maxGuestsDefault: integer("max_guests_default").notNull().default(0),
+    rsvpCloseOffsetMin: integer("rsvp_close_offset_min").notNull().default(1440),
+    autoPromoteCutoffMin: integer("auto_promote_cutoff_min"),
+    shareSlug: text("share_slug").notNull().unique(),
+    skipDates: date("skip_dates").array().notNull().default([]),
+    skipDatesLocked: boolean("skip_dates_locked").notNull().default(false),
+    passCap: integer("pass_cap").notNull(),
+    accessMode: text("access_mode").$type<SeriesAccessMode>().notNull().default("open"),
+  },
+  (t) => [check("series_access_mode_check", sql`${t.accessMode} in ('open', 'restricted')`)],
+);
 
 export const seriesCaptain = pgTable(
   "series_captain",
@@ -113,6 +121,24 @@ export const seriesDiscountEligible = pgTable(
       .references(() => member.id),
   },
   (t) => [primaryKey({ columns: [t.seriesId, t.memberId] })],
+);
+
+export const seriesInvitedMember = pgTable(
+  "series_invited_member",
+  {
+    seriesId: text("series_id")
+      .notNull()
+      .references(() => series.id, { onDelete: "cascade" }),
+    memberId: text("member_id")
+      .notNull()
+      .references(() => member.id, { onDelete: "cascade" }),
+    invitedBy: text("invited_by").references(() => member.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.seriesId, t.memberId] }),
+    index("series_invited_member_member_idx").on(t.memberId),
+  ],
 );
 
 export const eventKind = pgEnum("event_kind", ["series", "member_oneoff", "admin_oneoff"]);

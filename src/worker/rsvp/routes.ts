@@ -37,6 +37,7 @@ const actorId = (c: Context<AppEnv>) => requireActor(c).id;
 function reply(c: Context<AppEnv>, result: RsvpResult) {
   if (result.ok) return c.json({ rsvp: result.rsvp });
   if (result.error === "not_found") return c.json({ error: "not_found" }, 404);
+  if (result.error === "not_eligible") return c.json({ error: "not_eligible" }, 403);
   if (result.error === "guest_limit") return c.json({ error: "guest_limit", max: result.max }, 400);
   return c.json({ error: "rsvp_closed" }, 409);
 }
@@ -48,13 +49,13 @@ export default new Hono<AppEnv>()
   .use(ATTENDEES_PATH, contextMiddleware())
   .get(ATTENDEES_PATH, requireGuard("member"), async (c) => {
     const eventId = c.req.param("id");
-    await closeDueEvents(c.var.db, c.var.clock, { targetEventId: eventId });
     const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
     if (!e || (await isEventInDraftTerm(c.var.db, e))) return c.json({ error: "not_found" }, 404);
     const actor = requireActor(c);
     if (!(await canAccessEvent(c.var.db, actor, e))) {
       return c.json({ error: "not_eligible" }, 403);
     }
+    await closeDueEvents(c.var.db, c.var.clock, { targetEventId: eventId });
     const view = await getEventAttendees(c.var.db, eventId, {
       includeGuestIds: canManageEvent(actor, e),
       viewerMemberId: actor.id,
@@ -63,12 +64,14 @@ export default new Hono<AppEnv>()
   })
   .get(PATH, requireGuard("member"), async (c) => {
     const eventId = c.req.param("id");
-    await closeDueEvents(c.var.db, c.var.clock, { targetEventId: eventId });
-    const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
-    if (e && (await isEventInDraftTerm(c.var.db, e))) return c.json({ error: "not_found" }, 404);
+    let [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
+    if (!e || (await isEventInDraftTerm(c.var.db, e))) return c.json({ error: "not_found" }, 404);
     const actor = requireActor(c);
-    if (e && !(await canAccessEvent(c.var.db, actor, e))) {
+    if (!(await canAccessEvent(c.var.db, actor, e))) {
       return c.json({ error: "not_eligible" }, 403);
+    }
+    if ((await closeDueEvents(c.var.db, c.var.clock, { targetEventId: eventId })) > 0) {
+      [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
     }
     const now = c.var.clock.now();
     const result = await getRsvp(c.var.db, eventId, actor.id, {
@@ -106,6 +109,10 @@ export default new Hono<AppEnv>()
   .delete(PATH, requireGuard("member"), idempotent("DELETE /api/v1/events/:id/rsvp"), async (c) => {
     const eventId = c.req.param("id");
     const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
+    if (e && (await isEventInDraftTerm(c.var.db, e))) return c.json({ error: "not_found" }, 404);
+    if (e && !(await canAccessEvent(c.var.db, requireActor(c), e))) {
+      return c.json({ error: "not_eligible" }, 403);
+    }
     const contractErr = checkBookingContract(c, e);
     if (contractErr) return contractErr;
     const result = await cancelRsvp(c.var.db, c.var.clock, {

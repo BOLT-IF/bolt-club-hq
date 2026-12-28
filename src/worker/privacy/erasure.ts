@@ -18,6 +18,7 @@ import {
   rsvp,
   seriesCaptain,
   seriesDiscountEligible,
+  seriesInvitedMember,
 } from "../../../db/schema";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
@@ -155,6 +156,11 @@ export async function eraseMember(
       await tx.delete(notificationPref).where(eq(notificationPref.memberId, targetId));
       await tx.delete(seriesCaptain).where(eq(seriesCaptain.memberId, targetId));
       await tx.delete(seriesDiscountEligible).where(eq(seriesDiscountEligible.memberId, targetId));
+      await tx.delete(seriesInvitedMember).where(eq(seriesInvitedMember.memberId, targetId));
+      await tx
+        .update(seriesInvitedMember)
+        .set({ invitedBy: null })
+        .where(eq(seriesInvitedMember.invitedBy, targetId));
       await tx.delete(eventEligibleMember).where(eq(eventEligibleMember.memberId, targetId));
       await tx.delete(idempotencyRecord).where(eq(idempotencyRecord.actorId, targetId));
       await tx.delete(bookingAction).where(eq(bookingAction.actorId, targetId));

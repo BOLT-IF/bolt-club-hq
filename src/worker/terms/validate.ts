@@ -1,3 +1,4 @@
+import { SERIES_ACCESS_MODES, type SeriesAccessMode } from "../../../db/schema";
 import type { TermSeason } from "../../domain/club-fee";
 import { TERM_STATUSES, type TermStatus } from "./rules";
 
@@ -58,6 +59,7 @@ const format: Field<SeriesFormat> = (v) => FORMATS.find((f) => f === v);
 const termStatus: Field<TermStatus> = (v) => TERM_STATUSES.find((s) => s === v);
 const termSeason: Field<TermSeason> = (v) => (v === "fall" || v === "spring" ? v : undefined);
 const clubYearField = wholeNumber(2000, 2100);
+const accessModeField: Field<SeriesAccessMode> = (v) => SERIES_ACCESS_MODES.find((m) => m === v);
 
 /** Reads `specs` from `input`. Unknown keys are errors; `required` keys must be present. */
 function read(
@@ -168,6 +170,7 @@ const SERIES_SPECS = {
   maxGuestsDefault: wholeNumber(0, 20),
   rsvpCloseOffsetMin: wholeNumber(0, 60 * 24 * 30),
   autoPromoteCutoffMin: nullableWholeNumber(0, 10080),
+  accessMode: accessModeField,
 } satisfies Record<string, Field<unknown>>;
 
 export interface SeriesCreate {
@@ -186,6 +189,7 @@ export interface SeriesCreate {
   maxGuestsDefault: number;
   rsvpCloseOffsetMin: number;
   autoPromoteCutoffMin?: number | null;
+  accessMode: SeriesAccessMode;
   discountEligibleIds?: string[];
 }
 
@@ -204,10 +208,14 @@ export function parseSeriesCreate(input: unknown): Parsed<SeriesCreate> {
       "passPrice",
       "adhocFee",
     ],
-    // PLAN §2: the organizer sets the guest limit, default 1. RSVP closes 24h before start.
-    { maxGuestsDefault: 1, rsvpCloseOffsetMin: 1440 },
+    // PLAN §2: open series default to 1 guest per member, restricted series to 0. RSVP closes 24h before start.
+    { accessMode: "open", rsvpCloseOffsetMin: 1440 },
   );
-  return r.ok ? { ok: true, value: r.value as unknown as SeriesCreate } : r;
+  if (!r.ok) return r;
+  if (r.value.maxGuestsDefault === undefined) {
+    r.value.maxGuestsDefault = r.value.accessMode === "restricted" ? 0 : 1;
+  }
+  return { ok: true, value: r.value as unknown as SeriesCreate };
 }
 
 export type SeriesPatchField = keyof typeof SERIES_SPECS;
@@ -227,6 +235,7 @@ export interface SeriesPatch {
   maxGuestsDefault?: number;
   rsvpCloseOffsetMin?: number;
   autoPromoteCutoffMin?: number | null;
+  accessMode?: SeriesAccessMode;
   /** Admin only: allow a capacity that puts the pass cap below passes sold (PLAN §6.6). */
   overrideCapBelowSold?: boolean;
 }

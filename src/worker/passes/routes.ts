@@ -126,7 +126,7 @@ function parseRevokeBody(
  */
 export default new Hono<AppEnv>()
   .get("/passes/offers", context, requireGuard("member"), async (c) => {
-    const data = await listOffersAndPasses(c.var.db, actorOf(c).id, c.var.clock);
+    const data = await listOffersAndPasses(c.var.db, actorOf(c), c.var.clock);
     return c.json(data);
   })
 

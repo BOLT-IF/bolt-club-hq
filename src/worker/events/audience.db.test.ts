@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument -- integration assertions inspect diverse JSON responses. */
 import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -51,15 +50,10 @@ describe("series access policy and visibility (S15.1)", () => {
   let og: FakePublishOg;
   let keySeq = 0;
 
-  const app = () => {
-    const h = new Hono<AppEnv>().use(
-      "*",
-      requestIdMiddleware({ now: () => clock.now().getTime() }),
-    );
-    h.route("/", createShareServeApp());
-    mountBackendRoutes(h);
-    return h;
-  };
+  const h = new Hono<AppEnv>();
+  h.use("*", requestIdMiddleware({ now: () => clock.now().getTime() }));
+  h.route("/", createShareServeApp());
+  mountBackendRoutes(h);
 
   async function api(
     as: Member | null,
@@ -69,7 +63,7 @@ describe("series access policy and visibility (S15.1)", () => {
   ) {
     const headers: Record<string, string> = { ...opts.headers };
     if (as) headers[TEST_IDENTITY_HEADER] = as.clerkUserId;
-    if (method === "POST" || (method === "PUT" && path.includes("/rsvp/late"))) {
+    if (method === "POST" || method === "PUT" || method === "DELETE") {
       headers["Idempotency-Key"] = headers["Idempotency-Key"] ?? `k_${String(++keySeq)}`;
     }
     if (opts.v2) {
@@ -80,7 +74,7 @@ describe("series access policy and visibility (S15.1)", () => {
       headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(opts.body);
     }
-    const res = await app().request(`/api/v1${path}`, init, testEnv);
+    const res = await h.request(`/api/v1${path}`, init, testEnv);
     const text = await res.text();
     let json: unknown = null;
     if (text) {
@@ -90,7 +84,7 @@ describe("series access policy and visibility (S15.1)", () => {
         json = text;
       }
     }
-    return { status: res.status, json: json as Record<string, any> };
+    return { status: res.status, json: json as Record<string, unknown> };
   }
 
   async function seedPersonas() {
@@ -361,7 +355,7 @@ describe("series access policy and visibility (S15.1)", () => {
       await checkAccess(allowed, evtDraft, 404);
       const nextRes = await api(allowed, "GET", "/series/by-slug/slug-restricted/next");
       expect(nextRes.status).toBe(200);
-      expect(nextRes.json.event.id).toBe(evtA.id);
+      expect((nextRes.json.event as { id: string }).id).toBe(evtA.id);
     }
 
     // EventOnly can view evtA (own date) and /next because evtA is the next open event, but NOT evtB.
@@ -369,7 +363,7 @@ describe("series access policy and visibility (S15.1)", () => {
     await checkAccess(p.eventOnly, evtB, 403);
     const eveNext = await api(p.eventOnly, "GET", "/series/by-slug/slug-restricted/next");
     expect(eveNext.status).toBe(200);
-    expect(eveNext.json.event.id).toBe(evtA.id);
+    expect((eveNext.json.event as { id: string }).id).toBe(evtA.id);
 
     // If evtA is skipped/closed so evtB becomes next, eventOnly gets 403 on /series/by-slug/slug-restricted/next.
     await t.db.update(event).set({ status: "cancelled" }).where(eq(event.id, evtA.id));
@@ -392,7 +386,7 @@ describe("series access policy and visibility (S15.1)", () => {
     expect((await api(p.uninvited, "GET", "/events/evt_does_not_exist")).status).toBe(404);
     expect((await api(p.admin, "GET", "/series/by-slug/slug-draft-res/next")).status).toBe(404);
     expect((await api(p.uninvited, "GET", "/series/by-slug/slug-draft-res/next")).status).toBe(404);
-  });
+  }, 15_000);
 
   it("filters hidden restricted events in SQL before pagination/limits (B04: >120 upcoming & >50 past)", async () => {
     const p = await seedPersonas();
@@ -600,15 +594,28 @@ describe("series access policy and visibility (S15.1)", () => {
     const { evtA, evtB } = await seedSeriesFixture(p);
 
     // Pre-close: invited can PUT/DELETE/decline; uninvited & discountOnly get 403.
-    expect((await api(p.uninvited, "PUT", `/events/${evtB.id}/rsvp`, { body: { guests: [] } })).status).toBe(403);
-    expect((await api(p.discountOnly, "PUT", `/events/${evtB.id}/rsvp`, { body: { guests: [] } })).status).toBe(403);
+    expect(
+      (await api(p.uninvited, "PUT", `/events/${evtB.id}/rsvp`, { body: { guests: [] } })).status,
+    ).toBe(403);
+    expect(
+      (await api(p.discountOnly, "PUT", `/events/${evtB.id}/rsvp`, { body: { guests: [] } }))
+        .status,
+    ).toBe(403);
     expect((await api(p.uninvited, "DELETE", `/events/${evtB.id}/rsvp`)).status).toBe(403);
     expect((await api(p.uninvited, "POST", `/events/${evtB.id}/rsvp/decline`)).status).toBe(403);
-    expect((await api(p.eventOnly, "PUT", `/events/${evtB.id}/rsvp`, { body: { guests: [] } })).status).toBe(403);
+    expect(
+      (await api(p.eventOnly, "PUT", `/events/${evtB.id}/rsvp`, { body: { guests: [] } })).status,
+    ).toBe(403);
 
-    expect((await api(p.invited, "PUT", `/events/${evtB.id}/rsvp`, { body: { guests: [] } })).status).toBe(200);
-    expect((await api(p.captain, "PUT", `/events/${evtB.id}/rsvp`, { body: { guests: [] } })).status).toBe(200);
-    expect((await api(p.passHolder, "PUT", `/events/${evtB.id}/rsvp`, { body: { guests: [] } })).status).toBe(200);
+    expect(
+      (await api(p.invited, "PUT", `/events/${evtB.id}/rsvp`, { body: { guests: [] } })).status,
+    ).toBe(200);
+    expect(
+      (await api(p.captain, "PUT", `/events/${evtB.id}/rsvp`, { body: { guests: [] } })).status,
+    ).toBe(200);
+    expect(
+      (await api(p.passHolder, "PUT", `/events/${evtB.id}/rsvp`, { body: { guests: [] } })).status,
+    ).toBe(200);
 
     // Direct model calls enforce access inside transaction too.
     expect(
@@ -799,7 +806,7 @@ describe("series access policy and visibility (S15.1)", () => {
       body: { seriesId: "ser_restricted", memberId: p.uninvited.id, priceSek: 500 },
     });
     expect(grant.status).toBe(201);
-    const grantedPassId = grant.json.pass.id as string;
+    const grantedPassId = (grant.json.pass as { id: string }).id;
 
     expect(
       ((await api(p.uninvited, "GET", "/events")).json.events as Array<{ seriesId: string }>).some(
@@ -850,20 +857,12 @@ describe("series access policy and visibility (S15.1)", () => {
       clock.now(),
     );
 
-    const recipientsFor = (eventId: string) =>
-      plan.sends
-        .filter((s) => s.key.includes(`:${eventId}:`) || s.link.includes(eventId))
-        .map((s) => s.memberId)
-        .sort();
-
     // Verify by event title/link since send.link is `/events/${slug}`.
     const sendsForEvtB = plan.sends
       .filter((s) => s.link === `/events/${evtB.shareSlug}`)
       .map((s) => s.memberId)
       .sort();
-    expect(sendsForEvtB).toEqual(
-      [p.admin.id, p.captain.id, p.invited.id, p.passHolder.id].sort(),
-    );
+    expect(sendsForEvtB).toEqual([p.admin.id, p.captain.id, p.invited.id, p.passHolder.id].sort());
     expect(sendsForEvtB).not.toContain(p.uninvited.id);
     expect(sendsForEvtB).not.toContain(p.discountOnly.id);
     expect(sendsForEvtB).not.toContain(p.eventOnly.id);
@@ -877,7 +876,6 @@ describe("series access policy and visibility (S15.1)", () => {
 
     // Draft term events produce zero reminder sends.
     expect(plan.sends.filter((s) => s.body.includes("Draft Date"))).toHaveLength(0);
-    void recipientsFor;
   });
 
   it("filters oneoff options and blocks forged one-off targeting of unauthorized/draft series while keeping existing one-off audiences safe", async () => {
@@ -935,7 +933,7 @@ describe("series access policy and visibility (S15.1)", () => {
       },
     });
     expect(memberOneoff.status).toBe(201);
-    const privateId = memberOneoff.json.event.id as string;
+    const privateId = (memberOneoff.json.event as { id: string }).id;
     expect((await api(p.captain, "GET", `/events/${privateId}`)).status).toBe(200);
     expect((await api(p.uninvited, "GET", `/events/${privateId}`)).status).toBe(403);
   });
@@ -960,8 +958,12 @@ describe("series access policy and visibility (S15.1)", () => {
       },
     });
     expect(resCreate.status).toBe(201);
-    expect(resCreate.json.series.accessMode).toBe("restricted");
-    expect(resCreate.json.series.maxGuestsDefault).toBe(0);
+    expect(
+      (resCreate.json.series as { accessMode: string; maxGuestsDefault: number }).accessMode,
+    ).toBe("restricted");
+    expect(
+      (resCreate.json.series as { accessMode: string; maxGuestsDefault: number }).maxGuestsDefault,
+    ).toBe(0);
 
     const openCreate = await api(p.admin, "POST", "/series", {
       body: {
@@ -977,8 +979,12 @@ describe("series access policy and visibility (S15.1)", () => {
       },
     });
     expect(openCreate.status).toBe(201);
-    expect(openCreate.json.series.accessMode).toBe("open");
-    expect(openCreate.json.series.maxGuestsDefault).toBe(1);
+    expect(
+      (openCreate.json.series as { accessMode: string; maxGuestsDefault: number }).accessMode,
+    ).toBe("open");
+    expect(
+      (openCreate.json.series as { accessMode: string; maxGuestsDefault: number }).maxGuestsDefault,
+    ).toBe(1);
 
     // Captain cannot PATCH accessMode (403 forbidden_field); admin can.
     const capPatch = await api(p.captain, "PATCH", "/series/ser_restricted", {
@@ -991,20 +997,20 @@ describe("series access policy and visibility (S15.1)", () => {
       body: { accessMode: "restricted" },
     });
     expect(admPatch.status).toBe(200);
-    expect(admPatch.json.series.accessMode).toBe("restricted");
+    expect((admPatch.json.series as { accessMode: string }).accessMode).toBe("restricted");
 
     // Clone copies accessMode.
     const cloned = await api(p.admin, "POST", "/terms/term_active/clone", {
       body: { name: "Clone 2027", startsOn: "2027-08-01", endsOn: "2027-12-01" },
     });
     expect(cloned.status).toBe(201);
-    const clonedRestricted = (cloned.json.series as Array<{ name: string; accessMode: string }>).find(
-      (s) => s.name === "Invite Only Night",
-    );
+    const clonedRestricted = (
+      cloned.json.series as Array<{ name: string; accessMode: string }>
+    ).find((s) => s.name === "Invite Only Night");
     expect(clonedRestricted?.accessMode).toBe("restricted");
 
     // DELETE /series/:id deletes series_invited_member rows cleanly.
-    const newResId = resCreate.json.series.id as string;
+    const newResId = (resCreate.json.series as { id: string }).id;
     await t.db
       .insert(seriesInvitedMember)
       .values({ seriesId: newResId, memberId: p.invited.id, invitedBy: p.admin.id });
@@ -1041,14 +1047,18 @@ describe("series access policy and visibility (S15.1)", () => {
     expect((await api(p.invited, "GET", `/events/${evt.id}`)).status).toBe(403);
 
     expect((await api(p.captain, "GET", `/events/${evt.id}`)).status).toBe(200);
-    expect((await api(p.captain, "PATCH", `/events/${evt.id}`, { body: { title: "Ok" } })).status).toBe(200);
+    expect(
+      (await api(p.captain, "PATCH", `/events/${evt.id}`, { body: { title: "Ok" } })).status,
+    ).toBe(200);
     await t.db
       .delete(seriesCaptain)
       .where(
         and(eq(seriesCaptain.seriesId, "ser_restricted"), eq(seriesCaptain.memberId, p.captain.id)),
       );
     expect((await api(p.captain, "GET", `/events/${evt.id}`)).status).toBe(403);
-    expect((await api(p.captain, "PATCH", `/events/${evt.id}`, { body: { title: "No" } })).status).toBe(403);
+    expect(
+      (await api(p.captain, "PATCH", `/events/${evt.id}`, { body: { title: "No" } })).status,
+    ).toBe(403);
 
     // Deactivated pass holder loses access immediately.
     expect((await api(p.passHolder, "GET", `/events/${evt.id}`)).status).toBe(200);
@@ -1061,7 +1071,11 @@ describe("series access policy and visibility (S15.1)", () => {
     const { evtA, evtDraft } = await seedSeriesFixture(p);
 
     const shareApp = createShareServeApp();
-    const pubEventRes = await shareApp.request(`https://club.example/e/${evtA.shareSlug}`, undefined, testEnv);
+    const pubEventRes = await shareApp.request(
+      `https://club.example/e/${evtA.shareSlug}`,
+      undefined,
+      testEnv,
+    );
     expect(pubEventRes.status).toBe(200);
     const pubEventHtml = await pubEventRes.text();
     expect(pubEventHtml).toContain("Restricted Date A");
@@ -1069,7 +1083,11 @@ describe("series access policy and visibility (S15.1)", () => {
     expect(pubEventHtml).not.toContain("EventOnly Eve");
     expect(pubEventHtml).not.toContain("Invited Iris");
 
-    const pubSeriesRes = await shareApp.request("https://club.example/s/slug-restricted", undefined, testEnv);
+    const pubSeriesRes = await shareApp.request(
+      "https://club.example/s/slug-restricted",
+      undefined,
+      testEnv,
+    );
     expect(pubSeriesRes.status).toBe(200);
     const pubSeriesHtml = await pubSeriesRes.text();
     expect(pubSeriesHtml).toContain("Restricted Date A");

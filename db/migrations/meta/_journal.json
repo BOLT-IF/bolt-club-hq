@@ -120,6 +120,13 @@
       "when": 1797600001000,
       "tag": "0016_booking_v2_contracts",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797600002000,
+      "tag": "0017_series_access_mode",
+      "breakpoints": true
     }
   ]
 }

@@ -6,6 +6,7 @@ import type { Clock } from "../core/clock";
 import type { Db, Tx } from "../core/db/client";
 import { publishEvent } from "../core/events";
 import type { PrepaidPort } from "../core/ports";
+import { canMemberAccessEvent } from "../events/audience";
 import { rsvpTier } from "../events/oneoff-rules";
 import { ACTIVE_STATUSES } from "./roster";
 
@@ -47,7 +48,11 @@ export interface RsvpView {
 
 export type RsvpResult =
   | { ok: true; rsvp: RsvpView | null }
-  | { ok: false; error: "not_found" | "rsvp_closed" | "guest_limit"; max?: number };
+  | {
+      ok: false;
+      error: "not_found" | "not_eligible" | "rsvp_closed" | "guest_limit";
+      max?: number;
+    };
 
 /** Pre-close RSVPs are taken only while the event is scheduled, the window is open and it has not started. */
 export function isRsvpOpen(e: EventRow, now: Date): boolean {
@@ -240,6 +245,9 @@ export async function putRsvp(
   return db.transaction(async (tx) => {
     const e = await lockEvent(tx, input.eventId);
     if (!e) return { ok: false, error: "not_found" } as const;
+    if (!(await canMemberAccessEvent(tx, input.memberId, e))) {
+      return { ok: false, error: "not_eligible" } as const;
+    }
     if (!isRsvpOpen(e, now)) return { ok: false, error: "rsvp_closed" } as const;
     if (input.guests.length > e.maxGuestsPerMember) {
       return { ok: false, error: "guest_limit", max: e.maxGuestsPerMember } as const;
@@ -373,6 +381,9 @@ export async function cancelRsvp(
   return db.transaction(async (tx) => {
     const e = await lockEvent(tx, input.eventId);
     if (!e) return { ok: false, error: "not_found" } as const;
+    if (!(await canMemberAccessEvent(tx, input.memberId, e))) {
+      return { ok: false, error: "not_eligible" } as const;
+    }
     if (!isRsvpOpen(e, clock.now())) return { ok: false, error: "rsvp_closed" } as const;
     const row = await findRsvp(tx, e.id, input.memberId);
     if (!row) return { ok: false, error: "not_found" } as const;
@@ -395,6 +406,9 @@ export async function declineRsvp(
   return db.transaction(async (tx) => {
     const e = await lockEvent(tx, input.eventId);
     if (!e) return { ok: false, error: "not_found" } as const;
+    if (!(await canMemberAccessEvent(tx, input.memberId, e))) {
+      return { ok: false, error: "not_eligible" } as const;
+    }
     if (!isRsvpOpen(e, now)) return { ok: false, error: "rsvp_closed" } as const;
 
     const existing = await findRsvp(tx, e.id, input.memberId);

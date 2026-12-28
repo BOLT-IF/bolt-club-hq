@@ -17,7 +17,7 @@ import type { Db, Tx } from "../core/db/client";
 import { publishEvent } from "../core/events";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { PrepaidPort } from "../core/ports";
-import { canAccessEvent } from "../events/audience";
+import { canAccessEvent, canMemberAccessEvent } from "../events/audience";
 import { isEventInDraftTerm } from "../events/model";
 import { rsvpTier } from "../events/oneoff-rules";
 import { createNotifyPort } from "../notifications/notify";
@@ -401,6 +401,12 @@ export async function putLateRsvp(
     bookingAction?: BookingActionKey;
   },
 ): Promise<PostCloseResult> {
+  const [peek] = await db.select().from(event).where(eq(event.id, input.eventId));
+  if (!peek || (await isEventInDraftTerm(db, peek))) return { ok: false, error: "not_found" };
+  if (!(await canMemberAccessEvent(db, input.memberId, peek))) {
+    return { ok: false, error: "not_eligible" };
+  }
+
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
 
   return db.transaction(async (tx) => {
@@ -410,11 +416,15 @@ export async function putLateRsvp(
     if (isV2) {
       const replayed = await replayBookingAction(tx, input.bookingAction);
       if (replayed) return replayed;
-      if (!(await canBookSeat(tx, e, input.memberId)))
-        return { ok: false, error: "not_eligible" } as const;
-      if (!input.action || (input.action === "join" && input.expectedFeeSek === undefined)) {
-        return { ok: false, error: "invalid_body" } as const;
-      }
+    }
+    if (!(await canBookSeat(tx, e, input.memberId))) {
+      return { ok: false, error: "not_eligible" } as const;
+    }
+    if (
+      isV2 &&
+      (!input.action || (input.action === "join" && input.expectedFeeSek === undefined))
+    ) {
+      return { ok: false, error: "invalid_body" } as const;
     }
     const now = clock.now();
     if (e.status === "cancelled" || e.status === "completed" || e.startsAt <= now) {
@@ -660,8 +670,17 @@ export async function lateCancelRsvp(
     expectedStatus?: RsvpStatus;
     expectedFreeCancel?: boolean;
     bookingAction?: BookingActionKey;
+    enforceAccess?: boolean;
   },
 ): Promise<PostCloseResult> {
+  if (input.enforceAccess === true) {
+    const [peek] = await db.select().from(event).where(eq(event.id, input.eventId));
+    if (!peek || (await isEventInDraftTerm(db, peek))) return { ok: false, error: "not_found" };
+    if (!(await canMemberAccessEvent(db, input.memberId, peek))) {
+      return { ok: false, error: "not_eligible" };
+    }
+  }
+
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
 
   return db.transaction(async (tx) => {
@@ -671,9 +690,13 @@ export async function lateCancelRsvp(
     if (isV2) {
       const replayed = await replayBookingAction(tx, input.bookingAction);
       if (replayed) return replayed;
+    }
+    if (input.enforceAccess === true && !(await canBookSeat(tx, e, input.memberId))) {
+      return { ok: false, error: "not_eligible" } as const;
+    }
+    if (isV2 && input.bookingAction && !input.action) {
       // Membership exit calls directly without an HTTP action.
-      if (input.bookingAction && !input.action)
-        return { ok: false, error: "invalid_body" } as const;
+      return { ok: false, error: "invalid_body" } as const;
     }
     const now = clock.now();
     if (e.status === "cancelled" || e.status === "completed" || e.startsAt <= now) {
@@ -826,11 +849,14 @@ export default new Hono<AppEnv>()
   .use(CANCEL_PATH, contextMiddleware())
   .get(STATUS_PATH, requireGuard("member"), async (c) => {
     const eventId = c.req.param("id");
-    await closeDueEvents(c.var.db, c.var.clock, { targetEventId: eventId });
-    const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
+    let [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
     if (!e || (await isEventInDraftTerm(c.var.db, e))) return c.json({ error: "not_found" }, 404);
     if (!(await canAccessEvent(c.var.db, requireActor(c), e))) {
       return c.json({ error: "not_eligible" }, 403);
+    }
+    if ((await closeDueEvents(c.var.db, c.var.clock, { targetEventId: eventId })) > 0) {
+      const [refreshed] = await c.var.db.select().from(event).where(eq(event.id, eventId));
+      if (refreshed) e = refreshed;
     }
 
     const now = c.var.clock.now();
@@ -920,6 +946,9 @@ export default new Hono<AppEnv>()
       if (!parsed) return c.json({ error: "invalid_body" }, 400);
       const eventId = c.req.param("id");
       const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
+      if (e && (await isEventInDraftTerm(c.var.db, e))) {
+        return c.json({ error: "not_found" }, 404);
+      }
       if (e && !(await canAccessEvent(c.var.db, requireActor(c), e))) {
         return c.json({ error: "not_eligible" }, 403);
       }
@@ -959,6 +988,12 @@ export default new Hono<AppEnv>()
       if (!parsed) return c.json({ error: "invalid_body" }, 400);
       const eventId = c.req.param("id");
       const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
+      if (e && (await isEventInDraftTerm(c.var.db, e))) {
+        return c.json({ error: "not_found" }, 404);
+      }
+      if (e && !(await canAccessEvent(c.var.db, requireActor(c), e))) {
+        return c.json({ error: "not_eligible" }, 403);
+      }
       const contractErr = checkBookingContract(c, e);
       if (contractErr) return contractErr;
       const bookingAction = await buildBookingActionKey(
@@ -970,6 +1005,7 @@ export default new Hono<AppEnv>()
       const result = await lateCancelRsvp(c.var.db, c.var.clock, {
         eventId,
         memberId: actorId(c),
+        enforceAccess: true,
         ...(parsed.guestId ? { guestId: parsed.guestId } : {}),
         ...(parsed.action !== undefined ? { action: parsed.action } : {}),
         ...(parsed.expectedStatus !== undefined ? { expectedStatus: parsed.expectedStatus } : {}),

@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, max, sql, sum } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, max, ne, or, sql, sum } from "drizzle-orm";
 
 import {
   event,
@@ -7,6 +7,8 @@ import {
   notificationSendLog,
   reminderRule,
   rsvp,
+  series,
+  term,
 } from "../../../db/schema";
 import {
   nextEventWakeUp,
@@ -102,6 +104,8 @@ async function planPayment(
   });
 }
 
+const nonDraftTerm = or(isNull(term.status), ne(term.status, "draft"));
+
 async function loadOpenEvents(db: Db | Tx, now: Date) {
   return db
     .select({
@@ -110,12 +114,15 @@ async function loadOpenEvents(db: Db | Tx, now: Date) {
       slug: event.shareSlug,
       startsAt: event.startsAt,
       rsvpCloseAt: event.rsvpCloseAt,
+      seriesId: event.seriesId,
       createdBy: event.createdBy,
       audienceKind: event.audienceKind,
       audienceSeriesId: event.audienceSeriesId,
     })
     .from(event)
-    .where(and(eq(event.status, "scheduled"), gt(event.rsvpCloseAt, now)));
+    .leftJoin(series, eq(event.seriesId, series.id))
+    .leftJoin(term, eq(series.termId, term.id))
+    .where(and(eq(event.status, "scheduled"), gt(event.rsvpCloseAt, now), nonDraftTerm));
 }
 
 async function planEvents(

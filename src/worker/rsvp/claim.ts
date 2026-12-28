@@ -9,7 +9,8 @@ import type { Db, Tx } from "../core/db/client";
 import { publishEvent } from "../core/events";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { PrepaidPort } from "../core/ports";
-import { canAccessEvent } from "../events/audience";
+import { canAccessEvent, canMemberAccessEvent } from "../events/audience";
+import { isEventInDraftTerm } from "../events/model";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { closeDueEvents } from "./close";
@@ -179,6 +180,12 @@ export async function claimSpot(
     prepaid?: PrepaidPort;
   },
 ): Promise<ClaimSpotResult> {
+  const [peek] = await db.select().from(event).where(eq(event.id, input.eventId));
+  if (!peek || (await isEventInDraftTerm(db, peek))) return { ok: false, error: "not_found" };
+  if (!(await canMemberAccessEvent(db, input.memberId, peek))) {
+    return { ok: false, error: "not_eligible" };
+  }
+
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
 
   return db.transaction(async (tx) => {
@@ -188,11 +195,12 @@ export async function claimSpot(
     if (isV2) {
       const replayed = await replayBookingAction(tx, input.bookingAction);
       if (replayed) return replayed;
-      if (!(await canBookSeat(tx, e, input.memberId)))
-        return { ok: false, error: "not_eligible" } as const;
-      if (input.offerId === undefined || input.expectedFeeSek === undefined) {
-        return { ok: false, error: "invalid_body" } as const;
-      }
+    }
+    if (!(await canBookSeat(tx, e, input.memberId))) {
+      return { ok: false, error: "not_eligible" } as const;
+    }
+    if (isV2 && (input.offerId === undefined || input.expectedFeeSek === undefined)) {
+      return { ok: false, error: "invalid_body" } as const;
     }
     const now = clock.now();
     if (e.status === "cancelled" || e.status === "completed" || e.startsAt <= now) {
@@ -409,6 +417,9 @@ export default new Hono<AppEnv>().use(CLAIM_PATH, contextMiddleware()).post(
     if (!parsed) return c.json({ error: "invalid_body" }, 400);
     const eventId = c.req.param("id");
     const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
+    if (e && (await isEventInDraftTerm(c.var.db, e))) {
+      return c.json({ error: "not_found" }, 404);
+    }
     if (e && !(await canAccessEvent(c.var.db, requireActor(c), e))) {
       return c.json({ error: "not_eligible" }, 403);
     }

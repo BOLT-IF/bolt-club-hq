@@ -15,7 +15,7 @@ import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
 import type { Db, Tx } from "../core/db/client";
 import { publishEvent } from "../core/events";
-import { idempotent, SKIP_IDEMPOTENCY_STORE_HEADER } from "../core/idempotency";
+import { idempotent } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { PrepaidPort } from "../core/ports";
 import { canAccessEvent } from "../events/audience";
@@ -23,7 +23,7 @@ import { rsvpTier } from "../events/oneoff-rules";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { closeDueEvents } from "./close";
-import { findBookingAction, recordBookingAction, type BookingActionKey } from "./contracts";
+import { recordBookingAction, type BookingActionKey } from "./contracts";
 import { rsvpDeps } from "./deps";
 import { isInMaterialChangeWindow, reverseMemberEventCharges } from "./eventchange";
 import {
@@ -40,9 +40,9 @@ import {
   checkBookingContract,
   computeSeatFeeSek,
   countEligibleQueue,
-  hydrateBookingActionResponse,
   reconcilePaidOffers,
-  replyStaleAction,
+  replayBookingAction,
+  replyBookingResult,
   toStoredBookingSnapshot,
   type StaleActionError,
 } from "./offers";
@@ -357,6 +357,7 @@ export async function runPromotionAndRefill(
 
 type PostCloseError =
   | "not_found"
+  | "invalid_body"
   | "rsvp_not_closed"
   | "rsvp_cutoff_frozen"
   | "event_ended"
@@ -392,18 +393,11 @@ export async function putLateRsvp(
     const [e] = await tx.select().from(event).where(eq(event.id, input.eventId)).for("update");
     if (!e) return { ok: false, error: "not_found" } as const;
     const isV2 = resolveEventBookingPolicy(e) === "v2";
-    if (isV2 && input.bookingAction) {
-      const found = await findBookingAction(tx, input.bookingAction);
-      if (found !== "miss") {
-        if (found.kind === "mismatch") {
-          return { ok: false, error: "idempotency_key_payload_mismatch" } as const;
-        }
-        return {
-          ok: true,
-          replayed: true,
-          statusCode: found.statusCode,
-          body: await hydrateBookingActionResponse(tx, found.responseJson),
-        } as const;
+    if (isV2) {
+      const replayed = await replayBookingAction(tx, input.bookingAction);
+      if (replayed) return replayed;
+      if (!input.action || (input.action === "join" && input.expectedFeeSek === undefined)) {
+        return { ok: false, error: "invalid_body" } as const;
       }
     }
     if (e.status === "cancelled" || e.status === "completed" || e.startsAt <= now) {
@@ -461,11 +455,11 @@ export async function putLateRsvp(
 
     if (isV2) {
       if (input.action === "waitlist_join") {
-        if (existing?.status === "confirmed") {
+        if (!reopening) {
           return {
             ok: false,
             error: "stale_action",
-            reason: "already_confirmed",
+            reason: "status_changed",
             actualStatus: existing.status,
           } as const;
         }
@@ -488,7 +482,7 @@ export async function putLateRsvp(
           return { ok: false, error: "stale_action", reason: "no_seat" } as const;
         }
         const liveFee = await computeSeatFeeSek(tx, e, input.memberId, null, prepaid);
-        if (input.expectedFeeSek !== undefined && liveFee.feeSek !== input.expectedFeeSek) {
+        if (liveFee.feeSek !== input.expectedFeeSek) {
           return {
             ok: false,
             error: "stale_action",
@@ -498,18 +492,7 @@ export async function putLateRsvp(
         }
         canImmediateConfirm = true;
       } else {
-        canImmediateConfirm = reopening && eligibleQueueCount === 0 && freeSpots > 0;
-        if (canImmediateConfirm && input.expectedFeeSek !== undefined) {
-          const liveFee = await computeSeatFeeSek(tx, e, input.memberId, null, prepaid);
-          if (liveFee.feeSek !== input.expectedFeeSek) {
-            return {
-              ok: false,
-              error: "stale_action",
-              reason: "price_changed",
-              actualFeeSek: liveFee.feeSek,
-            } as const;
-          }
-        }
+        return { ok: false, error: "invalid_body" } as const;
       }
     } else {
       // Outside cutoff: if joining into an open spot when the waitlist is empty, confirm immediately.
@@ -662,19 +645,9 @@ export async function lateCancelRsvp(
     const [e] = await tx.select().from(event).where(eq(event.id, input.eventId)).for("update");
     if (!e) return { ok: false, error: "not_found" } as const;
     const isV2 = resolveEventBookingPolicy(e) === "v2";
-    if (isV2 && input.bookingAction) {
-      const found = await findBookingAction(tx, input.bookingAction);
-      if (found !== "miss") {
-        if (found.kind === "mismatch") {
-          return { ok: false, error: "idempotency_key_payload_mismatch" } as const;
-        }
-        return {
-          ok: true,
-          replayed: true,
-          statusCode: found.statusCode,
-          body: await hydrateBookingActionResponse(tx, found.responseJson),
-        } as const;
-      }
+    if (isV2) {
+      const replayed = await replayBookingAction(tx, input.bookingAction);
+      if (replayed) return replayed;
     }
     if (e.status === "cancelled" || e.status === "completed" || e.startsAt <= now) {
       return { ok: false, error: "event_ended" } as const;
@@ -810,27 +783,7 @@ export async function lateCancelRsvp(
   });
 }
 
-function reply(c: Context<AppEnv>, result: PostCloseResult) {
-  if (result.ok && "replayed" in result) {
-    c.header("Idempotent-Replayed", "true");
-    c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
-    return c.json(result.body, result.statusCode as 200);
-  }
-  if (result.ok) {
-    return c.json({
-      rsvp: result.rsvp,
-      ...(result.chargedSek !== undefined ? { chargedSek: result.chargedSek } : {}),
-    });
-  }
-  if (result.error === "stale_action") return replyStaleAction(c, result);
-  if (result.error === "idempotency_key_payload_mismatch") {
-    c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
-    return c.json({ error: result.error }, 409);
-  }
-  if (result.error === "not_found") return c.json({ error: "not_found" }, 404);
-  if (result.error === "guest_limit") return c.json({ error: "guest_limit", max: result.max }, 400);
-  return c.json({ error: result.error }, 409);
-}
+const reply = replyBookingResult;
 
 export default new Hono<AppEnv>()
   .use(STATUS_PATH, contextMiddleware())

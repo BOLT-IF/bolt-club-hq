@@ -7,23 +7,23 @@ import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
 import type { Db, Tx } from "../core/db/client";
 import { publishEvent } from "../core/events";
-import { idempotent, SKIP_IDEMPOTENCY_STORE_HEADER } from "../core/idempotency";
+import { idempotent } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { PrepaidPort } from "../core/ports";
 import { canAccessEvent } from "../events/audience";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { closeDueEvents } from "./close";
-import { findBookingAction, recordBookingAction, type BookingActionKey } from "./contracts";
+import { recordBookingAction, type BookingActionKey } from "./contracts";
 import { rsvpDeps } from "./deps";
 import { toRsvpView, type EventRow, type GuestRow, type RsvpStatus, type RsvpView } from "./model";
 import {
   buildBookingActionKey,
   checkBookingContract,
   computeSeatFeeSek,
-  hydrateBookingActionResponse,
   reconcilePaidOffers,
-  replyStaleAction,
+  replayBookingAction,
+  replyBookingResult,
   toStoredBookingSnapshot,
   type StaleActionError,
 } from "./offers";
@@ -143,6 +143,7 @@ async function clearRemainingOffersIfFull(
 
 export type ClaimError =
   | "not_found"
+  | "invalid_body"
   | "event_ended"
   | "rsvp_not_closed"
   | "event_not_settled"
@@ -181,18 +182,11 @@ export async function claimSpot(
     const [e] = await tx.select().from(event).where(eq(event.id, input.eventId)).for("update");
     if (!e) return { ok: false, error: "not_found" } as const;
     const isV2 = resolveEventBookingPolicy(e) === "v2";
-    if (isV2 && input.bookingAction) {
-      const found = await findBookingAction(tx, input.bookingAction);
-      if (found !== "miss") {
-        if (found.kind === "mismatch") {
-          return { ok: false, error: "idempotency_key_payload_mismatch" } as const;
-        }
-        return {
-          ok: true,
-          replayed: true,
-          statusCode: found.statusCode,
-          body: await hydrateBookingActionResponse(tx, found.responseJson),
-        } as const;
+    if (isV2) {
+      const replayed = await replayBookingAction(tx, input.bookingAction);
+      if (replayed) return replayed;
+      if (input.offerId === undefined || input.expectedFeeSek === undefined) {
+        return { ok: false, error: "invalid_body" } as const;
       }
     }
     if (e.status === "cancelled" || e.status === "completed" || e.startsAt <= now) {
@@ -261,15 +255,17 @@ export async function claimSpot(
         row.memberId,
         row.tier,
         target.id,
-        `guest:${target.id}:${String(now.getTime())}`,
+        isV2 && target.offerId
+          ? `guest:${target.id}:${target.offerId}`
+          : `guest:${target.id}:${String(now.getTime())}`,
         input.prepaid ? { prepaid: input.prepaid } : {},
       );
       const chargedSek = chargeRes.reused || !chargeRes.entryId ? 0 : eventSeatFeeSek(e);
 
-      const newConfirmedCount = decision.roster.confirmed.length;
       if (isV2) {
         await reconcilePaidOffers(tx, clock, e);
       } else {
+        const newConfirmedCount = decision.roster.confirmed.length;
         await afterSeatsFilled(tx, clock, e, 1);
         if (newConfirmedCount >= e.capacity) {
           await clearRemainingOffersIfFull(tx, clock, e, rsvpIds);
@@ -347,15 +343,15 @@ export async function claimSpot(
       row.memberId,
       row.tier,
       null,
-      `${row.id}:${String(now.getTime())}`,
+      isV2 && row.offerId ? `${row.id}:${row.offerId}` : `${row.id}:${String(now.getTime())}`,
       input.prepaid ? { prepaid: input.prepaid } : {},
     );
     const chargedSek = chargeRes.reused || !chargeRes.entryId ? 0 : eventSeatFeeSek(e);
 
-    const newConfirmedCount = decision.roster.confirmed.length;
     if (isV2) {
       await reconcilePaidOffers(tx, clock, e);
     } else {
+      const newConfirmedCount = decision.roster.confirmed.length;
       await afterSeatsFilled(tx, clock, e, 1);
       if (newConfirmedCount >= e.capacity) {
         await clearRemainingOffersIfFull(tx, clock, e, rsvpIds);
@@ -416,22 +412,5 @@ export default new Hono<AppEnv>()
       ...(bookingAction ? { bookingAction } : {}),
     });
 
-    if (result.ok && "replayed" in result) {
-      c.header("Idempotent-Replayed", "true");
-      c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
-      return c.json(result.body, result.statusCode as 200);
-    }
-    if (result.ok) {
-      return c.json({
-        rsvp: result.rsvp,
-        ...(result.chargedSek !== undefined ? { chargedSek: result.chargedSek } : {}),
-      });
-    }
-    if (result.error === "stale_action") return replyStaleAction(c, result);
-    if (result.error === "idempotency_key_payload_mismatch") {
-      c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
-      return c.json({ error: result.error }, 409);
-    }
-    if (result.error === "not_found") return c.json({ error: "not_found" }, 404);
-    return c.json({ error: result.error }, 409);
+    return replyBookingResult(c, result);
   });

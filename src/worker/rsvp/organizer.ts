@@ -20,6 +20,7 @@ import { reverseMemberEventCharges } from "./eventchange";
 import {
   cancelLocked,
   fillInstant,
+  toRsvpView,
   type EventRow,
   type GuestRow,
   type RsvpRow,
@@ -58,18 +59,7 @@ function parseRemoveBody(body: unknown): { memberId: string; guestId?: string } 
   return { memberId: memberId.trim(), guestId: guestId.trim() };
 }
 
-function toView(row: RsvpRow, guests: readonly GuestRow[]): RsvpView {
-  return {
-    id: row.id,
-    status: row.status,
-    tier: row.tier,
-    guests: isActive(row.status)
-      ? guests
-          .filter((g) => isActive(g.status))
-          .map((g) => ({ id: g.id, name: g.name, status: g.status }))
-      : [],
-  };
-}
+const toView = toRsvpView;
 
 async function guestsOf(tx: Tx, rsvpId: string): Promise<GuestRow[]> {
   return tx

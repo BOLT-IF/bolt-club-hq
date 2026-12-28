@@ -12,6 +12,7 @@ import {
   notification,
   notificationPref,
   outboundPush,
+  pass,
   rsvp,
   series,
   term,
@@ -987,5 +988,336 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     expect(legPut.status).toBe(200);
     const legDel = await send("DELETE", `/events/${legacyEv.id}/rsvp`, player, { contract: null });
     expect(legDel.status).toBe(200);
+  });
+
+  it("Review fix 1: v2 claimSpot requires offerId & expectedFeeSek and putLateRsvp requires action & expectedFeeSek on join", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const host = await makeMember(t.db);
+    const waiter = await makeMember(t.db);
+    const ev = await seedSeriesEvent(admin.id, { capacity: 1 });
+
+    await send("PUT", `/events/${ev.id}/rsvp`, host, { body: { guests: [] } });
+    clock.advance(1_000);
+    await send("PUT", `/events/${ev.id}/rsvp`, waiter, { body: { guests: [] } });
+    clock.set(new Date(T_CLOSE));
+    await closeEvent(t.db, clock, ev.id);
+
+    clock.set(new Date(T_1000));
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} });
+    const offerId = (await rowOf(ev.id, waiter.id))!.offerId!;
+
+    expect((await send("POST", `/events/${ev.id}/claim`, waiter, { body: {} })).status).toBe(400);
+    expect(
+      (await send("POST", `/events/${ev.id}/claim`, waiter, { body: { offerId } })).status,
+    ).toBe(400);
+    expect(
+      (await send("POST", `/events/${ev.id}/claim`, waiter, { body: { expectedFeeSek: FEE } }))
+        .status,
+    ).toBe(400);
+
+    expect(
+      (await send("PUT", `/events/${ev.id}/rsvp/late`, waiter, { body: { guests: [] } })).status,
+    ).toBe(400);
+    expect(
+      (
+        await send("PUT", `/events/${ev.id}/rsvp/late`, waiter, {
+          body: { action: "join", guests: [] },
+        })
+      ).status,
+    ).toBe(400);
+  });
+
+  it("Review fix 2: same-millisecond claim -> free cancel -> re-offer -> re-claim uses fresh offerId key and charges 85 kr", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const host = await makeMember(t.db);
+    const waiter = await makeMember(t.db);
+    const ev = await seedSeriesEvent(admin.id, { capacity: 1 });
+
+    await send("PUT", `/events/${ev.id}/rsvp`, host, { body: { guests: [] } });
+    clock.advance(1_000);
+    await send("PUT", `/events/${ev.id}/rsvp`, waiter, { body: { guests: [] } });
+    clock.set(new Date(T_CLOSE));
+    await closeEvent(t.db, clock, ev.id);
+
+    // Open a material-change free-cancel window and keep FixedClock frozen at T_1000 throughout.
+    clock.set(new Date(T_1000));
+    await t.db
+      .update(event)
+      .set({ materialChangeAt: new Date(T_1000) })
+      .where(eq(event.id, ev.id));
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} });
+
+    const offer1 = (await rowOf(ev.id, waiter.id))!.offerId!;
+    const c1 = await send("POST", `/events/${ev.id}/claim`, waiter, {
+      body: { offerId: offer1, expectedFeeSek: FEE },
+    });
+    expect(c1.status).toBe(200);
+    expect(await c1.json()).toMatchObject({ chargedSek: FEE });
+    const firstChargeEntryId = (await rowOf(ev.id, waiter.id))!.activeChargeEntryId!;
+
+    expect(
+      (await send("POST", `/events/${ev.id}/rsvp/late-cancel`, waiter, { body: {} })).status,
+    ).toBe(200);
+    expect(
+      (
+        await send("PUT", `/events/${ev.id}/rsvp/late`, waiter, {
+          body: { action: "waitlist_join", guests: [] },
+        })
+      ).status,
+    ).toBe(200);
+
+    const offer2 = (await rowOf(ev.id, waiter.id))!.offerId!;
+    expect(offer2).toMatch(/^off_/);
+    expect(offer2).not.toBe(offer1);
+
+    const c2 = await send("POST", `/events/${ev.id}/claim`, waiter, {
+      body: { offerId: offer2, expectedFeeSek: FEE },
+    });
+    expect(c2.status).toBe(200);
+    expect(await c2.json()).toMatchObject({ chargedSek: FEE });
+
+    const finalRow = (await rowOf(ev.id, waiter.id))!;
+    expect(finalRow.activeChargeEntryId).toBeTruthy();
+    expect(finalRow.activeChargeEntryId).not.toBe(firstChargeEntryId);
+
+    const entries = await t.db
+      .select()
+      .from(ledgerEntry)
+      .where(and(eq(ledgerEntry.eventId, ev.id), eq(ledgerEntry.memberId, waiter.id)));
+    const balance = entries.reduce((acc, e) => acc + e.amountSek, 0);
+    expect(balance).toBe(FEE);
+    const secondCharge = entries.find((e) => e.id === finalRow.activeChargeEntryId);
+    expect(secondCharge?.idempotencyKey).toContain(offer2);
+  });
+
+  it("Review fix 3: waitlist_join rejects an already-active RSVP with 409 stale_action (status_changed) and preserves existing guests", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const host = await makeMember(t.db);
+    const waiter = await makeMember(t.db);
+    const ev = await seedSeriesEvent(admin.id, { capacity: 1 });
+
+    await send("PUT", `/events/${ev.id}/rsvp`, host, { body: { guests: [] } });
+    clock.advance(1_000);
+    await send("PUT", `/events/${ev.id}/rsvp`, waiter, { body: { guests: ["KeepMe"] } });
+    clock.set(new Date(T_CLOSE));
+    await closeEvent(t.db, clock, ev.id);
+
+    clock.set(new Date(T_1000));
+    const res = await send("PUT", `/events/${ev.id}/rsvp/late`, waiter, {
+      body: { action: "waitlist_join", guests: [] },
+    });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({
+      error: "stale_action",
+      reason: "status_changed",
+      actualStatus: "waitlisted",
+    });
+
+    const wRow = (await rowOf(ev.id, waiter.id))!;
+    const gs = await t.db.select().from(guest).where(eq(guest.rsvpId, wRow.id));
+    expect(gs).toHaveLength(1);
+    expect(gs[0]?.name).toBe("KeepMe");
+    expect(gs[0]?.status).toBe("waitlisted");
+  });
+
+  it("Review fix 4a: durable replay after idempotency_record deletion covers join, waitlist_join, guest_edit (live rename hydration), leave, late_cancel and rejects action mismatch", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const p1 = await makeMember(t.db);
+    const p2 = await makeMember(t.db);
+    const ev = await seedSeriesEvent(admin.id, { capacity: 1 });
+
+    clock.set(new Date(T_CLOSE));
+    await closeEvent(t.db, clock, ev.id);
+
+    // 1) join
+    clock.set(new Date(T_1000));
+    const joinBody = { action: "join", guests: [], expectedFeeSek: FEE };
+    expect(
+      (await send("PUT", `/events/${ev.id}/rsvp/late`, p1, { key: "act-join", body: joinBody }))
+        .status,
+    ).toBe(200);
+
+    // 2) waitlist_join
+    const wlBody = { action: "waitlist_join", guests: ["OldGuestName"] };
+    expect(
+      (await send("PUT", `/events/${ev.id}/rsvp/late`, p2, { key: "act-wl", body: wlBody })).status,
+    ).toBe(200);
+
+    // 3) guest_edit
+    const editBody = { action: "guest_edit", guests: ["EditedGuestName"] };
+    expect(
+      (await send("PUT", `/events/${ev.id}/rsvp/late`, p2, { key: "act-edit", body: editBody }))
+        .status,
+    ).toBe(200);
+
+    // 4) leave (p2) and late_cancel (p1)
+    const leaveBody = { action: "leave", expectedStatus: "waitlisted" };
+    expect(
+      (
+        await send("POST", `/events/${ev.id}/rsvp/late-cancel`, p2, {
+          key: "act-leave",
+          body: leaveBody,
+        })
+      ).status,
+    ).toBe(200);
+    const lcBody = { action: "late_cancel", expectedStatus: "confirmed" };
+    expect(
+      (
+        await send("POST", `/events/${ev.id}/rsvp/late-cancel`, p1, {
+          key: "act-lc",
+          body: lcBody,
+        })
+      ).status,
+    ).toBe(200);
+
+    // Verify zero guest PII in booking_action.response_json, rename guest in DB, delete HTTP cache, advance past start!
+    const p2Row = (await rowOf(ev.id, p2.id))!;
+    await t.db.update(guest).set({ name: "LiveRenamedGuest" }).where(eq(guest.rsvpId, p2Row.id));
+    const acts = await t.db.select().from(bookingAction).where(eq(bookingAction.eventId, ev.id));
+    expect(acts).toHaveLength(5);
+    for (const a of acts) {
+      const jsonText = JSON.stringify(a.responseJson);
+      expect(jsonText).not.toContain("OldGuestName");
+      expect(jsonText).not.toContain("EditedGuestName");
+      expect(jsonText).not.toContain("LiveRenamedGuest");
+    }
+    await t.db.delete(idempotencyRecord);
+    clock.set(new Date(T_1801));
+
+    const rJoin = await send("PUT", `/events/${ev.id}/rsvp/late`, p1, {
+      key: "act-join",
+      body: joinBody,
+    });
+    expect(rJoin.status).toBe(200);
+    expect(rJoin.headers.get("Idempotent-Replayed")).toBe("true");
+    expect((await rJoin.json<PostCloseBody>()).rsvp?.status).toBe("confirmed");
+
+    const rWl = await send("PUT", `/events/${ev.id}/rsvp/late`, p2, {
+      key: "act-wl",
+      body: wlBody,
+    });
+    expect(rWl.status).toBe(200);
+    expect(rWl.headers.get("Idempotent-Replayed")).toBe("true");
+    expect((await rWl.json<PostCloseBody>()).rsvp?.guests[0]?.name).toBe("LiveRenamedGuest");
+
+    const rEdit = await send("PUT", `/events/${ev.id}/rsvp/late`, p2, {
+      key: "act-edit",
+      body: editBody,
+    });
+    expect(rEdit.status).toBe(200);
+    expect(rEdit.headers.get("Idempotent-Replayed")).toBe("true");
+    expect((await rEdit.json<PostCloseBody>()).rsvp?.guests[0]?.name).toBe("LiveRenamedGuest");
+
+    const rLeave = await send("POST", `/events/${ev.id}/rsvp/late-cancel`, p2, {
+      key: "act-leave",
+      body: leaveBody,
+    });
+    expect(rLeave.status).toBe(200);
+    expect(rLeave.headers.get("Idempotent-Replayed")).toBe("true");
+    expect((await rLeave.json<PostCloseBody>()).rsvp?.status).toBe("cancelled");
+
+    const rLc = await send("POST", `/events/${ev.id}/rsvp/late-cancel`, p1, {
+      key: "act-lc",
+      body: lcBody,
+    });
+    expect(rLc.status).toBe(200);
+    expect(rLc.headers.get("Idempotent-Replayed")).toBe("true");
+    expect((await rLc.json<PostCloseBody>()).rsvp?.status).toBe("late_cancelled");
+
+    // Reusing the same Idempotency-Key with a different action must return 409 idempotency_key_payload_mismatch.
+    const mismatch = await send("POST", `/events/${ev.id}/rsvp/late-cancel`, p1, {
+      key: "act-join",
+      body: lcBody,
+    });
+    expect(mismatch.status).toBe(409);
+    expect(await mismatch.json()).toEqual({ error: "idempotency_key_payload_mismatch" });
+  });
+
+  it("Review fix 4b: real pass rows enforce exact rsvpCloseAt boundary and charge guest 85 kr even when host has active pass", async () => {
+    configureRsvpDeps({});
+    const admin = await makeMember(t.db, { role: "admin" });
+    const h1 = await makeMember(t.db);
+    const exactBuyer = await makeMember(t.db);
+    const passHost = await makeMember(t.db);
+    const ev = await seedSeriesEvent(admin.id, { capacity: 2 });
+
+    // Real active pass bought strictly before close covers passHost (0 kr), NOT passHost's guest (85 kr).
+    await t.db.insert(pass).values({
+      id: "pas_before_close",
+      memberId: passHost.id,
+      seriesId: "ser_1",
+      priceCharged: 1000,
+      eventsCovered: 5,
+      status: "active",
+      purchasedAt: new Date(T_SETUP),
+    });
+    // Real pass bought at exact rsvpCloseAt does NOT cover exactBuyer (85 kr).
+    await t.db.insert(pass).values({
+      id: "pas_exact_close",
+      memberId: exactBuyer.id,
+      seriesId: "ser_1",
+      priceCharged: 1000,
+      eventsCovered: 5,
+      status: "active",
+      purchasedAt: new Date(T_CLOSE),
+    });
+
+    await send("PUT", `/events/${ev.id}/rsvp`, passHost, { body: { guests: ["HostGuest"] } });
+    clock.advance(1_000);
+    await send("PUT", `/events/${ev.id}/rsvp`, h1, { body: { guests: [] } });
+    clock.advance(1_000);
+    await send("PUT", `/events/${ev.id}/rsvp`, exactBuyer, { body: { guests: [] } });
+
+    clock.set(new Date(T_CLOSE));
+    await closeEvent(t.db, clock, ev.id);
+
+    // At T_1000, h1 cancels -> exactBuyer and passHost's guest are both offered!
+    clock.set(new Date(T_1000));
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h1, { body: {} });
+
+    const exactStatus = await (
+      await send("GET", `/events/${ev.id}/rsvp/postclose`, exactBuyer)
+    ).json<PostCloseBody>();
+    expect(exactStatus.unitFeeSek).toBe(FEE);
+
+    const exactRow = (await rowOf(ev.id, exactBuyer.id))!;
+    const exactWrong = await send("POST", `/events/${ev.id}/claim`, exactBuyer, {
+      body: { offerId: exactRow.offerId, expectedFeeSek: 0 },
+    });
+    expect(exactWrong.status).toBe(409);
+    expect(await exactWrong.json()).toMatchObject({
+      error: "stale_action",
+      reason: "price_changed",
+      actualFeeSek: FEE,
+    });
+
+    const hostStatus = await (
+      await send("GET", `/events/${ev.id}/rsvp/postclose`, passHost)
+    ).json<PostCloseBody>();
+    expect(hostStatus.unitFeeSek).toBe(0);
+    expect(hostStatus.guestUnitFeeSek).toBe(FEE);
+
+    const hostRow = (await rowOf(ev.id, passHost.id))!;
+    const [hostGuest] = await t.db.select().from(guest).where(eq(guest.rsvpId, hostRow.id));
+    expect(hostGuest?.status).toBe("offered");
+    const guestWrong = await send("POST", `/events/${ev.id}/claim`, passHost, {
+      body: { guestId: hostGuest!.id, offerId: hostGuest!.offerId, expectedFeeSek: 0 },
+    });
+    expect(guestWrong.status).toBe(409);
+    expect(await guestWrong.json()).toMatchObject({
+      error: "stale_action",
+      reason: "price_changed",
+      actualFeeSek: FEE,
+    });
+
+    const guestOk = await send("POST", `/events/${ev.id}/claim`, passHost, {
+      body: { guestId: hostGuest!.id, offerId: hostGuest!.offerId, expectedFeeSek: FEE },
+    });
+    expect(guestOk.status).toBe(200);
+    expect(await guestOk.json()).toMatchObject({ chargedSek: FEE });
+    const hostCharges = await chargesFor(ev.id, passHost.id);
+    expect(hostCharges).toHaveLength(1);
+    expect(hostCharges[0]?.guestId).toBe(hostGuest!.id);
+    expect(hostCharges[0]?.amountSek).toBe(FEE);
   });
 });

@@ -267,7 +267,13 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
       // Inside cutoff (48h - 2h = 46h) -> Johan is offered, not auto-promoted.
       clock.set(at(46));
       await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, { body: {} });
-      const claim = await send("POST", `/events/${ev.id}/claim`, johan.clerkUserId, { body: {} });
+      const [johanOffer] = await t.db
+        .select()
+        .from(rsvp)
+        .where(and(eq(rsvp.eventId, ev.id), eq(rsvp.memberId, johan.id)));
+      const claim = await send("POST", `/events/${ev.id}/claim`, johan.clerkUserId, {
+        body: { offerId: johanOffer!.offerId, expectedFeeSek: 85 },
+      });
       expect(claim.status).toBe(200);
 
       await assertEventReconciled(t.db, ev.id, { [anders.id]: 85, [johan.id]: 85 });
@@ -294,7 +300,7 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
       await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, { body: {} });
       clock.set(at(27));
       const join = await send("PUT", `/events/${ev.id}/rsvp/late`, johan.clerkUserId, {
-        body: { guests: [] },
+        body: { action: "join", guests: [], expectedFeeSek: 85 },
       });
       expect(join.status).toBe(200);
 
@@ -426,10 +432,10 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
         const newcomers = await Promise.all([makeMember(t.db), makeMember(t.db)]);
         clock.advance(1_000);
         await send("PUT", `/events/${ev.id}/rsvp/late`, newcomers[0].clerkUserId, {
-          body: { guests: [] },
+          body: { action: "join", guests: [], expectedFeeSek: 85 },
         });
         await send("PUT", `/events/${ev.id}/rsvp/late`, newcomers[1].clerkUserId, {
-          body: { guests: [] },
+          body: { action: "join", guests: [], expectedFeeSek: 85 },
         });
 
         const [erikRow] = await t.db
@@ -472,26 +478,36 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
 
     // Johan takes the spot -> event full (1/1).
     clock.set(at(27));
-    await send("PUT", `/events/${ev.id}/rsvp/late`, johan.clerkUserId, { body: { guests: [] } });
+    await send("PUT", `/events/${ev.id}/rsvp/late`, johan.clerkUserId, {
+      body: { action: "join", guests: [], expectedFeeSek: 85 },
+    });
 
     // Anders returns while full (waitlisted), withdraws (cancelled), rejoins (waitlisted).
     clock.set(at(28));
     expect(
       (
         await send("PUT", `/events/${ev.id}/rsvp/late`, anders.clerkUserId, {
-          body: { guests: [] },
+          body: { action: "waitlist_join", guests: [] },
         })
       ).status,
     ).toBe(200);
     clock.set(at(29));
     await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, { body: {} });
     clock.set(at(30));
-    await send("PUT", `/events/${ev.id}/rsvp/late`, anders.clerkUserId, { body: { guests: [] } });
+    await send("PUT", `/events/${ev.id}/rsvp/late`, anders.clerkUserId, {
+      body: { action: "waitlist_join", guests: [] },
+    });
 
     // Inside cutoff (46h): Johan cancels -> Anders offered -> Anders claims!
     clock.set(at(46));
     await send("POST", `/events/${ev.id}/rsvp/late-cancel`, johan.clerkUserId, { body: {} });
-    const claim = await send("POST", `/events/${ev.id}/claim`, anders.clerkUserId, { body: {} });
+    const [andersOffer] = await t.db
+      .select()
+      .from(rsvp)
+      .where(and(eq(rsvp.eventId, ev.id), eq(rsvp.memberId, anders.id)));
+    const claim = await send("POST", `/events/${ev.id}/claim`, anders.clerkUserId, {
+      body: { offerId: andersOffer!.offerId, expectedFeeSek: 0 },
+    });
     expect(claim.status).toBe(200);
 
     await assertEventReconciled(t.db, ev.id, { [anders.id]: 85, [johan.id]: 85 });
@@ -680,7 +696,7 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     );
 
     const join = await send("PUT", `/events/${ev.id}/rsvp/late`, player.clerkUserId, {
-      body: { guests: [] },
+      body: { action: "join", guests: [], expectedFeeSek: 85 },
     });
     expect(join.status).toBe(200);
     await assertEventReconciled(t.db, ev.id, { [player.id]: 85 });
@@ -718,7 +734,7 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     expect(
       (
         await send("PUT", `/events/${ev.id}/rsvp/late`, returning.clerkUserId, {
-          body: { guests: [] },
+          body: { action: "join", guests: [], expectedFeeSek: 0 },
         })
       ).status,
     ).toBe(200);
@@ -815,7 +831,7 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     expect(
       (
         await send("PUT", `/events/${ev.id}/rsvp/late`, anders.clerkUserId, {
-          body: { guests: [] },
+          body: { action: "join", guests: [], expectedFeeSek: 0 },
         })
       ).status,
     ).toBe(200);

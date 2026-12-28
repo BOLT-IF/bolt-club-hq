@@ -134,7 +134,9 @@ describe("S14.1 v2 close finality, total-mode split, unsettled block & close rac
     clock.set(at(25));
     await send("POST", `/events/${ev.id}/rsvp/late-cancel`, players[0]!.clerkUserId, { body: {} });
     const newcomer = await makeMember(t.db);
-    await send("PUT", `/events/${ev.id}/rsvp/late`, newcomer.clerkUserId, { body: { guests: [] } });
+    await send("PUT", `/events/${ev.id}/rsvp/late`, newcomer.clerkUserId, {
+      body: { action: "join", guests: [], expectedFeeSek: 14 },
+    });
 
     const [afterRosterChange] = await t.db.select().from(event).where(eq(event.id, ev.id));
     expect(afterRosterChange?.settledShareSek).toBe(14);
@@ -168,13 +170,13 @@ describe("S14.1 v2 close finality, total-mode split, unsettled block & close rac
 
     clock.set(at(25));
     const lateRes = await send("PUT", `/events/${ev.id}/rsvp/late`, joiner.clerkUserId, {
-      body: { guests: [] },
+      body: { action: "join", guests: [], expectedFeeSek: 0 },
     });
     expect(lateRes.status).toBe(409);
     expect(await lateRes.json()).toEqual({ error: "event_not_settled" });
 
     const claimRes = await send("POST", `/events/${ev.id}/claim`, claimant.clerkUserId, {
-      body: {},
+      body: { offerId: "off_unsettled", expectedFeeSek: 0 },
     });
     expect(claimRes.status).toBe(409);
     expect(await claimRes.json()).toEqual({ error: "event_not_settled" });

@@ -12,6 +12,7 @@ import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import {
   BOOKING_CONTRACT_HEADER,
+  findBookingAction,
   hashBookingPayload,
   requireBookingContractVersion,
   type BookingActionKey,
@@ -325,6 +326,35 @@ export function toStoredBookingSnapshot(
   };
 }
 
+export type ReplayBookingActionResult =
+  | null
+  | { readonly ok: false; readonly error: "idempotency_key_payload_mismatch" }
+  | {
+      readonly ok: true;
+      readonly replayed: true;
+      readonly statusCode: number;
+      readonly body: Record<string, unknown>;
+    };
+
+/** Looks up a durable `booking_action` record and hydrates live guest names on hit. */
+export async function replayBookingAction(
+  tx: Tx,
+  key: BookingActionKey | undefined,
+): Promise<ReplayBookingActionResult> {
+  if (!key) return null;
+  const found = await findBookingAction(tx, key);
+  if (found === "miss") return null;
+  if (found.kind === "mismatch") {
+    return { ok: false, error: "idempotency_key_payload_mismatch" };
+  }
+  return {
+    ok: true,
+    replayed: true,
+    statusCode: found.statusCode,
+    body: await hydrateBookingActionResponse(tx, found.responseJson),
+  };
+}
+
 /** Re-hydrates live guest names from `guest` when replaying a PII-free `booking_action` snapshot. */
 export async function hydrateBookingActionResponse(
   tx: Tx,
@@ -344,13 +374,15 @@ export async function hydrateBookingActionResponse(
     id: snap.rsvp.id,
     status: snap.rsvp.status,
     tier: snap.rsvp.tier,
-    offerId: snap.rsvp.offerId,
-    firstLateCancelledAt: snap.rsvp.firstLateCancelledAt,
+    ...(snap.rsvp.offerId ? { offerId: snap.rsvp.offerId } : {}),
+    ...(snap.rsvp.firstLateCancelledAt
+      ? { firstLateCancelledAt: snap.rsvp.firstLateCancelledAt }
+      : {}),
     guests: snap.rsvp.guests.map((g) => ({
       id: g.id,
       name: nameById.get(g.id) ?? "Guest",
       status: g.status,
-      offerId: g.offerId,
+      ...(g.offerId ? { offerId: g.offerId } : {}),
     })),
   };
   return {
@@ -359,14 +391,43 @@ export async function hydrateBookingActionResponse(
   };
 }
 
-export function replyStaleAction(c: Context<AppEnv>, error: StaleActionError): Response {
-  return c.json(
-    {
-      error: "stale_action",
-      reason: error.reason,
-      ...(error.actualFeeSek !== undefined ? { actualFeeSek: error.actualFeeSek } : {}),
-      ...(error.actualStatus !== undefined ? { actualStatus: error.actualStatus } : {}),
-    },
-    409,
-  );
+export type BookingRouteResult =
+  | { ok: true; rsvp: RsvpView; chargedSek?: number }
+  | { ok: true; replayed: true; statusCode: number; body: Record<string, unknown> }
+  | { ok: false; error: string; max?: number }
+  | StaleActionError;
+
+/** Shared HTTP reply mapper for `claimSpot`, `putLateRsvp`, and `lateCancelRsvp`. */
+export function replyBookingResult(c: Context<AppEnv>, result: BookingRouteResult): Response {
+  if (result.ok && "replayed" in result) {
+    c.header("Idempotent-Replayed", "true");
+    c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
+    return c.json(result.body, result.statusCode as 200);
+  }
+  if (result.ok) {
+    return c.json({
+      rsvp: result.rsvp,
+      ...(result.chargedSek !== undefined ? { chargedSek: result.chargedSek } : {}),
+    });
+  }
+  if (result.error === "stale_action") {
+    const stale = result as StaleActionError;
+    return c.json(
+      {
+        error: "stale_action",
+        reason: stale.reason,
+        ...(stale.actualFeeSek !== undefined ? { actualFeeSek: stale.actualFeeSek } : {}),
+        ...(stale.actualStatus !== undefined ? { actualStatus: stale.actualStatus } : {}),
+      },
+      409,
+    );
+  }
+  if (result.error === "idempotency_key_payload_mismatch") {
+    c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
+    return c.json({ error: result.error }, 409);
+  }
+  if (result.error === "invalid_body") return c.json({ error: "invalid_body" }, 400);
+  if (result.error === "guest_limit") return c.json({ error: "guest_limit", max: result.max }, 400);
+  if (result.error === "not_found") return c.json({ error: "not_found" }, 404);
+  return c.json({ error: result.error }, 409);
 }

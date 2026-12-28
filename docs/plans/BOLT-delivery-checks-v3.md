@@ -2,7 +2,7 @@
 
 **Design v3 · 28 December 2026 · Release A (`A01`–`A12`) verified & merged with `FLAG_BOOKING_V2="off"` (ready for activation rehearsal); Releases B & C pending.** [Decision brief](./BOLT-booking-design-v3.md) · [Council record](./BOLT-council-v3.md)
 
-Each row below is a release condition with its own ID. Replace ☐ with the issue, PR and passing evidence as each is completed. Group related checks in a single story where they change together. Use [the existing test-first definition of done](../../docs/STORIES.md#L15). No GitHub issues or PRs have been created.
+Each row below is a release condition with its own ID. Replace ☐ with the issue, PR and passing evidence as each is completed. Group related checks in a single story where they change together. Use [the existing test-first definition of done](../../docs/STORIES.md#L15).
 
 ## A · Paid club bookings
 

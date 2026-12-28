@@ -228,12 +228,17 @@ export async function eraseMember(
         .from(receipt)
         .where(eq(receipt.memberId, targetId));
       const receiptIds = memberReceipts.map((r) => r.id);
+      const rosterNoteActions = [
+        "event.roster_correction",
+        "event.roster_remove",
+        "event.roster_remove_guest",
+      ];
       const auditConditions = [
         and(eq(auditLog.entity, "member"), eq(auditLog.entityId, targetId)),
         eq(auditLog.actorId, targetId),
         and(
           eq(auditLog.entity, "event"),
-          eq(auditLog.action, "event.roster_correction"),
+          inArray(auditLog.action, rosterNoteActions),
           sql`CASE WHEN ${auditLog.after} IS NOT NULL AND ${auditLog.after} LIKE '{%' THEN (${auditLog.after}::jsonb->>'beneficiaryMemberId') = ${targetId} ELSE FALSE END`,
         ),
       ];
@@ -253,7 +258,7 @@ export async function eraseMember(
         .where(or(...auditConditions));
       for (const row of relatedAudits) {
         const redactInvalid = row.entity === "member" && row.entityId === targetId;
-        const redactNote = row.entity === "event" && row.action === "event.roster_correction";
+        const redactNote = row.entity === "event" && rosterNoteActions.includes(row.action);
         const nextBefore = pseudonymizeAuditJson(row.before, targetId, redactInvalid, redactNote);
         const nextAfter = pseudonymizeAuditJson(row.after, targetId, redactInvalid, redactNote);
         if (nextBefore !== row.before || nextAfter !== row.after) {

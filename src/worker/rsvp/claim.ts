@@ -401,6 +401,7 @@ export default new Hono<AppEnv>().use(CLAIM_PATH, contextMiddleware()).post(
     actionOf: () => "claim",
     hashPayload: (raw) => raw,
     hydrate: hydrateBookingActionResponse,
+    cacheClientErrors: true,
   }),
   async (c) => {
     const rawBody: unknown = await c.req.json().catch(() => ({}));

@@ -700,7 +700,7 @@ export async function organizerRemoveMember(
       const targetStatus = targetGuest ? targetGuest.status : row.status;
       const requiresChoice = e.status === "closed" && targetStatus === "confirmed";
       if (requiresChoice) {
-        if (input.reason === undefined) {
+        if (input.reason === undefined || input.reason === "simple") {
           const preview = await computeRemovePreview(
             tx,
             clock,
@@ -717,13 +717,6 @@ export async function organizerRemoveMember(
             reason: "consequence_changed",
             preview,
           } as const;
-        }
-        if (
-          input.reason !== "player_cancelled" &&
-          input.reason !== "reduce_headcount" &&
-          input.reason !== "admin_correction"
-        ) {
-          return { ok: false, error: "invalid_body" } as const;
         }
         if (input.reason === "admin_correction") {
           if (input.actor.role !== "admin") return { ok: false, error: "admin_required" } as const;

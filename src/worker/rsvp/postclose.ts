@@ -912,6 +912,7 @@ export default new Hono<AppEnv>()
       actionOf: (parsed) => parsed.action ?? "join",
       hashPayload: (raw) => raw ?? {},
       hydrate: hydrateBookingActionResponse,
+      cacheClientErrors: true,
     }),
     async (c) => {
       const rawBody: unknown = await c.req.json().catch(() => ({}));
@@ -950,6 +951,7 @@ export default new Hono<AppEnv>()
       actionOf: (parsed) => parsed.action ?? "late_cancel",
       hashPayload: (raw) => raw ?? {},
       hydrate: hydrateBookingActionResponse,
+      cacheClientErrors: true,
     }),
     async (c) => {
       const rawBody: unknown = await c.req.json().catch(() => ({}));

@@ -1282,5 +1282,19 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
     expect(staleBody.error).toBe("stale_action");
     expect(staleBody.reason).toBe("consequence_changed");
     expect(staleBody.preview?.reason).toBe("player_cancelled");
+
+    // Also covers the UI race where RosterRemoveSheet sends reason: "simple" for a waitlisted->confirmed seat.
+    const staleSimple = await send("POST", `/events/${ev.id}/roster/remove`, admin.clerkUserId, {
+      body: { memberId: p1.id, reason: "simple" },
+    });
+    expect(staleSimple.status).toBe(409);
+    const staleSimpleBody = await staleSimple.json<{
+      error: string;
+      reason: string;
+      preview: { reason: string } | null;
+    }>();
+    expect(staleSimpleBody.error).toBe("stale_action");
+    expect(staleSimpleBody.reason).toBe("consequence_changed");
+    expect(staleSimpleBody.preview?.reason).toBe("player_cancelled");
   });
 });

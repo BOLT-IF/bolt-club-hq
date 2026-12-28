@@ -321,9 +321,10 @@ export function withBookingActionRecovery<P>(
     actionOf: (parsed: P) => BookingActionKind;
     hashPayload?: (raw: unknown, parsed: P) => unknown;
     hydrate: (tx: Tx, responseJson: unknown) => Promise<Record<string, unknown>>;
+    cacheClientErrors?: boolean;
   },
 ): MiddlewareHandler<AppEnv> {
-  const guard = idempotent(route, { cacheClientErrors: false });
+  const guard = idempotent(route, { cacheClientErrors: options.cacheClientErrors ?? false });
   return async (c, next) => {
     const response = await guard(c, next);
     if (!response || response.status !== 409) return response;

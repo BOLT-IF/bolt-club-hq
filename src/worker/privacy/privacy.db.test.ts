@@ -851,18 +851,31 @@ describe("privacy: export, erasure, retention (S2.5)", () => {
       const admin = await makeMember(t.db, { role: "admin" });
       const target = await makeMember(t.db, { displayName: "Erased Beneficiary" });
 
-      await t.db.insert(auditLog).values({
-        id: "aud_rc_1",
-        actorId: admin.id,
-        action: "event.roster_correction",
-        entity: "event",
-        entityId: "evt_rc_1",
-        after: JSON.stringify({
-          beneficiaryMemberId: target.id,
-          note: "Contact foo@example.com for refund",
-          amountSek: 120,
-        }),
-      });
+      await t.db.insert(auditLog).values([
+        {
+          id: "aud_rc_1",
+          actorId: admin.id,
+          action: "event.roster_correction",
+          entity: "event",
+          entityId: "evt_rc_1",
+          after: JSON.stringify({
+            beneficiaryMemberId: target.id,
+            note: "Contact foo@example.com for refund",
+            amountSek: 120,
+          }),
+        },
+        {
+          id: "aud_rr_1",
+          actorId: admin.id,
+          action: "event.roster_remove",
+          entity: "event",
+          entityId: "evt_rc_1",
+          after: JSON.stringify({
+            beneficiaryMemberId: target.id,
+            note: "Direct API note for foo@example.com",
+          }),
+        },
+      ]);
 
       configureClerkErase(
         createClerkUserDeleter(() => Promise.resolve(new Response(null, { status: 200 }))),
@@ -877,6 +890,10 @@ describe("privacy: export, erasure, retention (S2.5)", () => {
       expect(parsed.note).toBe("[redacted]");
       expect(parsed.amountSek).toBe(120);
       expect(parsed.beneficiaryMemberId).toBe(target.id);
+
+      const [removeRow] = await t.db.select().from(auditLog).where(eq(auditLog.id, "aud_rr_1"));
+      const parsedRemove = JSON.parse(removeRow!.after!) as Record<string, unknown>;
+      expect(parsedRemove.note).toBe("[redacted]");
     });
   });
 

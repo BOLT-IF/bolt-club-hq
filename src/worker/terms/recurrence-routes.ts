@@ -17,6 +17,8 @@ import { requireGuard } from "../core/permissions";
 import { eventsDeps } from "../events/deps";
 import { createEvent, type EventRow } from "../events/model";
 import { eventOgKey, ogSnapshot } from "../events/rules";
+import { closeEventLocked } from "../rsvp/close";
+import { validateCommitmentSafeEdit } from "../rsvp/eventchange";
 import { markDue } from "../scheduler/schedule";
 import type { AppEnv } from "../types";
 import { derivePassCap } from "./rules";
@@ -380,13 +382,21 @@ export default new Hono<AppEnv>()
         const found = await loadSeries(tx, seriesId, true);
         if (!found) return fail(404, "not_found");
         const { series: s, term: t } = found;
-        const [row] = await tx
+        let [row] = await tx
           .select()
           .from(event)
           .where(and(eq(event.id, eventId), eq(event.seriesId, seriesId)))
           .for("update");
         if (!row) return fail(404, "not_found");
         if (t.status === "closed") return fail(409, "term_closed");
+        if (
+          row.status === "scheduled" &&
+          row.closedProcessedAt === null &&
+          row.rsvpCloseAt <= now
+        ) {
+          const closed = await closeEventLocked(tx, clock, row);
+          if (closed) row = closed;
+        }
         // After close, date/time/location changes are material (PLAN §6.6): that is S4.4c.
         if (row.status !== "scheduled" || row.rsvpCloseAt <= now) return fail(409, "event_closed");
 
@@ -400,6 +410,19 @@ export default new Hono<AppEnv>()
         const times = occurrenceAt(local.date, startTime, durationMin, offset);
         if (times.rsvpCloseAt <= now)
           return fail(422, "invalid_input", { detail: "RSVP close would be in the past" });
+
+        const safe = await validateCommitmentSafeEdit(
+          tx,
+          row,
+          {
+            ...(patch.adhocFee !== undefined ? { adhocFee: patch.adhocFee } : {}),
+            ...(patch.startTime !== undefined || patch.rsvpCloseOffsetMin !== undefined
+              ? { rsvpCloseAt: times.rsvpCloseAt }
+              : {}),
+          },
+          now,
+        );
+        if (!safe.ok) return fail(409, safe.error);
 
         let passCap = s.passCap;
         let overridden = false;

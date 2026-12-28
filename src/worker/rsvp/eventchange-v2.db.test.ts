@@ -194,7 +194,9 @@ describe("S14.1 commitment-safe edits (event + recurrence) & partially waived re
     clock.set(NOW);
     const receiptedMember = await makeMember(t.db, { displayName: "Receipted" });
     const ev2 = await seedSeriesAndEvent(admin.id, { adhocFee: 85 });
-    await send("PUT", `/events/${ev2.id}/rsvp`, receiptedMember.clerkUserId, { body: { guests: [] } });
+    await send("PUT", `/events/${ev2.id}/rsvp`, receiptedMember.clerkUserId, {
+      body: { guests: [] },
+    });
     clock.set(at(24));
     await closeEvent(t.db, clock, ev2.id);
 

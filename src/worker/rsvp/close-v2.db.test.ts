@@ -2,14 +2,7 @@ import { Hono } from "hono";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import {
-  clubSettings,
-  event,
-  ledgerEntry,
-  rsvp,
-  series,
-  term,
-} from "../../../db/schema";
+import { clubSettings, event, ledgerEntry, rsvp, series, term } from "../../../db/schema";
 import { FixedClock } from "../core/clock";
 import { configureRequestDeps } from "../core/context";
 import { TEST_IDENTITY_HEADER } from "../core/test-identity";
@@ -127,7 +120,10 @@ describe("S14.1 v2 close finality, total-mode split, unsettled block & close rac
 
     const [closed] = await t.db.select().from(event).where(eq(event.id, ev.id));
     expect(closed?.settledShareSek).toBe(14);
-    const closeEntries = await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.eventId, ev.id));
+    const closeEntries = await t.db
+      .select()
+      .from(ledgerEntry)
+      .where(eq(ledgerEntry.eventId, ev.id));
     expect(closeEntries).toHaveLength(15);
     expect(closeEntries.every((e) => e.amountSek === 14)).toBe(true);
 
@@ -174,7 +170,9 @@ describe("S14.1 v2 close finality, total-mode split, unsettled block & close rac
     expect(lateRes.status).toBe(409);
     expect(await lateRes.json()).toEqual({ error: "event_not_settled" });
 
-    const claimRes = await send("POST", `/events/${ev.id}/claim`, claimant.clerkUserId, { body: {} });
+    const claimRes = await send("POST", `/events/${ev.id}/claim`, claimant.clerkUserId, {
+      body: {},
+    });
     expect(claimRes.status).toBe(409);
     expect(await claimRes.json()).toEqual({ error: "event_not_settled" });
 
@@ -184,7 +182,9 @@ describe("S14.1 v2 close finality, total-mode split, unsettled block & close rac
     expect(addRes.status).toBe(409);
     expect(await addRes.json()).toEqual({ error: "event_not_settled" });
 
-    expect(await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.eventId, ev.id))).toHaveLength(0);
+    expect(
+      await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.eventId, ev.id)),
+    ).toHaveLength(0);
   });
 
   it("Concurrent close, close-on-read, detail edit, and cancel allocate and charge exactly once", async () => {

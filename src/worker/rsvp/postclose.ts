@@ -33,7 +33,8 @@ import {
   type RsvpView,
   parseGuests,
 } from "./model";
-import { afterSeatsFilled, chargeConfirmedCandidate } from "./refill";
+import { resolveEventBookingPolicy } from "./policy";
+import { afterSeatsFilled, chargeConfirmedCandidate, isUnsettledTotalEvent } from "./refill";
 import { ACTIVE_STATUSES, loadRoster } from "./roster";
 
 const LATE_PATH = "/events/:id/rsvp/late";
@@ -275,6 +276,7 @@ type PostCloseError =
   | "rsvp_not_closed"
   | "rsvp_cutoff_frozen"
   | "event_ended"
+  | "event_not_settled"
   | "guest_limit"
   | "no_active_rsvp";
 
@@ -299,14 +301,18 @@ export async function putLateRsvp(
     if (e.status !== "closed") {
       return { ok: false, error: "rsvp_not_closed" } as const;
     }
+    if (isUnsettledTotalEvent(e)) {
+      return { ok: false, error: "event_not_settled" } as const;
+    }
     if (input.guests.length > e.maxGuestsPerMember) {
       return { ok: false, error: "guest_limit", max: e.maxGuestsPerMember } as const;
     }
 
     const existing = await findRsvp(tx, e.id, input.memberId);
     const reopening = !existing || !isActive(existing.status);
+    const isV2 = resolveEventBookingPolicy(e) === "v2";
     const cutoffMin = await getCutoffMinutes(tx, e);
-    if (reopening && now.getTime() >= e.startsAt.getTime() - cutoffMin * 60_000) {
+    if (!isV2 && reopening && now.getTime() >= e.startsAt.getTime() - cutoffMin * 60_000) {
       return { ok: false, error: "rsvp_cutoff_frozen" } as const;
     }
 
@@ -380,8 +386,7 @@ export async function putLateRsvp(
     for (const [i, g] of active.entries()) {
       const name = input.guests[i];
       if (name === undefined) {
-        const wasConfirmed = await cancelGuestRow(tx, g, now, freeWindow);
-        if (wasConfirmed && freeWindow) {
+        if (g.status === "confirmed" && freeWindow) {
           await reverseMemberEventCharges(tx, clock, {
             eventId: e.id,
             memberId: input.memberId,
@@ -389,6 +394,7 @@ export async function putLateRsvp(
             keyPrefix: "free-cancel",
           });
         }
+        await cancelGuestRow(tx, g, now, freeWindow);
       } else if (name !== g.name) {
         await tx.update(guest).set({ name }).where(eq(guest.id, g.id));
       }
@@ -426,11 +432,14 @@ async function cancelGuestRow(
   freeWindow: boolean,
 ): Promise<boolean> {
   const wasConfirmed = g.status === "confirmed";
+  const isLate = wasConfirmed && !freeWindow;
   await tx
     .update(guest)
     .set({
-      status: wasConfirmed && !freeWindow ? "late_cancelled" : "cancelled",
+      status: isLate ? "late_cancelled" : "cancelled",
       cancelledAt: now,
+      ...(isLate ? { firstLateCancelledAt: g.firstLateCancelledAt ?? now } : {}),
+      activeChargeEntryId: null,
     })
     .where(eq(guest.id, g.id));
   return wasConfirmed;
@@ -465,17 +474,17 @@ export async function lateCancelRsvp(
     if (input.guestId) {
       const target = currentGuests.find((g) => g.id === input.guestId && isActive(g.status));
       if (!target) return { ok: false, error: "not_found" } as const;
+      if (target.status === "confirmed" && freeWindow) {
+        await reverseMemberEventCharges(tx, clock, {
+          eventId: e.id,
+          memberId: input.memberId,
+          guestId: target.id,
+          keyPrefix: "free-cancel",
+        });
+      }
       const wasConfirmed = await cancelGuestRow(tx, target, now, freeWindow);
 
       if (wasConfirmed) {
-        if (freeWindow) {
-          await reverseMemberEventCharges(tx, clock, {
-            eventId: e.id,
-            memberId: input.memberId,
-            guestId: target.id,
-            keyPrefix: "free-cancel",
-          });
-        }
         await runPromotionAndRefill(tx, clock, e, row.id);
       }
       const updatedGuests = await guestsOf(tx, row.id);
@@ -486,15 +495,32 @@ export async function lateCancelRsvp(
 
     // Host cancel cascades to all active guests.
     const hostWasConfirmed = row.status === "confirmed";
+    const confirmedGuestIds = currentGuests
+      .filter((g) => isActive(g.status) && g.status === "confirmed")
+      .map((g) => g.id);
+
+    if (freeWindow) {
+      await reverseMemberEventCharges(tx, clock, {
+        eventId: e.id,
+        memberId: input.memberId,
+        seatScope: { includeMember: hostWasConfirmed, guestIds: confirmedGuestIds },
+        keyPrefix: "free-cancel",
+      });
+    }
+
+    const isLate = hostWasConfirmed && !freeWindow;
     const [cancelled] = await tx
       .update(rsvp)
       .set({
-        status: hostWasConfirmed && !freeWindow ? "late_cancelled" : "cancelled",
+        status: isLate ? "late_cancelled" : "cancelled",
         cancelledAt: now,
+        ...(isLate ? { firstLateCancelledAt: row.firstLateCancelledAt ?? now } : {}),
+        activeChargeEntryId: null,
+        activeChargeReused: false,
         // #197: stamp the capacity in effect at cancel time. A later capacity raise
         // refunds this member only if final capacity EXCEEDS this stamp — the seat
         // was genuinely re-sold (an extra court), not restored from a reduction.
-        ...(hostWasConfirmed && !freeWindow ? { cancelledAtCapacity: e.capacity } : {}),
+        ...(isLate ? { cancelledAtCapacity: e.capacity } : {}),
       })
       .where(eq(rsvp.id, row.id))
       .returning();
@@ -504,14 +530,6 @@ export async function lateCancelRsvp(
     for (const g of currentGuests) {
       if (!isActive(g.status)) continue;
       if (await cancelGuestRow(tx, g, now, freeWindow)) freedSpot = true;
-    }
-
-    if (freeWindow) {
-      await reverseMemberEventCharges(tx, clock, {
-        eventId: e.id,
-        memberId: input.memberId,
-        keyPrefix: "free-cancel",
-      });
     }
 
     if (freedSpot) {

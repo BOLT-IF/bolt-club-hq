@@ -8,6 +8,7 @@ import { publishEvent } from "../core/events";
 import { splitTotalCost } from "../events/cost-split";
 import { createLedgerService } from "../ledger/service";
 import { createNotifyPort } from "../notifications/notify";
+import { rsvpDeps } from "./deps";
 
 type EventRow = typeof event.$inferSelect;
 type RsvpRow = typeof rsvp.$inferSelect;
@@ -70,136 +71,183 @@ function buildCloseNotification(
 }
 
 /**
+ * Closes an already-locked event row inside the caller's transaction (S14.1).
+ * Callers locking both `series` and `event` must acquire `series` before `event`.
+ * Returns the updated closed event row, or null when the row is not due / already closed.
+ */
+export async function closeEventLocked(
+  tx: Tx,
+  clock: Clock,
+  e: EventRow,
+): Promise<EventRow | null> {
+  const now = clock.now();
+  if (e.closedProcessedAt !== null || e.status !== "scheduled" || e.rsvpCloseAt > now) {
+    return null;
+  }
+
+  const activeRsvps = await tx
+    .select()
+    .from(rsvp)
+    .where(and(eq(rsvp.eventId, e.id), inArray(rsvp.status, [...ACTIVE_STATUSES])))
+    .orderBy(asc(rsvp.requestedAt), asc(rsvp.id));
+
+  const effectiveRsvps: RsvpRow[] = [];
+  if (e.kind === "series") {
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment -- PgTransaction satisfies Db here; isPrepaid receives tx directly.
+    const prepaid = rsvpDeps().prepaid(tx);
+    for (const r of activeRsvps) {
+      if (r.tier === 1) {
+        const covered = await prepaid.isPrepaid({ memberId: r.memberId, eventId: e.id, tx });
+        if (!covered) {
+          await tx.update(rsvp).set({ tier: 2 }).where(eq(rsvp.id, r.id));
+          effectiveRsvps.push({ ...r, tier: 2 });
+          continue;
+        }
+      }
+      effectiveRsvps.push(r);
+    }
+  } else {
+    effectiveRsvps.push(...activeRsvps);
+  }
+
+  const rsvpIds = effectiveRsvps.map((r) => r.id);
+  const activeGuests: GuestRow[] =
+    rsvpIds.length === 0
+      ? []
+      : await tx
+          .select()
+          .from(guest)
+          .where(and(inArray(guest.rsvpId, rsvpIds), inArray(guest.status, [...ACTIVE_STATUSES])))
+          .orderBy(asc(guest.requestedAt), asc(guest.id));
+
+  const candidates: Candidate[] = [
+    ...effectiveRsvps.map((r) => ({
+      kind: "member" as const,
+      id: r.id,
+      // PLAN §6.8: tier 1 only on series events; admin/member one-offs never have tier 1.
+      tier: e.kind === "series" && r.tier === 1 ? (1 as const) : (2 as const),
+      requestedAt: r.requestedAt.getTime(),
+    })),
+    ...activeGuests.map((g) => ({
+      kind: "guest" as const,
+      id: g.id,
+      hostId: g.rsvpId,
+      tier: 3 as const,
+      requestedAt: g.requestedAt.getTime(),
+    })),
+  ];
+
+  const roster = allocate({ mode: e.allocationMode, capacity: e.capacity, candidates });
+
+  const confirmedMemberIds = new Set(
+    roster.confirmed.filter((c) => c.kind === "member").map((c) => c.id),
+  );
+  const waitlistedMemberIds = new Set(
+    roster.waitlist.filter((c) => c.kind === "member").map((c) => c.id),
+  );
+  const confirmedGuestIds = new Set(
+    roster.confirmed.filter((c) => c.kind === "guest").map((c) => c.id),
+  );
+  const waitlistedGuestIds = new Set(
+    roster.waitlist.filter((c) => c.kind === "guest").map((c) => c.id),
+  );
+
+  await persistAllocation(
+    tx,
+    now,
+    effectiveRsvps,
+    activeGuests,
+    confirmedMemberIds,
+    waitlistedMemberIds,
+    confirmedGuestIds,
+    waitlistedGuestIds,
+  );
+
+  const confirmedSeats = confirmedMemberIds.size + confirmedGuestIds.size;
+  const settledShareSek =
+    e.adhocFeeMode === "total" && confirmedSeats > 0
+      ? splitTotalCost(e.adhocFee, confirmedSeats).shareSek
+      : null;
+
+  const [closedEvent] = await tx
+    .update(event)
+    .set({
+      status: "closed",
+      closedProcessedAt: now,
+      ...(settledShareSek !== null ? { settledShareSek } : {}),
+    })
+    .where(eq(event.id, e.id))
+    .returning();
+  if (!closedEvent) throw new Error("closeEvent: update returned no row");
+
+  const chargedByMember = await chargeConfirmed(
+    tx,
+    clock,
+    closedEvent,
+    effectiveRsvps,
+    activeGuests,
+    confirmedMemberIds,
+    confirmedGuestIds,
+  );
+
+  await notifyParticipants(
+    tx,
+    clock,
+    closedEvent,
+    effectiveRsvps,
+    activeGuests,
+    confirmedMemberIds,
+    confirmedGuestIds,
+    chargedByMember,
+  );
+
+  await publishEvent(tx, clock, {
+    id: `evo_close_${e.id}`,
+    type: "event_closed",
+    payload: {
+      eventId: e.id,
+      closedAt: now.toISOString(),
+      confirmedCount: roster.confirmed.length,
+      waitlistedCount: roster.waitlist.length,
+    },
+  });
+
+  return closedEvent;
+}
+
+/**
  * Closes one event inside a single transaction (PLAN §6.3):
- * 1. Lock the event row (`FOR UPDATE SKIP LOCKED`) and re-check `closed_processed_at`.
- * 2. Run the S4.1 allocation engine and persist confirmed/waitlisted statuses (`confirmedAt` from Clock).
- * 3. Write ledger charges (`close:<eventId>:<memberId>`, guest charges to host with `guestId`).
- * 4. Queue notifications once (`close-notify:<eventId>:<memberId>`, `rsvp_status`) and publish `event_closed`.
+ * 1. Peek `seriesId`, lock `series` before `event` (`FOR UPDATE SKIP LOCKED`), re-verify `seriesId`.
+ * 2. Run `closeEventLocked` (re-check close state, verify live passes, allocate, charge, notify, outbox).
  *
  * Returns true if this call closed the event, false if already closed, not due, or locked by another worker.
  */
 export async function closeEvent(db: Db | Tx, clock: Clock, eventId: string): Promise<boolean> {
-  const now = clock.now();
+  const [peek] = await db
+    .select({ seriesId: event.seriesId })
+    .from(event)
+    .where(eq(event.id, eventId));
+  if (!peek) return false;
+
   return db.transaction(async (tx) => {
+    if (peek.seriesId !== null) {
+      await tx
+        .select({ id: series.id })
+        .from(series)
+        .where(eq(series.id, peek.seriesId))
+        .for("update");
+    }
     const [e] = await tx
       .select()
       .from(event)
       .where(eq(event.id, eventId))
       .for("update", { skipLocked: true });
 
-    if (!e || e.closedProcessedAt !== null || e.status !== "scheduled" || e.rsvpCloseAt > now) {
+    if (!e || e.seriesId !== peek.seriesId) {
       return false;
     }
 
-    const activeRsvps = await tx
-      .select()
-      .from(rsvp)
-      .where(and(eq(rsvp.eventId, e.id), inArray(rsvp.status, [...ACTIVE_STATUSES])))
-      .orderBy(asc(rsvp.requestedAt), asc(rsvp.id));
-
-    const rsvpIds = activeRsvps.map((r) => r.id);
-    const activeGuests: GuestRow[] =
-      rsvpIds.length === 0
-        ? []
-        : await tx
-            .select()
-            .from(guest)
-            .where(and(inArray(guest.rsvpId, rsvpIds), inArray(guest.status, [...ACTIVE_STATUSES])))
-            .orderBy(asc(guest.requestedAt), asc(guest.id));
-
-    const candidates: Candidate[] = [
-      ...activeRsvps.map((r) => ({
-        kind: "member" as const,
-        id: r.id,
-        // PLAN §6.8: tier 1 only on series events; admin/member one-offs never have tier 1.
-        tier: e.kind === "series" && r.tier === 1 ? (1 as const) : (2 as const),
-        requestedAt: r.requestedAt.getTime(),
-      })),
-      ...activeGuests.map((g) => ({
-        kind: "guest" as const,
-        id: g.id,
-        hostId: g.rsvpId,
-        tier: 3 as const,
-        requestedAt: g.requestedAt.getTime(),
-      })),
-    ];
-
-    const roster = allocate({ mode: e.allocationMode, capacity: e.capacity, candidates });
-
-    const confirmedMemberIds = new Set(
-      roster.confirmed.filter((c) => c.kind === "member").map((c) => c.id),
-    );
-    const waitlistedMemberIds = new Set(
-      roster.waitlist.filter((c) => c.kind === "member").map((c) => c.id),
-    );
-    const confirmedGuestIds = new Set(
-      roster.confirmed.filter((c) => c.kind === "guest").map((c) => c.id),
-    );
-    const waitlistedGuestIds = new Set(
-      roster.waitlist.filter((c) => c.kind === "guest").map((c) => c.id),
-    );
-
-    await persistAllocation(
-      tx,
-      now,
-      activeRsvps,
-      activeGuests,
-      confirmedMemberIds,
-      waitlistedMemberIds,
-      confirmedGuestIds,
-      waitlistedGuestIds,
-    );
-
-    const confirmedSeats = confirmedMemberIds.size + confirmedGuestIds.size;
-    const settledShareSek =
-      e.adhocFeeMode === "total" && confirmedSeats > 0
-        ? splitTotalCost(e.adhocFee, confirmedSeats).shareSek
-        : null;
-
-    const [closedEvent] = await tx
-      .update(event)
-      .set({
-        status: "closed",
-        closedProcessedAt: now,
-        ...(settledShareSek !== null ? { settledShareSek } : {}),
-      })
-      .where(eq(event.id, e.id))
-      .returning();
-    if (!closedEvent) throw new Error("closeEvent: update returned no row");
-
-    const chargedByMember = await chargeConfirmed(
-      tx,
-      clock,
-      closedEvent,
-      activeRsvps,
-      activeGuests,
-      confirmedMemberIds,
-      confirmedGuestIds,
-    );
-
-    await notifyParticipants(
-      tx,
-      clock,
-      closedEvent,
-      activeRsvps,
-      activeGuests,
-      confirmedMemberIds,
-      confirmedGuestIds,
-      chargedByMember,
-    );
-
-    await publishEvent(tx, clock, {
-      id: `evo_close_${e.id}`,
-      type: "event_closed",
-      payload: {
-        eventId: e.id,
-        closedAt: now.toISOString(),
-        confirmedCount: roster.confirmed.length,
-        waitlistedCount: roster.waitlist.length,
-      },
-    });
-
-    return true;
+    return (await closeEventLocked(tx, clock, e)) !== null;
   });
 }
 
@@ -278,13 +326,17 @@ async function chargeConfirmed(
     // Admin one-offs have no tier 1 (PLAN §6.8): everyone confirmed pays.
     if (e.kind === "series" && r.tier === 1) continue;
 
-    await ledger.charge({
+    const res = await ledger.charge({
       memberId: r.memberId,
       amountSek: unitFee,
       reason: "adhoc",
       eventId: e.id,
       idempotencyKey: `close:${e.id}:${r.memberId}`,
     });
+    await tx
+      .update(rsvp)
+      .set({ activeChargeEntryId: res.entryId, activeChargeReused: false })
+      .where(eq(rsvp.id, r.id));
     chargedByMember.set(r.memberId, (chargedByMember.get(r.memberId) ?? 0) + unitFee);
   }
 
@@ -294,7 +346,7 @@ async function chargeConfirmed(
     if (!host) continue;
 
     // Guests are always charged to their host, even when the host is prepaid (PLAN §6.4).
-    await ledger.charge({
+    const res = await ledger.charge({
       memberId: host.memberId,
       amountSek: unitFee,
       reason: "guest",
@@ -302,6 +354,7 @@ async function chargeConfirmed(
       guestId: g.id,
       idempotencyKey: `close:${e.id}:guest:${g.id}`,
     });
+    await tx.update(guest).set({ activeChargeEntryId: res.entryId }).where(eq(guest.id, g.id));
     chargedByMember.set(host.memberId, (chargedByMember.get(host.memberId) ?? 0) + unitFee);
   }
 

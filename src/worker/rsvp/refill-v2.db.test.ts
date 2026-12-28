@@ -44,7 +44,10 @@ async function assertEventReconciled(
 ): Promise<void> {
   const entries = await db.select().from(ledgerEntry).where(eq(ledgerEntry.eventId, eventId));
   for (const row of entries) {
-    expect(Number.isInteger(row.amountSek), `non-integer ledger amount ${String(row.amountSek)}`).toBe(true);
+    expect(
+      Number.isInteger(row.amountSek),
+      `non-integer ledger amount ${String(row.amountSek)}`,
+    ).toBe(true);
   }
 
   for (const [memberId, expected] of Object.entries(expectedBalanceByMember)) {
@@ -54,7 +57,9 @@ async function assertEventReconciled(
   }
 
   const reversedIds = new Set(
-    entries.filter((e) => e.kind === "reversal" && e.reversesEntryId).map((e) => e.reversesEntryId!),
+    entries
+      .filter((e) => e.kind === "reversal" && e.reversesEntryId)
+      .map((e) => e.reversesEntryId!),
   );
   const liveCharges = entries.filter((e) => e.kind === "charge" && !reversedIds.has(e.id));
 
@@ -74,12 +79,18 @@ async function assertEventReconciled(
   const rsvps = await db.select().from(rsvp).where(eq(rsvp.eventId, eventId));
   for (const r of rsvps) {
     if (r.status === "confirmed" && !(ev.kind === "series" && r.tier === 1)) {
-      expect(seatKeys.has(`${r.memberId}:self`), `missing charge for confirmed member ${r.memberId}`).toBe(true);
+      expect(
+        seatKeys.has(`${r.memberId}:self`),
+        `missing charge for confirmed member ${r.memberId}`,
+      ).toBe(true);
     }
     const gs = await db.select().from(guest).where(eq(guest.rsvpId, r.id));
     for (const g of gs) {
       if (g.status === "confirmed") {
-        expect(seatKeys.has(`${r.memberId}:${g.id}`), `missing charge for confirmed guest ${g.id}`).toBe(true);
+        expect(
+          seatKeys.has(`${r.memberId}:${g.id}`),
+          `missing charge for confirmed guest ${g.id}`,
+        ).toBe(true);
       }
     }
   }
@@ -203,7 +214,9 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     const lateEv = await seedSeriesEvent(admin.id);
 
     await send("PUT", `/events/${beforeEv.id}/rsvp`, anders.clerkUserId, { body: { guests: [] } });
-    expect((await send("DELETE", `/events/${beforeEv.id}/rsvp`, anders.clerkUserId)).status).toBe(200);
+    expect((await send("DELETE", `/events/${beforeEv.id}/rsvp`, anders.clerkUserId)).status).toBe(
+      200,
+    );
 
     await send("PUT", `/events/${lateEv.id}/rsvp`, anders.clerkUserId, { body: { guests: [] } });
 
@@ -251,7 +264,10 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
       expect(claim.status).toBe(200);
 
       await assertEventReconciled(t.db, ev.id, { [anders.id]: 85, [johan.id]: 85 });
-      const notifs = await t.db.select().from(notification).where(eq(notification.memberId, anders.id));
+      const notifs = await t.db
+        .select()
+        .from(notification)
+        .where(eq(notification.memberId, anders.id));
       expect(notifs.some((n) => n.title === "Spot refilled")).toBe(false);
       const entries = await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.eventId, ev.id));
       expect(entries.filter((e) => e.kind === "reversal")).toHaveLength(0);
@@ -276,7 +292,10 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
       expect(join.status).toBe(200);
 
       await assertEventReconciled(t.db, ev.id, { [anders.id]: 85, [johan.id]: 85 });
-      const notifs = await t.db.select().from(notification).where(eq(notification.memberId, anders.id));
+      const notifs = await t.db
+        .select()
+        .from(notification)
+        .where(eq(notification.memberId, anders.id));
       expect(notifs.some((n) => n.title === "Spot refilled")).toBe(false);
     });
 
@@ -298,7 +317,10 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
       expect(add.status).toBe(200);
 
       await assertEventReconciled(t.db, ev.id, { [anders.id]: 85, [johan.id]: 85 });
-      const notifs = await t.db.select().from(notification).where(eq(notification.memberId, anders.id));
+      const notifs = await t.db
+        .select()
+        .from(notification)
+        .where(eq(notification.memberId, anders.id));
       expect(notifs.some((n) => n.title === "Spot refilled")).toBe(false);
     });
 
@@ -328,7 +350,10 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
       expect(raise.status).toBe(200);
 
       await assertEventReconciled(t.db, ev.id, { [anders.id]: 85, [w1.id]: 85, [johan.id]: 85 });
-      const notifs = await t.db.select().from(notification).where(eq(notification.memberId, anders.id));
+      const notifs = await t.db
+        .select()
+        .from(notification)
+        .where(eq(notification.memberId, anders.id));
       expect(notifs.some((n) => n.title === "Spot refilled")).toBe(false);
     });
   });
@@ -366,10 +391,10 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
         // Return both so roster returns to 7/8 or 8/8 -> original obligations unchanged.
         const newcomers = await Promise.all([makeMember(t.db), makeMember(t.db)]);
         clock.advance(1_000);
-        await send("PUT", `/events/${ev.id}/rsvp/late`, newcomers[0]!.clerkUserId, {
+        await send("PUT", `/events/${ev.id}/rsvp/late`, newcomers[0].clerkUserId, {
           body: { guests: [] },
         });
-        await send("PUT", `/events/${ev.id}/rsvp/late`, newcomers[1]!.clerkUserId, {
+        await send("PUT", `/events/${ev.id}/rsvp/late`, newcomers[1].clerkUserId, {
           body: { guests: [] },
         });
 
@@ -383,8 +408,8 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
         const expected: Record<string, number> = {
           [erik.id]: 0,
           [anders.id]: 85,
-          [newcomers[0]!.id]: 85,
-          [newcomers[1]!.id]: 85,
+          [newcomers[0].id]: 85,
+          [newcomers[1].id]: 85,
         };
         for (const m of others) expected[m.id] = 85;
         await assertEventReconciled(t.db, ev.id, expected);
@@ -418,8 +443,11 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     // Anders returns while full (waitlisted), withdraws (cancelled), rejoins (waitlisted).
     clock.set(at(28));
     expect(
-      (await send("PUT", `/events/${ev.id}/rsvp/late`, anders.clerkUserId, { body: { guests: [] } }))
-        .status,
+      (
+        await send("PUT", `/events/${ev.id}/rsvp/late`, anders.clerkUserId, {
+          body: { guests: [] },
+        })
+      ).status,
     ).toBe(200);
     clock.set(at(29));
     await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, { body: {} });
@@ -482,8 +510,9 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     const put10 = await send("PUT", `/events/${ev10.id}/rsvp`, host10.clerkUserId, {
       body: { guests: ["Ravi", "Lina"] },
     });
-    const host10Guests = (await put10.json<{ rsvp: { guests: Array<{ id: string; name: string }> } }>())
-      .rsvp.guests;
+    const host10Guests = (
+      await put10.json<{ rsvp: { guests: Array<{ id: string; name: string }> } }>()
+    ).rsvp.guests;
     const ravi = host10Guests.find((g) => g.name === "Ravi")!;
     const lina = host10Guests.find((g) => g.name === "Lina")!;
 
@@ -492,16 +521,21 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     // host10 (0) + Ravi (85 confirmed) + Lina (0 waitlisted) = 85 kr.
     await assertEventReconciled(t.db, ev10.id, { [host10.id]: 85 });
 
-    // Ravi cancels late outside material-change window.
-    clock.set(at(26));
-    const raviCancel = await send("POST", `/events/${ev10.id}/rsvp/late-cancel`, host10.clerkUserId, {
-      body: { guestId: ravi.id },
-    });
+    // Ravi cancels late inside the 3h offer phase (at(70) for startsAt=at(72)) so Lina waits (not auto-promoted; S14.2 removes auto-promote entirely).
+    clock.set(at(70));
+    const raviCancel = await send(
+      "POST",
+      `/events/${ev10.id}/rsvp/late-cancel`,
+      host10.clerkUserId,
+      {
+        body: { guestId: ravi.id },
+      },
+    );
     expect(raviCancel.status).toBe(200);
     await assertEventReconciled(t.db, ev10.id, { [host10.id]: 85 });
 
     // Material change opens 24h free-cancel window; host cancels inside it.
-    clock.set(at(27));
+    clock.set(at(70.5));
     expect(
       (
         await send("PATCH", `/events/${ev10.id}/details`, admin.clerkUserId, {
@@ -510,7 +544,7 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
       ).status,
     ).toBe(200);
 
-    clock.set(at(28));
+    clock.set(at(71));
     expect(
       (await send("POST", `/events/${ev10.id}/rsvp/late-cancel`, host10.clerkUserId, { body: {} }))
         .status,
@@ -521,7 +555,7 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     const [raviRow] = await t.db.select().from(guest).where(eq(guest.id, ravi.id));
     const [linaRow] = await t.db.select().from(guest).where(eq(guest.id, lina.id));
     expect(raviRow?.status).toBe("late_cancelled");
-    expect(raviRow?.firstLateCancelledAt?.toISOString()).toBe(at(26).toISOString());
+    expect(raviRow?.firstLateCancelledAt?.toISOString()).toBe(at(70).toISOString());
     expect(linaRow?.firstLateCancelledAt).toBeNull();
     const ev10Reversals = (
       await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.eventId, ev10.id))

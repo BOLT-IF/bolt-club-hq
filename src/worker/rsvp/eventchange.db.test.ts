@@ -234,17 +234,23 @@ describe("event cancellation + material changes (S4.4c)", () => {
     expect(unchanged?.adhocFee).toBe(120);
   });
 
-  it("editing the fee before close succeeds, and title-only change after close does not open free-cancel window", async () => {
+  it("editing the fee before close succeeds (raising before bookings, or lowering while booked), and title-only change after close does not open free-cancel window", async () => {
     const admin = await makeMember(t.db, { role: "admin" });
     const alice = await makeMember(t.db);
     const ev = await seedSeries(admin.id);
 
-    await send("PUT", `/events/${ev.id}/rsvp`, alice.clerkUserId, { body: { guests: [] } });
-
-    const preCloseFee = await send("PATCH", `/events/${ev.id}/details`, admin.clerkUserId, {
+    const preBookingRaise = await send("PATCH", `/events/${ev.id}/details`, admin.clerkUserId, {
       body: { adhocFee: 150 },
     });
-    expect(preCloseFee.status).toBe(200);
+    expect(preBookingRaise.status).toBe(200);
+
+    await send("PUT", `/events/${ev.id}/rsvp`, alice.clerkUserId, { body: { guests: [] } });
+
+    const blockedRaise = await send("PATCH", `/events/${ev.id}/details`, admin.clerkUserId, {
+      body: { adhocFee: 180 },
+    });
+    expect(blockedRaise.status).toBe(409);
+    expect(await blockedRaise.json()).toEqual({ error: "commitment_protected" });
 
     clock.set(at(24));
     expect(await closeEvent(t.db, clock, ev.id)).toBe(true);

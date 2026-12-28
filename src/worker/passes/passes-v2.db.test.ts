@@ -60,7 +60,10 @@ describe("S14.1 pass coverage boundaries, revoke-preview, overdue close-first re
     }
     const res = await app().request(path, init, testEnv);
     const text = await res.text();
-    return { status: res.status, body: text ? (JSON.parse(text) as Record<string, unknown>) : null };
+    return {
+      status: res.status,
+      body: text ? (JSON.parse(text) as Record<string, unknown>) : null,
+    };
   }
 
   async function seedSeriesWithDates(dates: string[]) {
@@ -208,7 +211,10 @@ describe("S14.1 pass coverage boundaries, revoke-preview, overdue close-first re
       .where(and(eq(rsvp.eventId, evs[0]!.id), eq(rsvp.memberId, buyer.id)));
     expect(r0).toMatchObject({ status: "requested", tier: 2, confirmedAt: null });
 
-    const [note] = await t.db.select().from(notification).where(eq(notification.memberId, buyer.id));
+    const [note] = await t.db
+      .select()
+      .from(notification)
+      .where(eq(notification.memberId, buyer.id));
     expect(note?.body.toLowerCase()).toContain("cancel before");
   });
 

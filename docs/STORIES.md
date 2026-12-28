@@ -778,6 +778,98 @@ S13.0 contract (integrator) → S13.1 cost-split domain (pure) → S13.2 worker 
 
 ---
 
+## E14: Paid club booking rules (Release A)
+
+Full spec: [`docs/plans/BOLT-booking-implementation-plan-v3.md`](./plans/BOLT-booking-implementation-plan-v3.md), [`docs/plans/BOLT-booking-design-v3.md`](./plans/BOLT-booking-design-v3.md), [`docs/plans/BOLT-delivery-checks-v3.md`](./plans/BOLT-delivery-checks-v3.md). Operational note: production is between terms (2026-12-28); `S14.0` still adds an explicit stored per-event policy marker so both clean cutover and grandfathered dates are deterministically supported and tested. Release cadence: run `S14.0 → S14.4` + independent adversarial review at **Gate A**, then stop to evaluate before Release B/C.
+
+```text
+S14.0 contracts & rollout
+  ├── S14.1 → S14.2 → S14.3
+  └── S14.4 (member UX & History)
+             │
+          Gate A
+```
+
+### S14.0 Booking contracts, compatibility and rollout foundation · M · high tier
+- **Depends on:** none · **Acceptance:** `A01`
+- **Owns:** `db/schema/`, `db/migrations/`, `src/worker/core/`, `src/worker/rsvp/policy*`, `src/worker/rsvp/contracts*`, `src/worker/rsvp/deps.ts`, `src/worker/events/model.ts`, `src/worker/events/routes.ts`, `src/worker/events/routes.db.test.ts`, `src/worker/test-support/`, `wrangler.jsonc`, `src/app/api/client.ts`, `src/app/api/events.ts`, `docs/plans/BOLT-delivery-checks-v3.md`, `docs/plans/BOLT-booking-implementation-plan-v3.md`
+- Shared policy resolver, action contracts, common test fixtures, inventory of existing paid events/commitments/offers/obligations, minimum additive schema for late history, offer identity, financial attribution, and reliable retries, plus a single temporary activation mechanism with per-event protection marker and stale-client `409 refresh_required` guard.
+- **Tests first:**
+  1. clean deployment with zero existing bookings;
+  2. deployment with an already-booked protected event, waiting players, and prior cancellation obligations;
+  3. booking attempted during policy activation;
+  4. event rescheduled across the activation date;
+  5. old application writing against the expanded schema;
+  6. cached PWA attempting an obsolete paid action returns `409 refresh_required`.
+
+### S14.1 Allocation, money, cancellations and passes · L · high tier
+- **Depends on:** S14.0 · **Acceptance:** `A03, A07, A08, A09, A10`
+- **Owns:** `src/domain/allocation/`, `src/domain/ledger/`, `src/worker/rsvp/close*`, `src/worker/rsvp/refill*`, `src/worker/rsvp/eventchange*`, `src/worker/rsvp/cancel*`, `src/worker/rsvp/model.ts`, `src/worker/rsvp/roster.ts`, `src/worker/events/oneoff-rules*`, `src/worker/events/cost-split*`, `src/worker/passes/`, `src/worker/terms/recurrence-routes*`, `src/worker/terms/recurrence.db.test.ts`, `src/worker/ledger/`, `src/worker/privacy/`, `docs/plans/BOLT-delivery-checks-v3.md`
+- Preserve allocation engine and append-only ledger; enforce RSVP-close finality, zero replacement-triggered reversals on new-policy paid events (keeping shared charging functions), persistent late-cancel history, retained fee across re-entry, seat-scoped reversals, commitment-safe event/recurrence edits, and live pass coverage/revocation disclosure.
+- **Tests first:** all 17 mandatory financial scenarios in Plan §3 `S14.1` (Anders/Erik cancellation orders at 7/8 and 8/8, Johan replacement, return + correction leaving retained 85 kr intact, covered host with confirmed guest, Ravi/Lina isolation, 200/15 split frozen at 14 kr, empty total-mode event blocking paid entry, pass bought at exact close, pass revocation before and after overdue close, partially waived charge, no-show), repeated across claims, direct joins, organizer additions, and capacity changes.
+
+### S14.2 Waitlist, offer claims and consequential action safety · L · high tier
+- **Depends on:** S14.1 · **Acceptance:** `A04, A05, A06`
+- **Owns:** `src/worker/rsvp/postclose*`, `src/worker/rsvp/claim*`, `src/worker/rsvp/routes*`, `src/worker/rsvp/model.ts`, `src/worker/rsvp/roster.ts`, `src/worker/rsvp/offers*`, `src/worker/rsvp/unique-index.db.test.ts`, `src/worker/notifications/`, `tests/qa/races.db.test.ts`, `tests/qa/rsvp-probes.db.test.ts`, `docs/plans/BOLT-delivery-checks-v3.md`
+- Single shared offer reconciliation function after every paid-event roster change; offer genuine vacancies before start to all eligible waiting seats (zero automatic post-close paid promotion); explicit late join when no eligible queue exists; fresh offer IDs; linked self-service guest claims require a confirmed host; durable recoverable action identity recorded inside the business transaction.
+- **Tests first (real Postgres concurrency):** all 10 race scenarios in Plan §3 `S14.2` (3 claimants / 1 and 2 vacancies, join waitlist while vacancy opens, leave waitlist after second-device claim, guest edit after host cancel, pass coverage change during claim, old offer reused after withdrawal+reissue, claim racing captain add, 17:59 lost-response recovered after 18:00, event start racing offer dispatch), plus 10:00 and 17:59 vacancies.
+
+### S14.3 Captain roster, removals and capacity · M · high tier
+- **Depends on:** S14.2 · **Acceptance:** `A11`
+- **Owns:** `src/worker/rsvp/organizer*`, `src/worker/rsvp/capacity*`, `src/worker/members/routes.ts`, `src/worker/members/routes.db.test.ts`, `src/app/components/organizer/`, `src/app/components/rsvp/claim-capacity*`, `src/app/components/rsvp/AttendeesPanel*`, `src/app/components/rsvp/api.ts`, `docs/plans/BOLT-delivery-checks-v3.md`
+- Fix `/members` directory response vs `AddMemberSheet` filter; two ordinary confirmed post-close removal choices (`Player Cancelled` vs `Reduce Headcount`); separate admin correction on verifiable mistaken entries within the edit window; captain override ahead of outstanding offers with explicit displacement warning (never converting an existing waiter via Add Member before start); stale consequence rejection (`409 stale_action`).
+- **Tests first:** captain self-removal for either reason, captain removing own confirmed guest, waiting-player removal without reversal, reduce headcount with unused spots (10/12 → 9/9) and linked guests, last-seat zero guard, override displacing member and guest offers, two concurrent organizers, correction creating pre-start vacancy, blocking queue bypass for existing waiter, post-start recording of waiting player.
+
+### S14.4 Member RSVP experience, History and communication · L
+- **Depends on:** S14.0 (integrates against S14.1–S14.3) · **Acceptance:** `A02, A12`
+- **Owns:** `src/app/components/rsvp/`, `src/app/routes/events/`, `src/app/routes/home/`, `src/app/routes/inbox/`, `src/app/routes/share/`, `src/app/routes/me/attendance/`, `src/app/routes/settings/`, `src/app/routes/money/passes/`, `src/worker/attendance/me*`, `src/worker/share/`, `docs/PUSH_NOTIFICATIONS.md`, `docs/PLAN.md`, `docs/STATUS.md`, `docs/plans/BOLT-delivery-checks-v3.md`
+- Consolidate booking and claim UI into one authoritative RSVP card with required copy states from Plan §3 `S14.4`; route paid shortcuts (Home, Inbox, push, share, auth continuation) into the event without mutating bookings; update History (`Late Cancelled` distinct from `No Show`, ordinary attendees see `Not Going`), settings, help, and push copy.
+- **Tests first:** 320px and 375×667 layouts, desktop/iPhone/Android Playwright, long names, keyboard/focus/screen-reader announcements, 44px targets, slow connection/double tap/background-foreground recovery, cancel with confirmed+waiting guests, qualifying free-cancel window copy, push disabled while offer remains visible, free-event shortcut regressions.
+
+---
+
+## E15: Invite-only series (Release B)
+
+Full spec: [`docs/plans/BOLT-booking-implementation-plan-v3.md`](./plans/BOLT-booking-implementation-plan-v3.md) §4 (Release B). Depends on **Gate A** (`S14.0`–`S14.4`).
+
+### S15.1 Series access policy and visibility · M · high tier
+- **Depends on:** S14.4 (Gate A) · **Acceptance:** `B01, B04`
+- **Owns:** `db/schema/club.ts`, `db/migrations/`, `src/worker/events/audience*`, `src/worker/events/model.ts`, `src/worker/events/routes*`, `src/worker/events/oneoff-routes*`, `src/worker/events/oneoff-rules*`, `src/worker/rsvp/routes*`, `src/worker/rsvp/postclose*`, `src/worker/rsvp/claim*`, `src/worker/rsvp/close*`, `src/worker/passes/`, `src/worker/reminders/`, `src/worker/terms/routes*`, `src/worker/terms/validate*`, `docs/plans/BOLT-delivery-checks-v3.md`
+- Add series access mode (`open` | `restricted`) and one invitation table; enforce one shared access evaluation across feeds (filtered before pagination/limits), detail, attendees, RSVP, claims, reminders, pass purchases/grants, and organizer operations; keep public OG previews free of private names and drafts inaccessible.
+- **Tests first:** full access matrix (admin, assigned captain, invited member, active pass holder, event-only participant, uninvited member, inactive member) across list, detail, attendees, booking, claim, purchase, grant, notifications, direct links, revoked invitations, expired passes, removed captains, deactivated accounts, guessed IDs, and forged one-off targeting.
+
+### S15.2 Invited Players and single-event participation · M
+- **Depends on:** S15.1 · **Acceptance:** `B02, B03`
+- **Owns:** `src/worker/terms/`, `src/worker/rsvp/organizer*`, `src/worker/privacy/`, `src/app/routes/admin/terms/`, `src/app/routes/events/`, `src/app/routes/share/`, `src/app/routes/money/passes/`, `src/app/components/organizer/`, `src/app/components/rsvp/`, `src/app/shell/MoreSheet.tsx`, `docs/STATUS.md`, `docs/plans/BOLT-delivery-checks-v3.md`
+- Admin Open / Invite-Only toggle; **Invited Players** editor for admins and assigned captains outside admin-only chrome; discrete add/remove edits preserving concurrent edits and inactive invitations; **This Event Only** via Add Member; default `0` self-service guests on new restricted series while preserving live occurrence guest limits; clone access mode and active invitations (requiring fresh captains).
+- **Tests first:** remove invite with/without future bookings, remove invite while pass active, concurrent invitation edits, event-only player attempting another date or pass purchase, event-only player cancelling final booking (redirect to Events + History preserved), clone with active+inactive invitees, switching live series with existing guests to Invite-Only.
+
+---
+
+## E16: Court-side entry & independent guests (Release C)
+
+Full spec: [`docs/plans/BOLT-booking-implementation-plan-v3.md`](./plans/BOLT-booking-implementation-plan-v3.md) §4 (Release C). Depends on **Gate A** (`S14.0`–`S14.4`).
+
+### S16.1 Independent guest storage and migration · L · high tier
+- **Depends on:** S14.4 (Gate A) · **Acceptance:** `C01, C05`
+- **Owns:** `db/schema/club.ts`, `db/migrations/`, `src/domain/allocation/`, `src/worker/rsvp/`, `src/worker/events/roster-link*`, `src/worker/attendance/`, `src/worker/passes/model.ts`, `src/worker/privacy/`, `docs/plans/BOLT-delivery-checks-v3.md`
+- Staged expand-only migration giving `guest` direct `event_id` and `host_member_id` (optional `rsvp_id` with composite consistency FK); update every guest consumer (allocation, capacity, roster, draw link, attendance, ledger/refill, History, privacy); keep independent guests out of pre-close allocation, automatic bumping, and guest claims.
+- **Tests first:** populated fixtures (cancelled/waiting/confirmed guests, completed events, issued receipts, erased accounts, existing attendance) comparing pre- and post-migration counts and financial totals; absent payer without dummy RSVP; host cancellation leaves independent guest intact; old-client removal cannot delete independent guests; compatible rollback drill.
+
+### S16.2 Court-side Add Player and attendance · M
+- **Depends on:** S16.1 · **Acceptance:** `C02, C03`
+- **Owns:** `src/worker/rsvp/organizer*`, `src/worker/rsvp/routes*`, `src/worker/attendance/`, `src/app/components/organizer/`, `src/app/components/rsvp/`, `src/app/routes/events/`, `docs/plans/BOLT-delivery-checks-v3.md`
+- Single shared Add Player sheet from roster and Attendance (member entry before close; independent guest entry after close with named active payer, immediate fee, and explicit `Raise to 9 & Add` when full); captain add window through `endsAt + 7 days`, captain remove through `endsAt`, admin non-cancelled dates with closed-term warning; preserve unsaved attendance marks by seat ID across sheet transitions.
+- **Tests first:** two captains racing capacity bump (never silently reach 10), lost-response retry creating one guest/charge/notice/bump, retry after correction cannot recreate, two intentional same-name guests, recording formerly waiting player after start, 7-day boundary enforcement, unsaved attendance marks surviving Back/errors/adds, stale attendance request after roster change.
+
+### S16.3 Guest financial lifecycle, notifications and privacy · M · high tier
+- **Depends on:** S16.2 · **Acceptance:** `C04`
+- **Owns:** `src/worker/rsvp/organizer*`, `src/worker/rsvp/eventchange*`, `src/worker/rsvp/cancel*`, `src/worker/attendance/me*`, `src/worker/attendance/routes*`, `src/worker/notifications/`, `src/worker/privacy/`, `src/app/routes/me/attendance/`, `docs/STATUS.md`, `docs/plans/BOLT-delivery-checks-v3.md`
+- Immediate payer notification (actor, guest, amount, live correction contact); payer-owned guest visibility in History even without an RSVP (no unrelated event/series access); qualifying event-change cancellation rights and late-processed timely requests; wrong-payer correction and safe attributable capacity restoration; whole-event cancellation, receipt review, deactivation, erasure, export, and PII-free audit/idempotency records.
+- **Tests first:** guest payer losing or lacking series access, venue change with absent payer, timely cancellation request processed late, wrong payer with existing receipt, whole-event cancellation, deactivation between open and submit, erasure followed by notification replay, cached attendance replay after guest correction.
+
+---
+
 ## Execution protocol
 1. **Contracts first.** W0 and W1 merge before W2 starts. After that, the schema, interfaces, registries and dependencies change only through a "contract change" PR reviewed by the integrator/root agent.
 2. **Branching:** merge to main behind flags. Stack PRs only on a single parent.
@@ -808,5 +900,8 @@ S13.0 contract (integrator) → S13.1 cost-split domain (pure) → S13.2 worker 
 | Privacy / 7-year retention | S2.5, S12.0 |
 | Receipts (Kvitto) for paid fees | S12.0–S12.9 |
 | Free-tier ops | S0.5, S0.7, S6.4 |
+| Paid booking rules, offers & late history (Release A) | S14.0–S14.4 (Gate A) |
+| Invite-only series & single-event access (Release B) | S15.1–S15.2 (Gate B) |
+| Court-side entry & independent guests (Release C) | S16.1–S16.3 (Gate C) |
 
-**Total: 13 epics, 58 stories (57 in bolt-club-hq + R1 in roster-generator). Critical path 9.** E12 (receipts, 10 stories) was added 2026-12-17.
+**Total: 16 epics, 68 stories (67 in bolt-club-hq + R1 in roster-generator). Critical path 9.** E12 (receipts, 10 stories) was added 2026-12-17. E14–E16 (booking, invite-only series & court-side entry, 10 stories) were registered 2026-12-28.

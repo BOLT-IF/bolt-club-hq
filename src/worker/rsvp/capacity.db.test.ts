@@ -460,13 +460,8 @@ describe("event capacity changes (S4.4b)", () => {
     const w1 = await makeMember(t.db, { displayName: "Waiter One" });
     const w2 = await makeMember(t.db, { displayName: "Waiter Two" });
 
-    await send("PUT", `/events/${e.id}/rsvp`, p1.clerkUserId, { body: { guests: [] } });
-    clock.set(at(25));
-    await closeEvent(t.db, clock, e.id);
-
-    clock.set(at(26));
     const sendV2 = (
-      method: "POST" | "PATCH",
+      method: "PUT" | "POST" | "PATCH",
       path: string,
       clerkUserId: string,
       body: unknown,
@@ -477,14 +472,20 @@ describe("event capacity changes (S4.4b)", () => {
         "Content-Type": "application/json",
       };
       if (contract !== null) headers["X-Booking-Contract"] = contract;
-      if (method === "PATCH") headers["Idempotency-Key"] = `cv2-${String(++keySeq)}`;
+      if (method !== "POST" || !path.endsWith("/preview")) {
+        headers["Idempotency-Key"] = `cv2-${String(++keySeq)}`;
+      }
       return app().request(path, { method, headers, body: JSON.stringify(body) }, testEnv);
     };
 
-    // Waiters join and get offers (1/3 confirmed, 2 free spots).
-    for (const w of [w1, w2]) {
-      await sendV2("POST", `/events/${e.id}/rsvp/late`, w.clerkUserId, {});
-    }
+    const p1Put = await sendV2("PUT", `/events/${e.id}/rsvp`, p1.clerkUserId, { guests: [] });
+    expect(p1Put.status).toBe(200);
+    clock.set(at(25));
+    await closeEvent(t.db, clock, e.id);
+
+    clock.set(at(26));
+
+    // Waiters are already offered (1/3 confirmed, 2 free spots).
     await t.db.insert(rsvp).values([
       {
         id: "rsv_v2_w1",

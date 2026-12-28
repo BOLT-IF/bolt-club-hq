@@ -514,10 +514,21 @@ describe("S14.1 commitment-safe edits (event + recurrence) & partially waived re
         })
       ).status,
     ).toBe(200);
+    const prevDave = await send(
+      "POST",
+      `/events/${ev2.id}/roster/remove/preview`,
+      admin.clerkUserId,
+      {
+        body: { memberId: dave.id, reason: "player_cancelled" },
+      },
+    );
+    expect(prevDave.status).toBe(200);
+    const daveExpected = (await prevDave.json<{ preview: { expected: unknown } }>()).preview
+      .expected;
     expect(
       (
         await send("POST", `/events/${ev2.id}/roster/remove`, admin.clerkUserId, {
-          body: { memberId: dave.id },
+          body: { memberId: dave.id, reason: "player_cancelled", expected: daveExpected },
         })
       ).status,
     ).toBe(200);

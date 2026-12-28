@@ -1,5 +1,8 @@
+import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { member } from "../../../db/schema";
 
 import { configureRequestDeps } from "../core/context";
 import { FixedClock } from "../core/clock";
@@ -32,12 +35,11 @@ describe("GET /members directory contract (S14.3)", () => {
   it("returns only active members with { id, displayName, rosterName } and no status field", async () => {
     const activeA = await makeMember(t.db, {
       displayName: "Ada Lovelace",
-      rosterName: "Ada",
       status: "active",
     });
+    await t.db.update(member).set({ rosterName: "Ada" }).where(eq(member.id, activeA.id));
     const activeB = await makeMember(t.db, {
       displayName: "Grace Hopper",
-      rosterName: null,
       status: "active",
     });
     await makeMember(t.db, { displayName: "Pending Pat", status: "pending" });

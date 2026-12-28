@@ -127,3 +127,136 @@ export async function declineRsvp(
   notifyRsvpUpdated(eventId);
   return res.rsvp;
 }
+
+export type RosterRemoveReason =
+  "simple" | "player_cancelled" | "reduce_headcount" | "admin_correction";
+
+export interface RosterSeatInfo {
+  readonly seatId: string;
+  readonly kind: "member" | "guest";
+  readonly displayName: string;
+}
+
+export interface AddMemberExpected {
+  readonly chargeSek: number;
+  readonly finalCapacity: number;
+  readonly displacedOfferCount: number;
+  readonly displacedSeatIds: readonly string[];
+  readonly currentConfirmed: number;
+}
+
+export interface AddMemberPreview {
+  readonly policy: "v2" | "legacy";
+  readonly eventStatus: EventDetail["status"];
+  readonly memberId: string;
+  readonly memberDisplayName: string;
+  readonly existingStatus: RsvpStatus | null;
+  readonly alreadyConfirmed: boolean;
+  readonly payerMemberId: string;
+  readonly payerDisplayName: string;
+  readonly chargeSek: number;
+  readonly coveredByPass: boolean;
+  readonly hasRetainedCharge: boolean;
+  readonly currentConfirmed: number;
+  readonly currentCapacity: number;
+  readonly finalConfirmed: number;
+  readonly finalCapacity: number;
+  readonly isFull: boolean;
+  readonly beforeStart: boolean;
+  readonly requiresWaiterClaim: boolean;
+  readonly eligibleQueueCount: number;
+  readonly requiresOverride: boolean;
+  readonly displacedOfferCount: number;
+  readonly displacedSeats: readonly RosterSeatInfo[];
+  readonly expected: AddMemberExpected;
+}
+
+export interface RemoveMemberExpected {
+  readonly reversedSek: number;
+  readonly finalCapacity: number;
+  readonly affectedSeatIds: readonly string[];
+  readonly withdrawnOfferCount: number;
+}
+
+export interface RemoveMemberPreview {
+  readonly policy: "v2" | "legacy";
+  readonly eventStatus: EventDetail["status"];
+  readonly isAdmin: boolean;
+  readonly canAdminCorrect: boolean;
+  readonly targetKind: "member" | "guest";
+  readonly targetStatus: RsvpStatus;
+  readonly isSimpleRemoval: boolean;
+  readonly reason: RosterRemoveReason;
+  readonly payerMemberId: string;
+  readonly payerDisplayName: string;
+  readonly reversedSek: number;
+  readonly retainedSek: number;
+  readonly reviewNeededCount: number;
+  readonly hasReusedCharge: boolean;
+  readonly currentConfirmed: number;
+  readonly capacityBefore: number;
+  readonly capacityAfter: number;
+  readonly canReduceHeadcount: boolean;
+  readonly cannotReduceToZero: boolean;
+  readonly affectedSeats: readonly RosterSeatInfo[];
+  readonly withdrawnOfferCount: number;
+  readonly expected: RemoveMemberExpected;
+}
+
+export interface CapacityExpected {
+  readonly currentCapacity: number;
+  readonly finalCapacity: number;
+  readonly bumpedSeatCount: number;
+  readonly withdrawnOfferCount: number;
+}
+
+export interface CapacityPreview {
+  readonly policy: "v2" | "legacy";
+  readonly currentCapacity: number;
+  readonly finalCapacity: number;
+  readonly confirmedCount: number;
+  readonly bumpedSeats: ReadonlyArray<RosterSeatInfo & { readonly memberId: string }>;
+  readonly bumpedSeatCount: number;
+  readonly reversedSek: number;
+  readonly retainedSek: number;
+  readonly reviewNeededCount: number;
+  readonly withdrawnOfferCount: number;
+  readonly offersToIssueCount: number;
+  readonly freeSpotsAfter: number;
+  readonly requiresOverride: boolean;
+  readonly canOverride: boolean;
+  readonly expected: CapacityExpected;
+}
+
+export async function previewRosterAdd(
+  eventId: string,
+  memberId: string,
+): Promise<AddMemberPreview> {
+  const res = await apiFetch<{ preview: AddMemberPreview }>(
+    `/events/${encodeURIComponent(eventId)}/roster/add/preview`,
+    { method: "POST", body: { memberId } },
+  );
+  return res.preview;
+}
+
+export async function previewRosterRemove(
+  eventId: string,
+  input: { memberId: string; guestId?: string; reason?: RosterRemoveReason },
+): Promise<RemoveMemberPreview> {
+  const res = await apiFetch<{ preview: RemoveMemberPreview }>(
+    `/events/${encodeURIComponent(eventId)}/roster/remove/preview`,
+    { method: "POST", body: input },
+  );
+  return res.preview;
+}
+
+export async function previewCapacityChange(
+  eventId: string,
+  capacity: number,
+): Promise<CapacityPreview> {
+  const res = await apiFetch<{ preview: CapacityPreview }>(
+    `/events/${encodeURIComponent(eventId)}/capacity/preview`,
+    { method: "POST", body: { capacity } },
+  );
+  return res.preview;
+}

@@ -36,6 +36,15 @@ const json = (status: number, body: unknown) =>
     headers: { "Content-Type": "application/json" },
   });
 
+const reqPath = (input: RequestInfo | URL): string =>
+  (typeof input === "string" ? input : input instanceof URL ? input.href : input.url).replace(
+    /^\/api\/v1/,
+    "",
+  );
+
+const parseBody = (init?: RequestInit): Record<string, unknown> =>
+  typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+
 describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capacity preview)", () => {
   afterEach(() => {
     cleanup();
@@ -48,7 +57,7 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
     let attempt = 0;
     configureApiClient({
       fetch: vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        const path = String(input).replace(/^\/api\/v1/, "");
+        const path = reqPath(input);
         const method = init?.method ?? "GET";
         if (method === "GET" && path === "/events/evt_v2/attendees") {
           return Promise.resolve(
@@ -111,9 +120,7 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
                 eligibleQueueCount: 1,
                 requiresOverride: true,
                 displacedOfferCount: 1,
-                displacedSeats: [
-                  { seatId: "r_w", kind: "member", displayName: "Waiting Wendy" },
-                ],
+                displacedSeats: [{ seatId: "r_w", kind: "member", displayName: "Waiting Wendy" }],
                 expected: {
                   chargeSek: 85,
                   finalCapacity: 2,
@@ -127,7 +134,7 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
         }
         if (method === "POST" && path === "/events/evt_v2/roster/add") {
           attempt++;
-          addCalls.push(JSON.parse(String(init?.body)));
+          addCalls.push(parseBody(init));
           if (attempt === 1) {
             return Promise.resolve(
               json(409, {
@@ -184,7 +191,9 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
 
     // Waiting player disabled before start with clear cue.
-    const waiterBtn = (await screen.findByRole("button", { name: /Waiting Wendy/i })) as HTMLButtonElement;
+    const waiterBtn = await screen.findByRole<HTMLButtonElement>("button", {
+      name: /Waiting Wendy/i,
+    });
     expect(waiterBtn.disabled).toBe(true);
     expect(screen.getByText(/must claim own spot/i)).toBeTruthy();
 
@@ -213,7 +222,7 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
     const removeCalls: unknown[] = [];
     configureApiClient({
       fetch: vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        const path = String(input).replace(/^\/api\/v1/, "");
+        const path = reqPath(input);
         const method = init?.method ?? "GET";
         if (method === "GET" && path === "/events/evt_v2/attendees") {
           return Promise.resolve(
@@ -240,7 +249,7 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
           );
         }
         if (method === "POST" && path === "/events/evt_v2/roster/remove/preview") {
-          const body = JSON.parse(String(init?.body)) as { memberId: string; reason?: string };
+          const body = parseBody(init) as { memberId: string; reason?: string };
           if (body.memberId === "m_wait") {
             return Promise.resolve(
               json(200, {
@@ -254,6 +263,7 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
                   isSimpleRemoval: true,
                   reason: "simple",
                   payerMemberId: "m_wait",
+                  payerDisplayName: "Bob",
                   reversedSek: 0,
                   retainedSek: 0,
                   reviewNeededCount: 0,
@@ -288,6 +298,7 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
                 isSimpleRemoval: false,
                 reason,
                 payerMemberId: "m_1",
+                payerDisplayName: "Alice",
                 reversedSek: reason === "admin_correction" ? 85 : 0,
                 retainedSek: reason === "player_cancelled" ? 85 : 0,
                 reviewNeededCount: 0,
@@ -310,7 +321,7 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
           );
         }
         if (method === "POST" && path === "/events/evt_v2/roster/remove") {
-          removeCalls.push(JSON.parse(String(init?.body)));
+          removeCalls.push(parseBody(init));
           return Promise.resolve(
             json(200, { rsvp: { id: "r_1", status: "cancelled", tier: 2, guests: [] } }),
           );
@@ -325,13 +336,15 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
     // Confirmed member opens RosterRemoveSheet with 2 choices + disabled last-seat Reduce Headcount + admin Correction.
     fireEvent.click(screen.getByRole("button", { name: "Remove Alice" }));
     expect(await screen.findByRole("button", { name: /Player Cancelled/i })).toBeTruthy();
-    const reduceBtn = screen.getByRole("button", { name: /Reduce Headcount/i }) as HTMLButtonElement;
+    const reduceBtn = screen.getByRole<HTMLButtonElement>("button", { name: /Reduce Headcount/i });
     expect(reduceBtn.disabled).toBe(true);
     expect(screen.getByText(/last remaining confirmed seat/i)).toBeTruthy();
 
     // Admin correction requires note.
     fireEvent.click(screen.getByRole("button", { name: /Admin Correction/i }));
-    const confirmBtn = (await screen.findByRole("button", { name: /Apply Correction/i })) as HTMLButtonElement;
+    const confirmBtn = await screen.findByRole<HTMLButtonElement>("button", {
+      name: /Apply Correction/i,
+    });
     expect(confirmBtn.disabled).toBe(true);
     fireEvent.change(screen.getByLabelText(/Correction Note/i), {
       target: { value: "Duplicate entry" },
@@ -350,7 +363,7 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
     // Waiting player opens simple removal view (0 kr).
     fireEvent.click(screen.getByRole("tab", { name: /Waitlist/i }));
     fireEvent.click(await screen.findByRole("button", { name: "Remove Bob" }));
-    expect(await screen.findByText(/0 kr/)).toBeTruthy();
+    expect((await screen.findAllByText(/0 kr/)).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByRole("button", { name: /Reduce Headcount/i })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Confirm Remove" }));
     await waitFor(() => {
@@ -362,7 +375,7 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
     const calls: Array<{ path: string; body: unknown }> = [];
     configureApiClient({
       fetch: vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        const path = String(input).replace(/^\/api\/v1/, "");
+        const path = reqPath(input);
         const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
         calls.push({ path, body });
         if (path === "/events/evt_v2/capacity/preview") {

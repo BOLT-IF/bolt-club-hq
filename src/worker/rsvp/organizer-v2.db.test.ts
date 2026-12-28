@@ -9,6 +9,7 @@ import {
   event,
   guest,
   ledgerEntry,
+  member,
   notification,
   rsvp,
   series,
@@ -165,7 +166,7 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
         id: serId,
         termId: "trm_v2",
         name: serId === "ser_v2" ? "Thursday Doubles" : "Tuesday Singles",
-        format: "Doubles",
+        format: "Mixed Doubles",
         weekday: 4,
         startTime: "18:00",
         durationMin: 90,
@@ -186,7 +187,7 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
         seriesId: serId,
         kind: "series",
         title: "Thursday Doubles",
-        format: "Doubles",
+        format: "Mixed Doubles",
         startsAt: new Date(T_STARTS),
         endsAt: new Date(T_ENDS),
         location: "Hall A",
@@ -330,7 +331,13 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
 
   it("captain self-removal works for both player_cancelled and reduce_headcount with selfBenefiting audit", async () => {
     const admin = await makeMember(t.db, { role: "admin" });
-    const captain = await makeMember(t.db, { displayName: "Captain" });
+    const captain = await makeMember(t.db, {
+      displayName: "Captain",
+    });
+    await t.db
+      .update(member)
+      .set({ email: "captain-self@example.test" })
+      .where(eq(member.id, captain.id));
     const peer = await makeMember(t.db, { displayName: "Peer" });
     const waiter = await makeMember(t.db, { displayName: "Waiter" });
 
@@ -411,7 +418,8 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
     expect(capRow2?.status).toBe("cancelled");
     expect(capRow2?.firstLateCancelledAt).toBeNull();
 
-    const [auditRow] = await t.db.select().from(auditLog).where(eq(auditLog.entityId, ev2.id));
+    const audits = await t.db.select().from(auditLog).where(eq(auditLog.entityId, ev2.id));
+    const auditRow = audits.find((a) => a.action === "event.roster_remove");
     const after = JSON.parse(auditRow?.after ?? "{}") as Record<string, unknown>;
     expect(after).toMatchObject({
       beneficiaryMemberId: captain.id,
@@ -424,12 +432,18 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
       withdrawnOfferCount: 0,
     });
     expect(auditRow?.after).not.toContain("Captain");
-    expect(auditRow?.after).not.toContain(captain.email);
+    expect(auditRow?.after).not.toContain("captain-self@example.test");
   });
 
   it("captain removes their own confirmed guest (player_cancelled vs reduce_headcount) with zero PII in audit and booking_action", async () => {
     const admin = await makeMember(t.db, { role: "admin" });
-    const captain = await makeMember(t.db, { displayName: "Captain Host" });
+    const captain = await makeMember(t.db, {
+      displayName: "Captain Host",
+    });
+    await t.db
+      .update(member)
+      .set({ email: "captain-host@example.test" })
+      .where(eq(member.id, captain.id));
     const waiter = await makeMember(t.db, { displayName: "Waiter" });
 
     const { ev, seriesId } = await seedSeriesEvent(admin.id, { capacity: 2 });
@@ -439,13 +453,16 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
     });
     const guestId = (await put.json<{ rsvp: { guests: Array<{ id: string }> } }>()).rsvp.guests[0]!
       .id;
-    clock.advance(1_000);
-    await send("PUT", `/events/${ev.id}/rsvp`, waiter.clerkUserId, { body: { guests: [] } });
     clock.set(new Date(T_CLOSE));
     await closeEvent(t.db, clock, ev.id);
 
-    // player_cancelled on guest keeps capacity=2, keeps host confirmed, retains guest 85 kr, offers waiter.
+    // Waiter joins waitlist after close so captain + SecretGuestName are both confirmed (2/2).
     clock.set(new Date(T_1000));
+    await send("PUT", `/events/${ev.id}/rsvp/late`, waiter.clerkUserId, {
+      body: { action: "waitlist_join", guests: [] },
+    });
+
+    // player_cancelled on guest keeps capacity=2, keeps host confirmed, retains guest 85 kr, offers waiter.
     const p1 = await previewRemove(ev.id, captain.clerkUserId, {
       memberId: captain.id,
       guestId,
@@ -505,11 +522,14 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
 
     const audits = await t.db.select().from(auditLog).where(eq(auditLog.entityId, ev2.id));
     expect(JSON.stringify(audits)).not.toContain("PrivateGuestTwo");
-    expect(JSON.stringify(audits)).not.toContain(captain.email);
-    const actions = await t.db.select().from(bookingAction).where(eq(bookingAction.eventId, ev2.id));
+    expect(JSON.stringify(audits)).not.toContain("captain-host@example.test");
+    const actions = await t.db
+      .select()
+      .from(bookingAction)
+      .where(eq(bookingAction.eventId, ev2.id));
     expect(actions).toHaveLength(1);
     expect(JSON.stringify(actions)).not.toContain("PrivateGuestTwo");
-    expect(JSON.stringify(actions)).not.toContain(captain.email);
+    expect(JSON.stringify(actions)).not.toContain("captain-host@example.test");
   });
 
   it("removes a waiting player cleanly with simple removal (0 ledger writes, firstLateCancelledAt untouched)", async () => {
@@ -582,10 +602,13 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
     expect(evAfter?.capacity).toBe(9);
     expect((await rowOf(ev.id, waiter.id))?.status).toBe("waitlisted");
     expect((await rowOf(ev.id, waiter.id))?.offerId).toBeNull();
-    const notes = await t.db.select().from(notification).where(eq(notification.memberId, waiter.id));
-    expect(notes.some((n) => n.body === "The organizer reduced capacity. You're still waiting.")).toBe(
-      true,
-    );
+    const notes = await t.db
+      .select()
+      .from(notification)
+      .where(eq(notification.memberId, waiter.id));
+    expect(
+      notes.some((n) => n.body === "The organizer reduced capacity. You're still waiting."),
+    ).toBe(true);
   });
 
   it("reduces headcount affecting linked guests (10/12 removing host + 1 confirmed guest + 1 waiting guest -> 8/8)", async () => {

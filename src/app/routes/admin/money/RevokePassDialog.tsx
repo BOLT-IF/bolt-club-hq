@@ -84,9 +84,13 @@ export function RevokePassDialog({
       signal: controller.signal,
     })
       .then((data) => {
-        if (!controller.signal.aborted) {
-          setPreviewEntry({ passId, state: { kind: "ready", data } });
-        }
+        if (controller.signal.aborted) return;
+        const valid =
+          Array.isArray(data.affectedOpenSessions) && Array.isArray(data.retroChargedSessions);
+        setPreviewEntry({
+          passId,
+          state: valid ? { kind: "ready", data } : { kind: "error" },
+        });
       })
       .catch(() => {
         if (!controller.signal.aborted) {

@@ -3,8 +3,11 @@ import type { EventDetail } from "../../api/events";
 
 export const RSVP_UPDATED_EVENT = "bcq:rsvp-updated";
 
-export function isPaidClubEvent(e: Pick<EventDetail, "kind" | "adhocFee">): boolean {
-  return e.kind !== "member_oneoff" && e.adhocFee > 0;
+export function isPaidClubEvent(e: {
+  readonly kind?: string;
+  readonly adhocFee?: number;
+}): boolean {
+  return e.kind !== "member_oneoff" && (e.adhocFee ?? 0) > 0;
 }
 
 export function isClosedAndEditable(e: EventDetail): boolean {

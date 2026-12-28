@@ -46,6 +46,7 @@ const QUICK_STATUS_LABEL: Partial<Record<RsvpStatus, string>> = {
   confirmed: "Confirmed",
   requested: "Requested",
   waitlisted: "Waitlisted",
+  offered: "Spot Offered",
   declined: "Not Going",
 };
 
@@ -441,7 +442,14 @@ function Inbox() {
                   if (isPast) {
                     return [slug, { state: "passed" } satisfies EventActionMeta] as const;
                   }
-                  const rsvp = await getMyRsvp(ev.id, signal).catch(() => null);
+                  const rsvpLookup = await getMyRsvp(ev.id, signal).then(
+                    (rsvp) => ({ ok: true as const, rsvp }),
+                    () => ({ ok: false as const }),
+                  );
+                  if (!rsvpLookup.ok) {
+                    return [slug, { state: "unavailable" } satisfies EventActionMeta] as const;
+                  }
+                  const { rsvp } = rsvpLookup;
                   if (rsvp && rsvp.status !== "cancelled" && rsvp.status !== "late_cancelled") {
                     const label = QUICK_STATUS_LABEL[rsvp.status] ?? "Responded";
                     return [slug, { state: "responded", label } satisfies EventActionMeta] as const;

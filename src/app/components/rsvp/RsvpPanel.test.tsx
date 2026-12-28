@@ -313,7 +313,8 @@ describe("RsvpPanel (S4.2)", () => {
         viewer={viewer}
       />,
     );
-    expect(await screen.findByText("Your share is set when RSVPs close.")).toBeTruthy();
+    expect(await screen.findByText(/Your share is set when RSVPs close\./)).toBeTruthy();
+    expect(screen.getByText(/Closes /)).toBeTruthy();
     expect(screen.queryByText(/200 kr/)).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Update RSVP" }));
@@ -602,6 +603,7 @@ describe("RsvpPanel — S14.4 authoritative v2 booking card", () => {
   it("recovers an uncertain 17:59 response with the same Idempotency-Key after 18:00 without inviting duplicate purchase", async () => {
     const keys: string[] = [];
     let attempt = 0;
+    let status: RsvpView["status"] = "offered";
     configureApiClient({
       fetch: (_input, init) => {
         const headers = new Headers(init?.headers);
@@ -610,10 +612,10 @@ describe("RsvpPanel — S14.4 authoritative v2 booking card", () => {
             new Response(
               JSON.stringify(
                 postClosePayload({
-                  rsvp: view({ status: "offered" }),
-                  offerId: "off_1759",
+                  rsvp: view({ status }),
+                  offerId: status === "offered" ? "off_1759" : null,
                   unitFeeSek: 85,
-                  freeSpots: 1,
+                  freeSpots: status === "offered" ? 1 : 0,
                   canDirectJoin: false,
                 }),
               ),
@@ -626,6 +628,7 @@ describe("RsvpPanel — S14.4 authoritative v2 booking card", () => {
         if (attempt === 1) {
           return Promise.reject(new TypeError("Failed to fetch"));
         }
+        status = "confirmed";
         return Promise.resolve(
           new Response(
             JSON.stringify({ rsvp: view({ status: "confirmed", tier: 2 }), chargedSek: 85 }),
@@ -698,12 +701,13 @@ describe("RsvpPanel — S14.4 authoritative v2 booking card", () => {
       />,
     );
     expect(await screen.findByText(/offer expired when the event started/i)).toBeTruthy();
+    expect(screen.getByText("Expired")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Claim/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Join/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Cancel/i })).toBeNull();
   });
 
-  it("supports individual guest claim and individual guest cancellation/leave", async () => {
+  it("supports individual guest claim with fee copy and individual guest cancellation/leave", async () => {
     const calls: Call[] = [];
     configureApiClient({
       fetch: (input, init) => {
@@ -762,6 +766,7 @@ describe("RsvpPanel — S14.4 authoritative v2 booking card", () => {
 
     render(<RsvpPanel event={v2Event()} viewer={viewer} />);
     const claimGuestBtn = await screen.findByRole("button", { name: "Claim spot for Ravi" });
+    expect(screen.getByText("Claiming charges 85 kr to your balance.")).toBeTruthy();
     fireEvent.click(claimGuestBtn);
     await waitFor(() => {
       const claimCall = calls.find((c) => c.method === "POST" && c.path === "/events/evt_1/claim");
@@ -771,6 +776,306 @@ describe("RsvpPanel — S14.4 authoritative v2 booking card", () => {
         expectedFeeSek: 85,
       });
     });
+  });
+
+  it("routes v2 Update Guests through authoritative mutation handling (guest_edit, min stepper, stale_action refresh, and settled total share)", async () => {
+    const calls: Call[] = [];
+    let status: RsvpView["status"] = "confirmed";
+    let failWithStale = true;
+    configureApiClient({
+      fetch: (input, init) => {
+        const headers = new Headers(init?.headers);
+        const call: Call = {
+          method: init?.method ?? "GET",
+          path: input.replace("/api/v1", ""),
+          body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+          key: headers.get("Idempotency-Key"),
+        };
+        calls.push(call);
+        if (call.method === "GET") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify(
+                postClosePayload({
+                  rsvp: view({
+                    status,
+                    guests: [{ id: "g1", name: "Kim", status: "confirmed" }],
+                  }),
+                  seatFeeSek: 100,
+                  unitFeeSek: 100,
+                  guestUnitFeeSek: 100,
+                  freeSpots: 1,
+                }),
+              ),
+              { status: 200 },
+            ),
+          );
+        }
+        if (failWithStale) {
+          failWithStale = false;
+          status = "late_cancelled";
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: "stale_action", reason: "booking_cancelled" }), {
+              status: 409,
+            }),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              rsvp: view({
+                status: "confirmed",
+                guests: [{ id: "g1", name: "Kim", status: "confirmed" }],
+              }),
+            }),
+            { status: 200 },
+          ),
+        );
+      },
+    });
+
+    render(
+      <RsvpPanel
+        event={v2Event({ kind: "admin_oneoff", adhocFee: 200, adhocFeeMode: "total" })}
+        viewer={viewer}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Update Guests" }));
+    const sheet = await screen.findByRole("dialog", { name: "Update Guests" });
+    expect(
+      within(sheet).getByRole<HTMLButtonElement>("button", { name: "Decrease guests" }).disabled,
+    ).toBe(true);
+    expect(within(sheet).getByText("Guest share: 1 × 100 kr = 100 kr")).toBeTruthy();
+
+    fireEvent.click(within(sheet).getByRole("button", { name: "Save Changes" }));
+    expect(
+      await screen.findByText("Your booking changed. Review the updated status."),
+    ).toBeTruthy();
+    expect(screen.getByText("Late Cancelled")).toBeTruthy();
+    const put = calls.find((c) => c.method === "PUT" && c.path === "/events/evt_1/rsvp/late");
+    expect(put?.body).toMatchObject({ action: "guest_edit", guests: ["Kim"] });
+  });
+
+  it("locks booking actions when Update Guests returns an uncertain network error and replays same key on Check Status", async () => {
+    const keys: string[] = [];
+    let attempt = 0;
+    configureApiClient({
+      fetch: (_input, init) => {
+        const headers = new Headers(init?.headers);
+        if ((init?.method ?? "GET") === "GET") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify(
+                postClosePayload({
+                  rsvp: view({
+                    status: "confirmed",
+                    guests: [{ id: "g1", name: "Kim", status: "confirmed" }],
+                  }),
+                }),
+              ),
+              { status: 200 },
+            ),
+          );
+        }
+        attempt += 1;
+        keys.push(headers.get("Idempotency-Key") ?? "");
+        if (attempt === 1) {
+          return Promise.reject(new TypeError("Failed to fetch"));
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              rsvp: view({
+                status: "confirmed",
+                guests: [
+                  { id: "g1", name: "Kim", status: "confirmed" },
+                  { id: "g2", name: "Sam", status: "confirmed" },
+                ],
+              }),
+            }),
+            { status: 200 },
+          ),
+        );
+      },
+    });
+
+    render(<RsvpPanel event={v2Event()} viewer={viewer} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Update Guests" }));
+    const sheet = await screen.findByRole("dialog", { name: "Update Guests" });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Increase guests" }));
+    fireEvent.change(within(sheet).getByLabelText("Guest 2 name"), { target: { value: "Sam" } });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Save Changes" }));
+
+    expect(await screen.findByText("Checking your booking…")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Late Cancel" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check Status" }));
+    expect(await screen.findByText("RSVP updated")).toBeTruthy();
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it("handles price_changed on claim and already-confirmed stale_action on Leave Waitlist", async () => {
+    let status: RsvpView["status"] = "offered";
+    let unitFeeSek = 85;
+    configureApiClient({
+      fetch: (input, init) => {
+        if ((init?.method ?? "GET") === "GET") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify(
+                postClosePayload({
+                  rsvp: view({ status }),
+                  unitFeeSek,
+                  freeSpots: status === "offered" ? 1 : 0,
+                  canDirectJoin: false,
+                }),
+              ),
+              { status: 200 },
+            ),
+          );
+        }
+        if (input.endsWith("/claim")) {
+          unitFeeSek = 110;
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                error: "stale_action",
+                reason: "price_changed",
+                actualFeeSek: 110,
+              }),
+              { status: 409 },
+            ),
+          );
+        }
+        status = "confirmed";
+        return Promise.resolve(
+          new Response(JSON.stringify({ error: "stale_action", reason: "status_changed" }), {
+            status: 409,
+          }),
+        );
+      },
+    });
+
+    render(<RsvpPanel event={v2Event()} viewer={viewer} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Claim Spot" }));
+    expect(
+      await screen.findByText("The fee changed to 110 kr. Review and try again."),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Leave Waitlist" }));
+    expect(
+      await screen.findByText("Your booking changed. Review the updated status."),
+    ).toBeTruthy();
+    expect(await screen.findByText("Confirmed")).toBeTruthy();
+  });
+
+  it("blocks join/waitlist/claim actions when a split-total event is not settled yet", async () => {
+    configureApiClient({
+      fetch: () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify(
+              postClosePayload({
+                rsvp: null,
+                seatFeeSek: null,
+                unitFeeSek: null,
+                guestUnitFeeSek: null,
+              }),
+            ),
+            { status: 200 },
+          ),
+        ),
+    });
+
+    render(
+      <RsvpPanel
+        event={v2Event({ kind: "admin_oneoff", adhocFee: 400, adhocFeeMode: "total" })}
+        viewer={viewer}
+      />,
+    );
+    expect(await screen.findByText("The split price is not settled yet.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Join/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Claim/i })).toBeNull();
+  });
+
+  it("sends expectedFreeCancel and warns when the 24h free-cancellation window expires before confirmation", async () => {
+    const calls: Call[] = [];
+    let inFree = true;
+    configureApiClient({
+      fetch: (input, init) => {
+        const headers = new Headers(init?.headers);
+        calls.push({
+          method: init?.method ?? "GET",
+          path: input.replace("/api/v1", ""),
+          body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+          key: headers.get("Idempotency-Key"),
+        });
+        if ((init?.method ?? "GET") === "GET") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify(
+                postClosePayload({
+                  rsvp: view({ status: "confirmed", tier: 2 }),
+                  inFreeCancelWindow: inFree,
+                  freeCancelUntil: inFree ? "2099-03-12T15:00:00.000Z" : null,
+                  freeSpots: 0,
+                  canDirectJoin: false,
+                }),
+              ),
+              { status: 200 },
+            ),
+          );
+        }
+        inFree = false;
+        return Promise.resolve(
+          new Response(JSON.stringify({ error: "stale_action", reason: "status_changed" }), {
+            status: 409,
+          }),
+        );
+      },
+    });
+
+    render(<RsvpPanel event={v2Event()} viewer={viewer} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel Free" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm Cancel" }));
+
+    expect(
+      await screen.findByText(
+        "The free cancellation window ended. Review the updated terms before cancelling.",
+      ),
+    ).toBeTruthy();
+    const post = calls.find((c) => c.method === "POST");
+    expect(post?.body).toMatchObject({ expectedFreeCancel: true });
+    expect(screen.getByRole("button", { name: "Late Cancel" })).toBeTruthy();
+  });
+
+  it("does not duplicate retained-charge copy outside the offer callout for a returning offered member", async () => {
+    configureApiClient({
+      fetch: () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify(
+              postClosePayload({
+                rsvp: {
+                  ...view({ status: "offered", tier: 2 }),
+                  firstLateCancelledAt: "2027-03-11T10:00:00.000Z",
+                },
+                unitFeeSek: 0,
+                seatFeeSek: 85,
+                hasRetainedCharge: true,
+                freeSpots: 1,
+                canDirectJoin: false,
+              }),
+            ),
+            { status: 200 },
+          ),
+        ),
+    });
+
+    render(<RsvpPanel event={v2Event()} viewer={viewer} />);
+    expect(
+      await screen.findAllByText("Your original 85 kr charge still applies. No new charge."),
+    ).toHaveLength(1);
   });
 
   it("refreshes authoritative state when returning to foreground (visibilitychange)", async () => {

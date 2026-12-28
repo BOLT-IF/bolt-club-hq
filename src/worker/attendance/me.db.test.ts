@@ -454,4 +454,79 @@ describe("member attendance & why history (S8.2)", () => {
     expect(fut.isUpcoming).toBe(true);
     expect(fut.rsvp?.effectiveAttendance).toBeNull();
   });
+
+  it("uses member-only net charge in member why text when a guest is also charged, and uses 'share' for total-mode", async () => {
+    const admin = await makeMember(t.db, {
+      id: "mem_admin_split",
+      role: "admin",
+      displayName: "Admin",
+    });
+    const m = await makeMember(t.db, { id: "mem_split", displayName: "Maja" });
+    const ledger = createLedgerService({ db: t.db, clock });
+
+    await t.db.insert(event).values({
+      id: "evt_v2_guest_split",
+      kind: "admin_oneoff",
+      createdBy: admin.id,
+      title: "Split Doubles",
+      format: "Mixed Doubles",
+      startsAt: new Date("2027-04-02T09:00:00Z"),
+      endsAt: new Date("2027-04-02T10:30:00Z"),
+      location: "Hall A",
+      capacity: 8,
+      adhocFee: 170,
+      adhocFeeMode: "total",
+      settledShareSek: 85,
+      maxGuestsPerMember: 1,
+      rsvpCloseAt: new Date("2027-04-01T20:00:00Z"),
+      allocationMode: "tiered",
+      bookingPolicy: "v2",
+      status: "closed",
+      shareSlug: "split-doubles",
+      closedProcessedAt: new Date("2027-04-01T20:00:00Z"),
+    });
+    await t.db.insert(rsvp).values({
+      id: "rsvp_split",
+      eventId: "evt_v2_guest_split",
+      memberId: m.id,
+      status: "confirmed",
+      tier: 2,
+      requestedAt: new Date("2027-04-01T10:00:00Z"),
+      confirmedAt: new Date("2027-04-01T20:00:00Z"),
+      attendance: "attended",
+    });
+    await t.db.insert(guest).values({
+      id: "gst_split",
+      rsvpId: "rsvp_split",
+      name: "Leo",
+      status: "confirmed",
+      tier: 3,
+      requestedAt: new Date("2027-04-01T10:01:00Z"),
+    });
+    await ledger.charge({
+      memberId: m.id,
+      amountSek: 85,
+      reason: "adhoc",
+      eventId: "evt_v2_guest_split",
+      idempotencyKey: "close:evt_v2_guest_split:mem_split",
+    });
+    await ledger.charge({
+      memberId: m.id,
+      amountSek: 85,
+      reason: "guest",
+      eventId: "evt_v2_guest_split",
+      guestId: "gst_split",
+      idempotencyKey: "close:evt_v2_guest_split:gst_split",
+    });
+
+    const res = await getHistory(m.clerkUserId);
+    expect(res.status).toBe(200);
+    const body = await res.json<{
+      items: Array<{ eventId: string; netChargedSek: number; why: string }>;
+    }>();
+    const item = body.items.find((i) => i.eventId === "evt_v2_guest_split")!;
+    // Total billed to host account is 170 kr, while member's own why explains their 85 kr share.
+    expect(item.netChargedSek).toBe(170);
+    expect(item.why).toBe("Confirmed spot — 85 kr share.");
+  });
 });

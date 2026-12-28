@@ -167,7 +167,7 @@ function buildLateCancelDescription(params: {
     freeCancelUntil,
   } = params;
 
-  const isPaid = event.kind !== "member_oneoff" && event.adhocFee > 0;
+  const isPaid = isPaidClubEvent(event);
   const memberCovered = coveredByPass || rsvp.tier === 1;
 
   if (inFreeCancelWindow) {
@@ -235,10 +235,13 @@ function buildLateCancelDescription(params: {
 
 interface PendingRetry {
   readonly idempotencyKey: string;
-  readonly kind: "claim" | "late_put" | "late_cancel" | "pre_put" | "pre_cancel" | "decline";
+  readonly kind:
+    "claim" | "late_put" | "late_cancel" | "pre_put" | "guest_edit" | "pre_cancel" | "decline";
   readonly execute: (key: string) => Promise<RsvpView>;
   readonly successMessage: string;
+  readonly toastMessage?: string;
   readonly isClaim?: boolean;
+  readonly expectedFreeCancel?: boolean;
 }
 
 type Load = "loading" | "hidden" | "error" | "ready";
@@ -272,7 +275,6 @@ export function RsvpPanel({ event }: SlotProps) {
     readonly tone: "success" | "info" | "warn";
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [sheetError, setSheetError] = useState<string | null>(null);
   const [uncertain, setUncertain] = useState<PendingRetry | null>(null);
 
   const headingId = useId();
@@ -424,15 +426,21 @@ export function RsvpPanel({ event }: SlotProps) {
         void refreshAuthoritative().catch(() => {});
       }
     };
+    const refreshForClock = () => {
+      const nextNow = Date.now() + serverOffsetRef.current;
+      const nextPhase = computePhase(event, nextNow);
+      setNowMs(nextNow);
+      if (nextPhase === phase) {
+        void refreshAuthoritative(nextPhase).catch(() => {});
+      }
+    };
     const onForeground = () => {
       if (document.visibilityState === "visible") {
-        setNowMs(Date.now() + serverOffsetRef.current);
-        void refreshAuthoritative().catch(() => {});
+        refreshForClock();
       }
     };
     const onFocusOrOnline = () => {
-      setNowMs(Date.now() + serverOffsetRef.current);
-      void refreshAuthoritative().catch(() => {});
+      refreshForClock();
     };
 
     window.addEventListener(RSVP_UPDATED_EVENT, onUpdated);
@@ -445,24 +453,32 @@ export function RsvpPanel({ event }: SlotProps) {
       window.removeEventListener("focus", onFocusOrOnline);
       window.removeEventListener("online", onFocusOrOnline);
     };
-  }, [event.id, headingId, refreshAuthoritative]);
+  }, [event, headingId, phase, refreshAuthoritative]);
 
-  // Deadline-crossing timers (rsvpCloseAt -> post_close, startsAt -> ended/expired).
+  // Deadline-crossing timers (rsvpCloseAt -> post_close, freeCancelUntil -> paid cancel, startsAt -> ended/expired).
   useEffect(() => {
     const now = Date.now() + serverOffsetRef.current;
-    const candidates = [Date.parse(event.rsvpCloseAt), Date.parse(event.startsAt)]
+    const candidates = [
+      Date.parse(event.rsvpCloseAt),
+      Date.parse(event.startsAt),
+      postClose?.freeCancelUntil ? Date.parse(postClose.freeCancelUntil) : NaN,
+    ]
       .filter((ms) => Number.isFinite(ms) && ms > now)
       .map((ms) => ms - now);
     if (candidates.length === 0) return;
     const nextDelay = Math.min(...candidates, 24 * 60 * 60 * 1000) + 50;
     const timer = window.setTimeout(() => {
-      setNowMs(Date.now() + serverOffsetRef.current);
-      void refreshAuthoritative().catch(() => {});
+      const nextNow = Date.now() + serverOffsetRef.current;
+      const nextPhase = computePhase(event, nextNow);
+      setNowMs(nextNow);
+      if (nextPhase === phase) {
+        void refreshAuthoritative(nextPhase).catch(() => {});
+      }
     }, nextDelay);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [event.rsvpCloseAt, event.startsAt, nowMs, refreshAuthoritative]);
+  }, [event, phase, postClose?.freeCancelUntil, nowMs, refreshAuthoritative]);
 
   const executeMutation = async (pending: PendingRetry, isRetry = false) => {
     if (busyRef.current) return;
@@ -478,11 +494,14 @@ export function RsvpPanel({ event }: SlotProps) {
       setRsvp(saved);
       setNames(isActive(saved) ? saved.guests.map((g) => g.name) : []);
       if (pending.kind === "pre_put") noteRsvpSaved();
+      if (pending.toastMessage) {
+        toast.show(pending.toastMessage, "success");
+      }
       if (pending.successMessage) {
         setLiveStatus({ text: pending.successMessage, tone: "success" });
       }
       notifyRsvpUpdated(event.id, headingId);
-      if (phase !== "pre_close" && !isRetry) {
+      if (phase !== "pre_close") {
         await refreshAuthoritative(phase).catch(() => {});
       }
     } catch (err: unknown) {
@@ -527,6 +546,11 @@ export function RsvpPanel({ event }: SlotProps) {
         } else if (body?.reason === "queue_exists") {
           setLiveStatus({
             text: "Someone is on the waitlist. You can join the waitlist instead.",
+            tone: "warn",
+          });
+        } else if (body?.reason === "status_changed" && pending.expectedFreeCancel === true) {
+          setLiveStatus({
+            text: "The free cancellation window ended. Review the updated terms before cancelling.",
             tone: "warn",
           });
         } else {
@@ -578,14 +602,21 @@ export function RsvpPanel({ event }: SlotProps) {
     }));
   })();
 
+  const isUnsettled =
+    phase === "post_close" &&
+    postClose !== null &&
+    (postClose.seatFeeSek === null || postClose.unitFeeSek === null);
   const seatFeeSek = postClose?.seatFeeSek ?? seatFeeFromEvent(event);
   const unitFeeSek = postClose?.unitFeeSek ?? seatFeeSek;
   const guestUnitFeeSek = postClose?.guestUnitFeeSek ?? seatFeeSek;
   const coveredByPass =
     phase === "pre_close" ? coveredByPassPre : (postClose?.coveredByPass ?? rsvp?.tier === 1);
   const hasRetainedCharge = postClose?.hasRetainedCharge === true;
-  const inFreeCancelWindow = postClose?.inFreeCancelWindow === true;
   const freeCancelUntil = postClose?.freeCancelUntil ?? null;
+  const freeCancelUntilMs = freeCancelUntil ? Date.parse(freeCancelUntil) : NaN;
+  const inFreeCancelWindow =
+    postClose?.inFreeCancelWindow === true &&
+    (!Number.isFinite(freeCancelUntilMs) || nowMs < freeCancelUntilMs);
   const showReturnedNote =
     isV2 &&
     hasRetainedCharge &&
@@ -599,12 +630,12 @@ export function RsvpPanel({ event }: SlotProps) {
       : current.slice(0, nextCount);
 
   const preCloseFeeHint = () => {
+    const closeTime = formatRsvpAt(event.rsvpCloseAt);
     if (event.adhocFeeMode === "total" && event.kind !== "member_oneoff") {
-      return "Your share is set when RSVPs close.";
+      return `Your share is set when RSVPs close.${closeTime ? ` Closes ${closeTime}` : ""}`;
     }
     if (!isPaid) return "Free event.";
     if (coveredByPass) return "Covered by season pass (0 kr).";
-    const closeTime = formatRsvpAt(event.rsvpCloseAt);
     if (rsvp?.status === "requested") {
       return `${String(seatFeeSek)} kr drop-in if confirmed. Confirmed when RSVPs close${closeTime ? ` (${closeTime})` : ""}.`;
     }
@@ -628,6 +659,7 @@ export function RsvpPanel({ event }: SlotProps) {
     guestId?: string;
     action: "leave" | "late_cancel";
     expectedStatus: RsvpStatus;
+    expectedFreeCancel?: boolean;
     key: string;
   }) =>
     apiFetch<{ rsvp: RsvpView }>(`/events/${encodeURIComponent(event.id)}/rsvp/late-cancel`, {
@@ -637,6 +669,7 @@ export function RsvpPanel({ event }: SlotProps) {
             ...(opts.guestId ? { guestId: opts.guestId } : {}),
             action: opts.action,
             expectedStatus: opts.expectedStatus,
+            ...(opts.expectedFreeCancel ? { expectedFreeCancel: true } : {}),
           }
         : opts.guestId
           ? { guestId: opts.guestId }
@@ -691,8 +724,9 @@ export function RsvpPanel({ event }: SlotProps) {
   const headingText =
     phase === "post_close" && rsvp?.status === "offered" ? "Claim Offered Spot" : "Your RSVP";
 
-  const statusChip =
-    rsvp && (active || declined || phase !== "pre_close")
+  const statusChip = postClose?.offerExpired
+    ? { tone: "neutral" as StatusTone, label: "Expired" }
+    : rsvp && (active || declined || phase !== "pre_close")
       ? { tone: TONE[rsvp.status], label: LABEL[rsvp.status] }
       : phase === "post_close" && frozenForNewJoin
         ? { tone: "warning" as StatusTone, label: "Closed" }
@@ -797,9 +831,7 @@ export function RsvpPanel({ event }: SlotProps) {
             <p className="bcq-rsvp__hint">{preCloseStatusHint}</p>
           ) : null}
 
-          {event.adhocFeeMode === "total" && event.kind !== "member_oneoff" ? (
-            <p className="bcq-rsvp__hint">Your share is set when RSVPs close.</p>
-          ) : isV2 ? (
+          {(event.adhocFeeMode === "total" && event.kind !== "member_oneoff") || isV2 ? (
             <p className="bcq-rsvp__hint">{preCloseFeeHint()}</p>
           ) : null}
 
@@ -827,7 +859,6 @@ export function RsvpPanel({ event }: SlotProps) {
                     disabled={busy}
                     onClick={() => {
                       setDraftNames(rsvp.guests.map((g) => g.name));
-                      setSheetError(null);
                       setUpdateOpen(true);
                     }}
                   >
@@ -920,7 +951,7 @@ export function RsvpPanel({ event }: SlotProps) {
       ) : (
         /* post_close phase */
         <>
-          {showReturnedNote ? (
+          {showReturnedNote && rsvp.status !== "offered" ? (
             <p className="bcq-rsvp__returned-note">
               Your original {String(seatFeeSek)} kr charge still applies. No new charge.
             </p>
@@ -928,29 +959,33 @@ export function RsvpPanel({ event }: SlotProps) {
 
           {rsvp?.status === "offered" ? (
             <div className="bcq-rsvp__offer-callout">
-              <p className="bcq-rsvp__offer-text">{offerText()}</p>
+              <p className="bcq-rsvp__offer-text">
+                {isUnsettled ? "The split price is not settled yet." : offerText()}
+              </p>
               <div className="bcq-rsvp__actions">
-                <Button
-                  type="button"
-                  variant="primary"
-                  block
-                  disabled={busy}
-                  onClick={() => {
-                    startAction({
-                      kind: "claim",
-                      isClaim: true,
-                      execute: (key) =>
-                        claimCall({
-                          offerId: postClose?.offerId ?? rsvp.offerId ?? null,
-                          expectedFeeSek: unitFeeSek,
-                          key,
-                        }),
-                      successMessage: "Spot claimed! You’re confirmed.",
-                    });
-                  }}
-                >
-                  Claim Spot
-                </Button>
+                {!isUnsettled ? (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    block
+                    disabled={busy}
+                    onClick={() => {
+                      startAction({
+                        kind: "claim",
+                        isClaim: true,
+                        execute: (key) =>
+                          claimCall({
+                            offerId: postClose?.offerId ?? rsvp.offerId ?? null,
+                            expectedFeeSek: unitFeeSek,
+                            key,
+                          }),
+                        successMessage: "Spot claimed! You’re confirmed.",
+                      });
+                    }}
+                  >
+                    Claim Spot
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   variant="tonal"
@@ -1018,8 +1053,17 @@ export function RsvpPanel({ event }: SlotProps) {
                       <span className="bcq-rsvp__guest-label">{label}</span>
                       <StatusChip tone={TONE[guest.status]}>{LABEL[guest.status]}</StatusChip>
                     </div>
+                    {guest.status === "offered" ? (
+                      <p className="bcq-rsvp__hint">
+                        {isUnsettled
+                          ? "The split price is not settled yet."
+                          : isPaid && guestUnitFeeSek > 0
+                            ? `Claiming charges ${String(guestUnitFeeSek)} kr to your balance.`
+                            : `A spot opened for ${label} — first to claim gets it.`}
+                      </p>
+                    ) : null}
                     <div className="bcq-rsvp__guest-actions">
-                      {guest.status === "offered" ? (
+                      {guest.status === "offered" && !isUnsettled ? (
                         <Button
                           type="button"
                           variant="primary"
@@ -1099,7 +1143,6 @@ export function RsvpPanel({ event }: SlotProps) {
                   disabled={busy}
                   onClick={() => {
                     setDraftNames(rsvp.guests.map((g) => g.name));
-                    setSheetError(null);
                     setUpdateOpen(true);
                   }}
                 >
@@ -1121,7 +1164,11 @@ export function RsvpPanel({ event }: SlotProps) {
             </div>
           ) : null}
 
-          {!active && frozenForNewJoin ? (
+          {!active && isUnsettled ? (
+            <div className="bcq-rsvp__callout">
+              <p className="bcq-rsvp__callout-text">The split price is not settled yet.</p>
+            </div>
+          ) : !active && frozenForNewJoin ? (
             <div className="bcq-rsvp__callout">
               <p className="bcq-rsvp__callout-text">
                 Late RSVPs are closed — contact {formatContactList(postClose?.contactNames)} if
@@ -1222,33 +1269,22 @@ export function RsvpPanel({ event }: SlotProps) {
           className="bcq-rsvp__form"
           onSubmit={(e) => {
             e.preventDefault();
-            setBusy(true);
-            setSheetError(null);
-            const saveCall =
-              phase === "pre_close"
-                ? putRsvp(event.id, draftNames, actionKeyRef.current, headingId)
-                : postClosePutCall({
-                    guests: draftNames,
-                    action: "guest_edit",
-                    key: actionKeyRef.current,
-                  });
-            void saveCall
-              .then((saved) => {
-                actionKeyRef.current = newIdempotencyKey();
-                setRsvp(saved);
-                setNames(isActive(saved) ? saved.guests.map((g) => g.name) : []);
-                if (phase === "pre_close") noteRsvpSaved();
-                setUpdateOpen(false);
-                toast.show("RSVP updated", "success");
-                notifyRsvpUpdated(event.id, headingId);
-              })
-              .catch((err: unknown) => {
-                if (isFinalRefusal(err)) actionKeyRef.current = newIdempotencyKey();
-                setSheetError(errorText(err));
-              })
-              .finally(() => {
-                setBusy(false);
-              });
+            if (busyRef.current) return;
+            setUpdateOpen(false);
+            const nextDraft = [...draftNames];
+            startAction({
+              kind: phase === "pre_close" ? "pre_put" : "guest_edit",
+              execute: (key) =>
+                phase === "pre_close"
+                  ? putRsvp(event.id, nextDraft, key, headingId)
+                  : postClosePutCall({
+                      guests: nextDraft,
+                      action: "guest_edit",
+                      key,
+                    }),
+              successMessage: "",
+              toastMessage: "RSVP updated",
+            });
           }}
         >
           <div className="bcq-rsvp__field">
@@ -1286,11 +1322,15 @@ export function RsvpPanel({ event }: SlotProps) {
               </label>
             ))}
           </div>
-          {event.adhocFee > 0 ? (
+          {event.kind === "member_oneoff" && event.adhocFee > 0 ? (
+            <p className="bcq-rsvp__fee-summary">Settled outside the app.</p>
+          ) : event.adhocFee > 0 ? (
             event.adhocFeeMode === "total" ? (
               <p className="bcq-rsvp__fee-summary">
-                {event.kind === "member_oneoff"
-                  ? "Settled outside the app."
+                {phase === "post_close" && !isUnsettled && guestUnitFeeSek > 0
+                  ? draftNames.length > 0
+                    ? `Guest share: ${String(draftNames.length)} × ${String(guestUnitFeeSek)} kr = ${String(draftNames.length * guestUnitFeeSek)} kr`
+                    : `No extra guest fee (${String(guestUnitFeeSek)} kr per guest)`
                   : "Your share is set when RSVPs close."}
               </p>
             ) : (
@@ -1300,11 +1340,6 @@ export function RsvpPanel({ event }: SlotProps) {
                   : `No extra guest fee (${String(event.adhocFee)} kr per guest)`}
               </p>
             )
-          ) : null}
-          {sheetError ? (
-            <p role="alert" className="bcq-rsvp__error">
-              {sheetError}
-            </p>
           ) : null}
         </form>
       </BottomSheet>
@@ -1343,11 +1378,13 @@ export function RsvpPanel({ event }: SlotProps) {
           } else {
             startAction({
               kind: "late_cancel",
+              expectedFreeCancel: inFreeCancelWindow,
               execute: (key) =>
                 postCloseCancelCall({
                   ...(targetGuest ? { guestId: targetGuest.guest.id } : {}),
                   action: "late_cancel",
                   expectedStatus: targetGuest ? targetGuest.guest.status : "confirmed",
+                  expectedFreeCancel: inFreeCancelWindow,
                   key,
                 }),
               successMessage: targetGuest

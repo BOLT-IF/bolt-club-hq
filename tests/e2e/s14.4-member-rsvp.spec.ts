@@ -110,8 +110,10 @@ test.describe("S14.4 Member RSVP, History & Shortcuts", () => {
     const startsAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     const endsAt = new Date(Date.now() + 26 * 60 * 60 * 1000).toISOString();
     const rsvpCloseAt = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-    let mode: "offered" | "covered_guests" | "free_cancel" | "returning" = "offered";
+    let mode: "offered" | "waitlisted" | "covered_guests" | "free_cancel" | "returning" = "offered";
     let claimCalls = 0;
+    const claimKeys: string[] = [];
+    let abortFirstClaim = true;
 
     await page.route("**/api/v1/events/by-slug/thursday-competitive", (route) =>
       route.fulfill(
@@ -188,6 +190,30 @@ test.describe("S14.4 Member RSVP, History & Shortcuts", () => {
             freeCancelUntil: null,
             offerExpired: false,
             offerId: "off_1",
+            bookingPolicy: "v2",
+            isPastCutoff: true,
+            canDirectJoin: false,
+            contactNames: ["Astrid"],
+            serverNow: new Date().toISOString(),
+          }),
+        );
+      }
+      if (mode === "waitlisted") {
+        return route.fulfill(
+          reply(200, {
+            rsvp: { id: "r_1", status: "waitlisted", tier: 2, guests: [] },
+            freeSpots: 0,
+            waitlistCount: 2,
+            eligibleQueueCount: 2,
+            unitFeeSek: 85,
+            guestUnitFeeSek: 85,
+            seatFeeSek: 85,
+            coveredByPass: false,
+            hasRetainedCharge: false,
+            inFreeCancelWindow: false,
+            freeCancelUntil: null,
+            offerExpired: false,
+            offerId: null,
             bookingPolicy: "v2",
             isPastCutoff: true,
             canDirectJoin: false,
@@ -284,7 +310,15 @@ test.describe("S14.4 Member RSVP, History & Shortcuts", () => {
 
     await page.route("**/api/v1/events/evt_s144/claim", async (route) => {
       claimCalls += 1;
+      claimKeys.push(route.request().headers()["idempotency-key"] ?? "");
+      if (abortFirstClaim) {
+        abortFirstClaim = false;
+        await new Promise((r) => setTimeout(r, 120));
+        await route.abort("failed");
+        return;
+      }
       await new Promise((r) => setTimeout(r, 150));
+      mode = "waitlisted";
       await route.fulfill(reply(409, { error: "stale_action", reason: "offer_invalid" }));
     });
 
@@ -298,13 +332,21 @@ test.describe("S14.4 Member RSVP, History & Shortcuts", () => {
       await page.screenshot({ path: path.join(SHOT_DIR, "01-offered-375.png"), fullPage: true });
     }
 
-    // Double-tap / claim lost
-    mode = "covered_guests";
-    await page.getByRole("button", { name: "Claim Spot" }).click();
-    await expect(page.getByText("Spot taken. You’re still waiting. No new charge.")).toBeVisible();
+    // Uncertain network failure on double-tap -> locks card, retries with same Idempotency-Key -> lost claim keeps Leave Waitlist
+    await page.getByRole("button", { name: "Claim Spot" }).dblclick();
+    await expect(page.getByText("Checking your booking…")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Claim Spot" })).toBeHidden();
     expect(claimCalls).toBe(1);
 
+    await page.getByRole("button", { name: "Check Status" }).click();
+    await expect(page.getByText("Spot taken. You’re still waiting. No new charge.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Leave Waitlist" })).toBeVisible();
+    expect(claimCalls).toBe(2);
+    expect(claimKeys[0]).toBeTruthy();
+    expect(claimKeys[1]).toBe(claimKeys[0]);
+
     // 2. Covered member with confirmed + waiting long-name guests + cancel sheet
+    mode = "covered_guests";
     await page.goto("/events/thursday-competitive");
     await expect(page.getByRole("button", { name: "Late Cancel" })).toBeVisible();
     if (isDesktopProject) await page.setViewportSize({ width: 320, height: 720 });

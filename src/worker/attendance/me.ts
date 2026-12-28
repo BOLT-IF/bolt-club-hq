@@ -132,9 +132,10 @@ function explainEventWhy(input: {
     }
     if (bookingPolicy === "v2") {
       const amount = netChargedSek > 0 ? netChargedSek : adhocFee;
+      const feeKind = adhocFeeMode === "total" ? "share" : "drop-in fee";
       return r.attendance === "no_show"
         ? `Confirmed spot, marked no-show — ${String(amount)} kr charge stands.`
-        : `Confirmed spot — ${String(amount)} kr drop-in fee.`;
+        : `Confirmed spot — ${String(amount)} kr ${feeKind}.`;
     }
     return r.attendance === "no_show"
       ? `Confirmed spot, marked no-show — ${String(adhocFee)} kr charge stands.`
@@ -275,6 +276,9 @@ export async function loadMemberAttendanceHistory(
     const guests = r ? (guestsByRsvp.get(r.id) ?? []) : [];
     const entries = ledgerByEvent.get(ev.id) ?? [];
     const netChargedSek = entries.reduce((sum, e) => sum + e.amountSek, 0);
+    const memberNetChargedSek = entries
+      .filter((e) => e.guestId === null)
+      .reduce((sum, e) => sum + e.amountSek, 0);
     const effectiveFee = ev.adhocFeeMode === "total" ? (ev.settledShareSek ?? 0) : ev.adhocFee;
 
     return {
@@ -301,8 +305,8 @@ export async function loadMemberAttendanceHistory(
         adhocFeeMode: ev.adhocFeeMode,
         settledShareSek: ev.settledShareSek,
         rsvp: rsvpView,
-        ledgerEntries: entries,
-        netChargedSek,
+        ledgerEntries: entries.filter((e) => e.guestId === null),
+        netChargedSek: r ? memberNetChargedSek : netChargedSek,
       }),
     };
   });

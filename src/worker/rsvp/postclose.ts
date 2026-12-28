@@ -127,12 +127,18 @@ function parseCancelBody(body: unknown): {
   guestId?: string;
   action?: CancelAction;
   expectedStatus?: RsvpStatus;
+  expectedFreeCancel?: boolean;
 } | null {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
   const obj = body as Record<string, unknown>;
-  const allowed = new Set(["guestId", "action", "expectedStatus"]);
+  const allowed = new Set(["guestId", "action", "expectedStatus", "expectedFreeCancel"]);
   if (Object.keys(obj).some((k) => !allowed.has(k))) return null;
-  const out: { guestId?: string; action?: CancelAction; expectedStatus?: RsvpStatus } = {};
+  const out: {
+    guestId?: string;
+    action?: CancelAction;
+    expectedStatus?: RsvpStatus;
+    expectedFreeCancel?: boolean;
+  } = {};
   if (obj.guestId !== undefined) {
     if (typeof obj.guestId !== "string" || obj.guestId.trim() === "") return null;
     out.guestId = obj.guestId.trim();
@@ -146,6 +152,10 @@ function parseCancelBody(body: unknown): {
       return null;
     }
     out.expectedStatus = obj.expectedStatus as RsvpStatus;
+  }
+  if (obj.expectedFreeCancel !== undefined) {
+    if (typeof obj.expectedFreeCancel !== "boolean") return null;
+    out.expectedFreeCancel = obj.expectedFreeCancel;
   }
   return out;
 }
@@ -646,6 +656,7 @@ export async function lateCancelRsvp(
     guestId?: string;
     action?: CancelAction;
     expectedStatus?: RsvpStatus;
+    expectedFreeCancel?: boolean;
     bookingAction?: BookingActionKey;
   },
 ): Promise<PostCloseResult> {
@@ -691,7 +702,8 @@ export async function lateCancelRsvp(
       }
       if (
         (isV2 && input.action === "late_cancel" && target.status !== "confirmed") ||
-        (input.expectedStatus !== undefined && target.status !== input.expectedStatus)
+        (input.expectedStatus !== undefined && target.status !== input.expectedStatus) ||
+        (isV2 && input.expectedFreeCancel === true && !freeWindow)
       ) {
         return {
           ok: false,
@@ -736,7 +748,8 @@ export async function lateCancelRsvp(
     }
     if (
       (isV2 && input.action === "late_cancel" && row.status !== "confirmed") ||
-      (input.expectedStatus !== undefined && row.status !== input.expectedStatus)
+      (input.expectedStatus !== undefined && row.status !== input.expectedStatus) ||
+      (isV2 && input.expectedFreeCancel === true && !freeWindow)
     ) {
       return {
         ok: false,
@@ -946,6 +959,9 @@ export default new Hono<AppEnv>()
         ...(parsed.guestId ? { guestId: parsed.guestId } : {}),
         ...(parsed.action !== undefined ? { action: parsed.action } : {}),
         ...(parsed.expectedStatus !== undefined ? { expectedStatus: parsed.expectedStatus } : {}),
+        ...(parsed.expectedFreeCancel !== undefined
+          ? { expectedFreeCancel: parsed.expectedFreeCancel }
+          : {}),
         ...(bookingAction ? { bookingAction } : {}),
       });
       return reply(c, result);

@@ -30,6 +30,14 @@ const eventDate = new Intl.DateTimeFormat("en-GB", {
 
 const kr = (sek: number): string => `${sek < 0 ? "−" : ""}${String(Math.abs(sek))} kr`;
 
+const GUEST_STATUS_LABEL: Record<string, string> = {
+  requested: "Requested",
+  waitlisted: "Waitlisted",
+  offered: "Spot Offered",
+  cancelled: "Cancelled",
+  declined: "Not Going",
+};
+
 const REASON_LABEL: Record<string, string> = {
   adhoc: "Event Fee",
   guest: "Guest Fee",
@@ -178,7 +186,7 @@ function HistoryCard({
                   ? item.bookingPolicy !== "v2" && g.refilled
                     ? "Spot Refilled"
                     : "Late Cancelled"
-                  : g.status}
+                  : (GUEST_STATUS_LABEL[g.status] ?? g.status)}
             </li>
           ))}
         </ul>

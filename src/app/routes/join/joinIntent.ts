@@ -1,4 +1,5 @@
 import { ApiError, apiFetch, newIdempotencyKey } from "../../api/client";
+import { isPaidClubEvent } from "../../components/rsvp/api";
 
 /**
  * The RSVP a pending member asked for before they were approved (PLAN §7 flow 5). The server
@@ -81,8 +82,7 @@ export async function completeJoinRsvpIntent(now: number = Date.now()): Promise<
     const { event } = await apiFetch<{
       event: { id: string; kind?: string; adhocFee?: number };
     }>(`/events/by-slug/${encodeURIComponent(eventSlug)}`);
-    const isPaid = event.kind !== "member_oneoff" && (event.adhocFee ?? 0) > 0;
-    if (isPaid) {
+    if (isPaidClubEvent(event)) {
       clearJoinRsvpIntent();
       return { kind: "open_event", eventSlug };
     }

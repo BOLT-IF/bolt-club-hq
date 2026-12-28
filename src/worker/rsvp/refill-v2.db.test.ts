@@ -122,7 +122,10 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     clerkUserId: string,
     opts: { body?: unknown; key?: string } = {},
   ) => {
-    const headers: Record<string, string> = { [TEST_IDENTITY_HEADER]: clerkUserId };
+    const headers: Record<string, string> = {
+      [TEST_IDENTITY_HEADER]: clerkUserId,
+      "X-Booking-Contract": "2",
+    };
     if (method !== "GET") {
       headers["Idempotency-Key"] = opts.key ?? `k${String(++keySeq)}`;
     }
@@ -344,7 +347,7 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
       clock.set(at(25));
       await closeEvent(t.db, clock, ev.id);
 
-      // Late-cancel stamps cancelledAtCapacity=1; raising to 2 before cutoff promotes w1 & johan.
+      // Late-cancel stamps cancelledAtCapacity=1; on v2, raising to 2 keeps w1 & johan offered (NOT auto-promoted).
       clock.set(at(26));
       await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, { body: {} });
       clock.set(at(27));
@@ -352,6 +355,33 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
         body: { capacity: 2 },
       });
       expect(raise.status).toBe(200);
+
+      const [w1Offer] = await t.db
+        .select()
+        .from(rsvp)
+        .where(and(eq(rsvp.eventId, ev.id), eq(rsvp.memberId, w1.id)));
+      const [johanOffer] = await t.db
+        .select()
+        .from(rsvp)
+        .where(and(eq(rsvp.eventId, ev.id), eq(rsvp.memberId, johan.id)));
+      expect(w1Offer?.status).toBe("offered");
+      expect(johanOffer?.status).toBe("offered");
+      await assertEventReconciled(t.db, ev.id, { [anders.id]: 85, [w1.id]: 0, [johan.id]: 0 });
+
+      expect(
+        (
+          await send("POST", `/events/${ev.id}/claim`, w1.clerkUserId, {
+            body: { offerId: w1Offer!.offerId, expectedFeeSek: 85 },
+          })
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await send("POST", `/events/${ev.id}/claim`, johan.clerkUserId, {
+            body: { offerId: johanOffer!.offerId, expectedFeeSek: 85 },
+          })
+        ).status,
+      ).toBe(200);
 
       await assertEventReconciled(t.db, ev.id, { [anders.id]: 85, [w1.id]: 85, [johan.id]: 85 });
       const notifs = await t.db

@@ -17,6 +17,8 @@ import type { AppEnv } from "../types";
 import { closeDueEvents } from "./close";
 import { reverseMemberEventCharges } from "./eventchange";
 import type { EventRow, GuestRow, RsvpRow, RsvpStatus } from "./model";
+import { reconcilePaidOffers } from "./offers";
+import { resolveEventBookingPolicy } from "./policy";
 import { afterSeatsFilled, chargeConfirmedCandidate } from "./refill";
 import { loadRoster } from "./roster";
 
@@ -234,6 +236,7 @@ export async function changeEventCapacity(
               .set({
                 status: "waitlisted",
                 confirmedAt: null,
+                offerId: null,
                 activeChargeEntryId: null,
                 activeChargeReused: false,
               })
@@ -282,7 +285,7 @@ export async function changeEventCapacity(
             });
             await tx
               .update(guest)
-              .set({ status: "waitlisted", activeChargeEntryId: null })
+              .set({ status: "waitlisted", offerId: null, activeChargeEntryId: null })
               .where(eq(guest.id, g.id));
 
             await notify.notify({
@@ -298,7 +301,18 @@ export async function changeEventCapacity(
         }
       }
 
-      if (confirmedCount >= input.capacity) {
+      const [updatedEvent] = await tx
+        .update(event)
+        .set({ capacity: input.capacity })
+        .where(eq(event.id, e.id))
+        .returning();
+      if (!updatedEvent) throw new Error("changeEventCapacity: update returned no row");
+
+      if (resolveEventBookingPolicy(updatedEvent) === "v2") {
+        if (updatedEvent.status === "closed") {
+          await reconcilePaidOffers(tx, clock, updatedEvent, { reason: "capacity_reduced" });
+        }
+      } else if (confirmedCount >= input.capacity) {
         // No free spots remain: any pending "offered" spots can no longer be claimed.
         await tx
           .update(rsvp)
@@ -312,8 +326,6 @@ export async function changeEventCapacity(
             .where(and(inArray(guest.rsvpId, eventRsvpIds), eq(guest.status, "offered")));
         }
       }
-
-      await tx.update(event).set({ capacity: input.capacity }).where(eq(event.id, e.id));
       await audit(
         tx,
         clock,
@@ -350,64 +362,71 @@ export async function changeEventCapacity(
     let offeredCount = 0;
 
     if (e.status === "closed") {
-      const cutoffMinutes = await getCutoffMinutes(tx);
-      const promo = promote({
-        mode: e.allocationMode,
-        roster: updatedRoster,
-        now: now.getTime(),
-        startsAt: e.startsAt.getTime(),
-        cutoffMinutes,
-      });
-
-      if (promo.phase === "auto") {
-        promotedCount = await applyPromoted(
-          tx,
-          clock,
-          updatedEvent,
-          promo.promoted,
-          memberById,
-          guestById,
-          guests,
-          true,
-        );
-        // #197 (full-event refund rule): seats were filled by the raise. Refill
-        // eligibility is stamped — only cancels made at a LOWER capacity than the
-        // final one count (the seat was re-sold, not restored), and the engine's
-        // demand>supply bound keeps empty-seat raises free of refunds.
-        await afterSeatsFilled(tx, clock, updatedEvent, promotedCount, {
-          fromCapacityRaise: true,
+      if (resolveEventBookingPolicy(updatedEvent) === "v2") {
+        const reconciled = await reconcilePaidOffers(tx, clock, updatedEvent, {
+          reason: "vacancy",
         });
+        offeredCount = reconciled.offeredCount;
       } else {
-        const notify = createNotifyPort({ db: tx, clock });
-        for (const candidate of promo.offeredTo) {
-          if (candidate.kind === "member") {
-            const row = memberById.get(candidate.id);
-            if (!row || row.status === "offered") continue;
-            await tx.update(rsvp).set({ status: "offered" }).where(eq(rsvp.id, row.id));
-            await notify.notify({
-              memberId: row.memberId,
-              category: "rsvp_status",
-              title: "Spot available",
-              body: `A spot opened up for ${e.title}. Tap to claim it.`,
-              link: `/events/${e.shareSlug}`,
-              idempotencyKey: `offer-notify:${e.id}:${row.id}:${String(now.getTime())}`,
-            });
-            offeredCount++;
-          } else {
-            const g = guestById.get(candidate.id);
-            if (!g || g.status === "offered") continue;
-            const host = memberById.get(g.rsvpId);
-            if (!host) continue;
-            await tx.update(guest).set({ status: "offered" }).where(eq(guest.id, g.id));
-            await notify.notify({
-              memberId: host.memberId,
-              category: "rsvp_status",
-              title: "Spot available for guest",
-              body: `A spot opened up for your guest ${g.name} at ${e.title}. Tap to claim it.`,
-              link: `/events/${e.shareSlug}`,
-              idempotencyKey: `offer-notify:${e.id}:guest:${g.id}:${String(now.getTime())}`,
-            });
-            offeredCount++;
+        const cutoffMinutes = await getCutoffMinutes(tx);
+        const promo = promote({
+          mode: e.allocationMode,
+          roster: updatedRoster,
+          now: now.getTime(),
+          startsAt: e.startsAt.getTime(),
+          cutoffMinutes,
+        });
+
+        if (promo.phase === "auto") {
+          promotedCount = await applyPromoted(
+            tx,
+            clock,
+            updatedEvent,
+            promo.promoted,
+            memberById,
+            guestById,
+            guests,
+            true,
+          );
+          // #197 (full-event refund rule): seats were filled by the raise. Refill
+          // eligibility is stamped — only cancels made at a LOWER capacity than the
+          // final one count (the seat was re-sold, not restored), and the engine's
+          // demand>supply bound keeps empty-seat raises free of refunds.
+          await afterSeatsFilled(tx, clock, updatedEvent, promotedCount, {
+            fromCapacityRaise: true,
+          });
+        } else {
+          const notify = createNotifyPort({ db: tx, clock });
+          for (const candidate of promo.offeredTo) {
+            if (candidate.kind === "member") {
+              const row = memberById.get(candidate.id);
+              if (!row || row.status === "offered") continue;
+              await tx.update(rsvp).set({ status: "offered" }).where(eq(rsvp.id, row.id));
+              await notify.notify({
+                memberId: row.memberId,
+                category: "rsvp_status",
+                title: "Spot available",
+                body: `A spot opened up for ${e.title}. Tap to claim it.`,
+                link: `/events/${e.shareSlug}`,
+                idempotencyKey: `offer-notify:${e.id}:${row.id}:${String(now.getTime())}`,
+              });
+              offeredCount++;
+            } else {
+              const g = guestById.get(candidate.id);
+              if (!g || g.status === "offered") continue;
+              const host = memberById.get(g.rsvpId);
+              if (!host) continue;
+              await tx.update(guest).set({ status: "offered" }).where(eq(guest.id, g.id));
+              await notify.notify({
+                memberId: host.memberId,
+                category: "rsvp_status",
+                title: "Spot available for guest",
+                body: `A spot opened up for your guest ${g.name} at ${e.title}. Tap to claim it.`,
+                link: `/events/${e.shareSlug}`,
+                idempotencyKey: `offer-notify:${e.id}:guest:${g.id}:${String(now.getTime())}`,
+              });
+              offeredCount++;
+            }
           }
         }
       }

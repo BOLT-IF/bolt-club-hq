@@ -24,7 +24,8 @@ import { createEvent } from "../events/model";
 import { requestIdMiddleware } from "../ops/logging";
 import { createTestDatabase, type TestDatabase } from "../test-support/database";
 import { makeMember } from "../test-support/factories";
-import { FakePrepaid, FakePublishOg } from "../test-support/fakes";
+import type { PrepaidPort } from "../core/ports";
+import { FakePublishOg } from "../test-support/fakes";
 import type { AppEnv } from "../types";
 import { realRsvpCancel } from "./cancel";
 import capacityRoutes from "./capacity";
@@ -48,6 +49,19 @@ const FEE = 85;
 const testEnv = { ENV: "test" } as unknown as Cloudflare.Env;
 
 type Member = Awaited<ReturnType<typeof makeMember>>;
+
+class MutablePrepaid implements PrepaidPort {
+  private readonly keys = new Set<string>();
+  markPrepaid(memberId: string, eventId: string): void {
+    this.keys.add(`${memberId}:${eventId}`);
+  }
+  unmarkPrepaid(memberId: string, eventId: string): void {
+    this.keys.delete(`${memberId}:${eventId}`);
+  }
+  isPrepaid(input: { memberId: string; eventId: string }): Promise<boolean> {
+    return Promise.resolve(this.keys.has(`${input.memberId}:${input.eventId}`));
+  }
+}
 
 interface PostCloseBody {
   rsvp: {
@@ -73,7 +87,7 @@ interface PostCloseBody {
 describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", () => {
   let t: TestDatabase;
   let clock: FixedClock;
-  let prepaid: FakePrepaid;
+  let prepaid: MutablePrepaid;
   let keySeq = 0;
 
   const app = () =>
@@ -187,7 +201,7 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
   beforeEach(async () => {
     t = await createTestDatabase();
     clock = new FixedClock(new Date(T_SETUP));
-    prepaid = new FakePrepaid();
+    prepaid = new MutablePrepaid();
     keySeq = 0;
     await t.db
       .insert(clubSettings)
@@ -225,9 +239,9 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     expect(await closeEvent(t.db, clock, ev.id)).toBe(true);
 
     clock.set(new Date(T_1000));
-    expect((await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} })).status).toBe(
-      200,
-    );
+    expect(
+      (await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} })).status,
+    ).toBe(200);
 
     const offers = await Promise.all([c1, c2, c3].map((m) => rowOf(ev.id, m.id)));
     for (const o of offers) {
@@ -273,11 +287,7 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     const admin = await makeMember(t.db, { role: "admin" });
     const h1 = await makeMember(t.db);
     const h2 = await makeMember(t.db);
-    const [c1, c2, c3] = await Promise.all([
-      makeMember(t.db),
-      makeMember(t.db),
-      makeMember(t.db),
-    ]);
+    const [c1, c2, c3] = await Promise.all([makeMember(t.db), makeMember(t.db), makeMember(t.db)]);
     const ev = await seedSeriesEvent(admin.id, { capacity: 2 });
 
     await send("PUT", `/events/${ev.id}/rsvp`, h1, { body: { guests: [] } });
@@ -396,9 +406,9 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     await closeEvent(t.db, clock, ev.id);
 
     clock.set(new Date(T_1000));
-    expect((await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} })).status).toBe(
-      200,
-    );
+    expect(
+      (await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} })).status,
+    ).toBe(200);
 
     const editRes = await send("PUT", `/events/${ev.id}/rsvp/late`, host, {
       body: { action: "guest_edit", guests: ["Alice", "Bob"] },
@@ -423,6 +433,7 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     const newlyCovered = await makeMember(t.db);
     const ev = await seedSeriesEvent(admin.id, { capacity: 1 });
 
+    prepaid.markPrepaid(host.id, ev.id);
     prepaid.markPrepaid(covered.id, ev.id);
     await send("PUT", `/events/${ev.id}/rsvp`, host, { body: { guests: [] } });
     clock.advance(1_000);
@@ -567,20 +578,25 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
 
   it("Race 9: claim at 17:59 with lost HTTP response & deleted idempotency_record recovers original 200 at 18:01 with zero PII in booking_action.response_json", async () => {
     const admin = await makeMember(t.db, { role: "admin" });
-    const host = await makeMember(t.db);
+    const h1 = await makeMember(t.db);
+    const h2 = await makeMember(t.db);
     const player = await makeMember(t.db);
     const ev = await seedSeriesEvent(admin.id, { capacity: 2 });
 
-    await send("PUT", `/events/${ev.id}/rsvp`, host, { body: { guests: [] } });
+    await send("PUT", `/events/${ev.id}/rsvp`, h1, { body: { guests: [] } });
+    clock.advance(1_000);
+    await send("PUT", `/events/${ev.id}/rsvp`, h2, { body: { guests: [] } });
     clock.advance(1_000);
     await send("PUT", `/events/${ev.id}/rsvp`, player, { body: { guests: ["SecretGuestName"] } });
     clock.set(new Date(T_CLOSE));
     await closeEvent(t.db, clock, ev.id);
 
-    // Free both seats so host cancels -> player offered -> player claims -> guest offered -> guest claims at 17:59.
+    // Free both seats so h1 & h2 cancel -> player offered -> player claims -> guest offered -> guest claims at 17:59.
     clock.set(new Date(T_1759));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h1, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h2, { body: {} });
     const pRow = (await rowOf(ev.id, player.id))!;
+    expect(pRow.status).toBe("offered");
     const playerClaim = await send("POST", `/events/${ev.id}/claim`, player, {
       key: "claim-1759-player",
       body: { offerId: pRow.offerId, expectedFeeSek: FEE },
@@ -693,12 +709,18 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
       await send("PUT", `/events/${ev.id}/rsvp`, host, { body: { guests: ["G1"] } });
       clock.advance(1_000);
       await send("PUT", `/events/${ev.id}/rsvp`, m2, { body: { guests: [] } });
-      clock.advance(1_000);
-      await send("PUT", `/events/${ev.id}/rsvp`, w1, { body: { guests: [] } });
-      clock.advance(1_000);
-      await send("PUT", `/events/${ev.id}/rsvp`, w2, { body: { guests: [] } });
       clock.set(new Date(T_CLOSE));
       await closeEvent(t.db, clock, ev.id);
+
+      // Join w1 & w2 onto the waitlist after close so host + G1 + m2 hold all 3 confirmed seats.
+      clock.set(new Date(T_CLOSE));
+      clock.advance(1_000);
+      await send("PUT", `/events/${ev.id}/rsvp/late`, w1, {
+        body: { action: "waitlist_join", guests: [] },
+      });
+      await send("PUT", `/events/${ev.id}/rsvp/late`, w2, {
+        body: { action: "waitlist_join", guests: [] },
+      });
 
       clock.set(new Date(vacancyTime));
       const hostRow = await rowOf(ev.id, host.id);
@@ -813,9 +835,9 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} });
 
     // Eligible waiter exists -> direct join rejected with queue_exists.
-    const statusQueued = await (await send("GET", `/events/${ev.id}/rsvp/postclose`, joiner)).json<
-      PostCloseBody
-    >();
+    const statusQueued = await (
+      await send("GET", `/events/${ev.id}/rsvp/postclose`, joiner)
+    ).json<PostCloseBody>();
     expect(statusQueued.eligibleQueueCount).toBe(1);
     expect(statusQueued.canDirectJoin).toBe(false);
 
@@ -837,9 +859,9 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     expect(await chargesFor(ev.id, waiter.id)).toHaveLength(0);
 
     // Queue is now empty at 17:59 -> wrong expectedFeeSek fails, right expectedFeeSek direct-joins!
-    const statusOpen = await (await send("GET", `/events/${ev.id}/rsvp/postclose`, joiner)).json<
-      PostCloseBody
-    >();
+    const statusOpen = await (
+      await send("GET", `/events/${ev.id}/rsvp/postclose`, joiner)
+    ).json<PostCloseBody>();
     expect(statusOpen.eligibleQueueCount).toBe(0);
     expect(statusOpen.canDirectJoin).toBe(true);
     expect(statusOpen.unitFeeSek).toBe(FEE);
@@ -892,9 +914,9 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
       .where(eq(notification.memberId, waiter.id));
     expect(pushes).toHaveLength(0);
 
-    const view = await (await send("GET", `/events/${ev.id}/rsvp/postclose`, waiter)).json<
-      PostCloseBody
-    >();
+    const view = await (
+      await send("GET", `/events/${ev.id}/rsvp/postclose`, waiter)
+    ).json<PostCloseBody>();
     expect(view.rsvp?.status).toBe("offered");
     expect(view.rsvp?.offerId).toBe(firstOfferId);
 

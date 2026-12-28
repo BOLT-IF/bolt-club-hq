@@ -15,6 +15,7 @@ import capacityRoutes from "./capacity";
 import claimRoutes from "./claim";
 import { rsvpDeps } from "./deps";
 import eventchangeRoutes from "./eventchange";
+import { checkBookingContract } from "./offers";
 import organizerRoutes from "./organizer";
 import postcloseRoutes from "./postclose";
 import {
@@ -67,7 +68,9 @@ export default new Hono<AppEnv>()
     if (e && !(await canAccessEvent(c.var.db, requireActor(c), e))) {
       return c.json({ error: "not_eligible" }, 403);
     }
-    const result = await getRsvp(c.var.db, eventId, actorId(c));
+    const result = await getRsvp(c.var.db, eventId, actorId(c), {
+      hideExpiredOffers: e !== undefined && e.startsAt <= c.var.clock.now(),
+    });
     return reply(c, result);
   })
   .put(PATH, requireGuard("member"), idempotent("PUT /api/v1/events/:id/rsvp"), async (c) => {
@@ -79,6 +82,8 @@ export default new Hono<AppEnv>()
     if (e && !(await canAccessEvent(c.var.db, requireActor(c), e))) {
       return c.json({ error: "not_eligible" }, 403);
     }
+    const contractErr = checkBookingContract(c, e);
+    if (contractErr) return contractErr;
     const result = await putRsvp(c.var.db, c.var.clock, rsvpDeps().prepaid(c.var.db), {
       eventId,
       memberId: actorId(c),
@@ -87,8 +92,12 @@ export default new Hono<AppEnv>()
     return reply(c, result);
   })
   .delete(PATH, requireGuard("member"), idempotent("DELETE /api/v1/events/:id/rsvp"), async (c) => {
+    const eventId = c.req.param("id");
+    const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
+    const contractErr = checkBookingContract(c, e);
+    if (contractErr) return contractErr;
     const result = await cancelRsvp(c.var.db, c.var.clock, {
-      eventId: c.req.param("id"),
+      eventId,
       memberId: actorId(c),
     });
     return reply(c, result);
@@ -104,6 +113,8 @@ export default new Hono<AppEnv>()
       if (e && !(await canAccessEvent(c.var.db, requireActor(c), e))) {
         return c.json({ error: "not_eligible" }, 403);
       }
+      const contractErr = checkBookingContract(c, e);
+      if (contractErr) return contractErr;
       const result = await declineRsvp(c.var.db, c.var.clock, {
         eventId,
         memberId: actorId(c),

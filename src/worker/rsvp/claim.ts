@@ -7,14 +7,33 @@ import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
 import type { Db, Tx } from "../core/db/client";
 import { publishEvent } from "../core/events";
-import { idempotent } from "../core/idempotency";
+import { idempotent, SKIP_IDEMPOTENCY_STORE_HEADER } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
+import type { PrepaidPort } from "../core/ports";
 import { canAccessEvent } from "../events/audience";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { closeDueEvents } from "./close";
-import type { EventRow, GuestRow, RsvpRow, RsvpStatus, RsvpView } from "./model";
-import { afterSeatsFilled, chargeConfirmedCandidate, isUnsettledTotalEvent } from "./refill";
+import { findBookingAction, recordBookingAction, type BookingActionKey } from "./contracts";
+import { rsvpDeps } from "./deps";
+import { toRsvpView, type EventRow, type GuestRow, type RsvpStatus, type RsvpView } from "./model";
+import {
+  buildBookingActionKey,
+  checkBookingContract,
+  computeSeatFeeSek,
+  hydrateBookingActionResponse,
+  reconcilePaidOffers,
+  replyStaleAction,
+  toStoredBookingSnapshot,
+  type StaleActionError,
+} from "./offers";
+import { resolveEventBookingPolicy } from "./policy";
+import {
+  afterSeatsFilled,
+  chargeConfirmedCandidate,
+  eventSeatFeeSek,
+  isUnsettledTotalEvent,
+} from "./refill";
 import { loadRoster } from "./roster";
 
 const CLAIM_PATH = "/events/:id/claim";
@@ -23,28 +42,38 @@ const isActive = (status: RsvpStatus) =>
 
 const actorId = (c: Context<AppEnv>) => requireActor(c).id;
 
-function parseClaimBody(body: unknown): { guestId?: string } | null {
+function parseClaimBody(body: unknown): {
+  guestId?: string;
+  offerId?: string;
+  expectedFeeSek?: number;
+} | null {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
-  const keys = Object.keys(body);
-  if (keys.some((k) => k !== "guestId")) return null;
-  const guestId = (body as { guestId?: unknown }).guestId;
-  if (guestId === undefined) return {};
-  if (typeof guestId !== "string" || guestId.trim() === "") return null;
-  return { guestId: guestId.trim() };
+  const obj = body as Record<string, unknown>;
+  const allowed = new Set(["guestId", "offerId", "expectedFeeSek"]);
+  if (Object.keys(obj).some((k) => !allowed.has(k))) return null;
+  const out: { guestId?: string; offerId?: string; expectedFeeSek?: number } = {};
+  if (obj.guestId !== undefined) {
+    if (typeof obj.guestId !== "string" || obj.guestId.trim() === "") return null;
+    out.guestId = obj.guestId.trim();
+  }
+  if (obj.offerId !== undefined) {
+    if (typeof obj.offerId !== "string" || obj.offerId.trim() === "") return null;
+    out.offerId = obj.offerId.trim();
+  }
+  if (obj.expectedFeeSek !== undefined) {
+    if (
+      typeof obj.expectedFeeSek !== "number" ||
+      !Number.isSafeInteger(obj.expectedFeeSek) ||
+      obj.expectedFeeSek < 0
+    ) {
+      return null;
+    }
+    out.expectedFeeSek = obj.expectedFeeSek;
+  }
+  return out;
 }
 
-function toView(row: RsvpRow, guests: readonly GuestRow[]): RsvpView {
-  return {
-    id: row.id,
-    status: row.status,
-    tier: row.tier,
-    guests: isActive(row.status)
-      ? guests
-          .filter((g) => isActive(g.status))
-          .map((g) => ({ id: g.id, name: g.name, status: g.status }))
-      : [],
-  };
-}
+const toView = toRsvpView;
 
 async function guestsOf(tx: Tx, rsvpId: string): Promise<GuestRow[]> {
   return tx
@@ -119,9 +148,14 @@ export type ClaimError =
   | "event_not_settled"
   | "not_offered"
   | "no_seat"
-  | "host_not_confirmed";
+  | "host_not_confirmed"
+  | "idempotency_key_payload_mismatch";
 
-export type ClaimSpotResult = { ok: true; rsvp: RsvpView } | { ok: false; error: ClaimError };
+export type ClaimSpotResult =
+  | { ok: true; rsvp: RsvpView; chargedSek?: number }
+  | { ok: true; replayed: true; statusCode: number; body: Record<string, unknown> }
+  | { ok: false; error: ClaimError }
+  | StaleActionError;
 
 /**
  * Claims an offered spot for a waitlisted member or guest (PLAN A6).
@@ -130,7 +164,15 @@ export type ClaimSpotResult = { ok: true; rsvp: RsvpView } | { ok: false; error:
 export async function claimSpot(
   db: Db,
   clock: Clock,
-  input: { eventId: string; memberId: string; guestId?: string },
+  input: {
+    eventId: string;
+    memberId: string;
+    guestId?: string;
+    offerId?: string;
+    expectedFeeSek?: number;
+    bookingAction?: BookingActionKey;
+    prepaid?: PrepaidPort;
+  },
 ): Promise<ClaimSpotResult> {
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
   const now = clock.now();
@@ -138,6 +180,21 @@ export async function claimSpot(
   return db.transaction(async (tx) => {
     const [e] = await tx.select().from(event).where(eq(event.id, input.eventId)).for("update");
     if (!e) return { ok: false, error: "not_found" } as const;
+    const isV2 = resolveEventBookingPolicy(e) === "v2";
+    if (isV2 && input.bookingAction) {
+      const found = await findBookingAction(tx, input.bookingAction);
+      if (found !== "miss") {
+        if (found.kind === "mismatch") {
+          return { ok: false, error: "idempotency_key_payload_mismatch" } as const;
+        }
+        return {
+          ok: true,
+          replayed: true,
+          statusCode: found.statusCode,
+          body: await hydrateBookingActionResponse(tx, found.responseJson),
+        } as const;
+      }
+    }
     if (e.status === "cancelled" || e.status === "completed" || e.startsAt <= now) {
       return { ok: false, error: "event_ended" } as const;
     }
@@ -152,7 +209,11 @@ export async function claimSpot(
       .select()
       .from(rsvp)
       .where(and(eq(rsvp.eventId, e.id), eq(rsvp.memberId, input.memberId)));
-    if (!row) return { ok: false, error: "not_offered" } as const;
+    if (!row) {
+      return isV2
+        ? ({ ok: false, error: "stale_action", reason: "offer_invalid" } as const)
+        : ({ ok: false, error: "not_offered" } as const);
+    }
 
     const { roster, rsvpIds } = await loadRoster(tx, e);
 
@@ -160,15 +221,40 @@ export async function claimSpot(
       const currentGuests = await guestsOf(tx, row.id);
       const target = currentGuests.find((g) => g.id === input.guestId && isActive(g.status));
       if (!target) return { ok: false, error: "not_found" } as const;
-      if (target.status !== "offered") return { ok: false, error: "not_offered" } as const;
+      if (isV2) {
+        if (
+          target.status !== "offered" ||
+          !target.offerId ||
+          (input.offerId !== undefined && input.offerId !== target.offerId)
+        ) {
+          return { ok: false, error: "stale_action", reason: "offer_invalid" } as const;
+        }
+      } else if (target.status !== "offered") {
+        return { ok: false, error: "not_offered" } as const;
+      }
 
       const decision = claimOffer({ roster, candidateId: target.id });
       if (decision.status === "rejected") {
         return { ok: false, error: decision.reason } as const;
       }
 
-      await tx.update(guest).set({ status: "confirmed" }).where(eq(guest.id, target.id));
-      await chargeConfirmedCandidate(
+      if (isV2 && input.expectedFeeSek !== undefined) {
+        const liveFee = await computeSeatFeeSek(tx, e, row.memberId, target.id, input.prepaid);
+        if (liveFee.feeSek !== input.expectedFeeSek) {
+          return {
+            ok: false,
+            error: "stale_action",
+            reason: "price_changed",
+            actualFeeSek: liveFee.feeSek,
+          } as const;
+        }
+      }
+
+      await tx
+        .update(guest)
+        .set({ status: "confirmed", offerId: null })
+        .where(eq(guest.id, target.id));
+      const chargeRes = await chargeConfirmedCandidate(
         tx,
         clock,
         e,
@@ -176,12 +262,18 @@ export async function claimSpot(
         row.tier,
         target.id,
         `guest:${target.id}:${String(now.getTime())}`,
+        input.prepaid ? { prepaid: input.prepaid } : {},
       );
+      const chargedSek = chargeRes.reused || !chargeRes.entryId ? 0 : eventSeatFeeSek(e);
 
       const newConfirmedCount = decision.roster.confirmed.length;
-      await afterSeatsFilled(tx, clock, e, 1);
-      if (newConfirmedCount >= e.capacity) {
-        await clearRemainingOffersIfFull(tx, clock, e, rsvpIds);
+      if (isV2) {
+        await reconcilePaidOffers(tx, clock, e);
+      } else {
+        await afterSeatsFilled(tx, clock, e, 1);
+        if (newConfirmedCount >= e.capacity) {
+          await clearRemainingOffersIfFull(tx, clock, e, rsvpIds);
+        }
       }
 
       const updatedGuests = await guestsOf(tx, row.id);
@@ -200,10 +292,27 @@ export async function claimSpot(
           reason: "promoted",
         },
       });
-      return { ok: true, rsvp: view } as const;
+      if (isV2 && input.bookingAction) {
+        await recordBookingAction(tx, clock, {
+          ...input.bookingAction,
+          statusCode: 200,
+          responseJson: toStoredBookingSnapshot(view, chargedSek),
+        });
+      }
+      return isV2
+        ? ({ ok: true, rsvp: view, chargedSek } as const)
+        : ({ ok: true, rsvp: view } as const);
     }
 
-    if (row.status !== "offered") {
+    if (isV2) {
+      if (
+        row.status !== "offered" ||
+        !row.offerId ||
+        (input.offerId !== undefined && input.offerId !== row.offerId)
+      ) {
+        return { ok: false, error: "stale_action", reason: "offer_invalid" } as const;
+      }
+    } else if (row.status !== "offered") {
       return { ok: false, error: "not_offered" } as const;
     }
 
@@ -212,14 +321,26 @@ export async function claimSpot(
       return { ok: false, error: decision.reason } as const;
     }
 
+    if (isV2 && input.expectedFeeSek !== undefined) {
+      const liveFee = await computeSeatFeeSek(tx, e, row.memberId, null, input.prepaid);
+      if (liveFee.feeSek !== input.expectedFeeSek) {
+        return {
+          ok: false,
+          error: "stale_action",
+          reason: "price_changed",
+          actualFeeSek: liveFee.feeSek,
+        } as const;
+      }
+    }
+
     const [updated] = await tx
       .update(rsvp)
-      .set({ status: "confirmed", confirmedAt: now })
+      .set({ status: "confirmed", confirmedAt: now, offerId: null })
       .where(eq(rsvp.id, row.id))
       .returning();
     if (!updated) throw new Error("claimSpot: update returned no row");
 
-    await chargeConfirmedCandidate(
+    const chargeRes = await chargeConfirmedCandidate(
       tx,
       clock,
       e,
@@ -227,12 +348,18 @@ export async function claimSpot(
       row.tier,
       null,
       `${row.id}:${String(now.getTime())}`,
+      input.prepaid ? { prepaid: input.prepaid } : {},
     );
+    const chargedSek = chargeRes.reused || !chargeRes.entryId ? 0 : eventSeatFeeSek(e);
 
     const newConfirmedCount = decision.roster.confirmed.length;
-    await afterSeatsFilled(tx, clock, e, 1);
-    if (newConfirmedCount >= e.capacity) {
-      await clearRemainingOffersIfFull(tx, clock, e, rsvpIds);
+    if (isV2) {
+      await reconcilePaidOffers(tx, clock, e);
+    } else {
+      await afterSeatsFilled(tx, clock, e, 1);
+      if (newConfirmedCount >= e.capacity) {
+        await clearRemainingOffersIfFull(tx, clock, e, rsvpIds);
+      }
     }
 
     const view = toView(updated, await guestsOf(tx, updated.id));
@@ -250,29 +377,61 @@ export async function claimSpot(
         reason: "promoted",
       },
     });
+    if (isV2 && input.bookingAction) {
+      await recordBookingAction(tx, clock, {
+        ...input.bookingAction,
+        statusCode: 200,
+        responseJson: toStoredBookingSnapshot(view, chargedSek),
+      });
+    }
 
-    return { ok: true, rsvp: view } as const;
+    return isV2
+      ? ({ ok: true, rsvp: view, chargedSek } as const)
+      : ({ ok: true, rsvp: view } as const);
   });
 }
 
 export default new Hono<AppEnv>()
   .use(CLAIM_PATH, contextMiddleware())
   .post(CLAIM_PATH, requireGuard("member"), idempotent(`POST /api/v1${CLAIM_PATH}`), async (c) => {
-    const parsed = parseClaimBody(await c.req.json().catch(() => ({})));
+    const rawBody: unknown = await c.req.json().catch(() => ({}));
+    const parsed = parseClaimBody(rawBody);
     if (!parsed) return c.json({ error: "invalid_body" }, 400);
     const eventId = c.req.param("id");
     const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
     if (e && !(await canAccessEvent(c.var.db, requireActor(c), e))) {
       return c.json({ error: "not_eligible" }, 403);
     }
+    const contractErr = checkBookingContract(c, e);
+    if (contractErr) return contractErr;
+    const bookingAction = await buildBookingActionKey(c, eventId, "claim", rawBody);
 
     const result = await claimSpot(c.var.db, c.var.clock, {
       eventId,
       memberId: actorId(c),
+      prepaid: rsvpDeps().prepaid(c.var.db),
       ...(parsed.guestId ? { guestId: parsed.guestId } : {}),
+      ...(parsed.offerId !== undefined ? { offerId: parsed.offerId } : {}),
+      ...(parsed.expectedFeeSek !== undefined ? { expectedFeeSek: parsed.expectedFeeSek } : {}),
+      ...(bookingAction ? { bookingAction } : {}),
     });
 
-    if (result.ok) return c.json({ rsvp: result.rsvp });
+    if (result.ok && "replayed" in result) {
+      c.header("Idempotent-Replayed", "true");
+      c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
+      return c.json(result.body, result.statusCode as 200);
+    }
+    if (result.ok) {
+      return c.json({
+        rsvp: result.rsvp,
+        ...(result.chargedSek !== undefined ? { chargedSek: result.chargedSek } : {}),
+      });
+    }
+    if (result.error === "stale_action") return replyStaleAction(c, result);
+    if (result.error === "idempotency_key_payload_mismatch") {
+      c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
+      return c.json({ error: result.error }, 409);
+    }
     if (result.error === "not_found") return c.json({ error: "not_found" }, 404);
     return c.json({ error: result.error }, 409);
   });

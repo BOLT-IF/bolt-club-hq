@@ -47,7 +47,10 @@ describe("S14.1 v2 close finality, total-mode split, unsettled block & close rac
     clerkUserId: string,
     opts: { body?: unknown; key?: string } = {},
   ) => {
-    const headers: Record<string, string> = { [TEST_IDENTITY_HEADER]: clerkUserId };
+    const headers: Record<string, string> = {
+      [TEST_IDENTITY_HEADER]: clerkUserId,
+      "X-Booking-Contract": "2",
+    };
     if (method !== "GET") {
       headers["Idempotency-Key"] = opts.key ?? `k${String(++keySeq)}`;
     }

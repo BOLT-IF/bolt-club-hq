@@ -49,7 +49,10 @@ describe("S14.1 pass coverage boundaries, revoke-preview, overdue close-first re
     path: string,
     opts: { body?: unknown; key?: string } = {},
   ) {
-    const headers: Record<string, string> = { [TEST_IDENTITY_HEADER]: as.clerkUserId };
+    const headers: Record<string, string> = {
+      [TEST_IDENTITY_HEADER]: as.clerkUserId,
+      "X-Booking-Contract": "2",
+    };
     if (method !== "GET") {
       headers["Idempotency-Key"] = opts.key ?? `k_${String(++keySeq)}`;
     }

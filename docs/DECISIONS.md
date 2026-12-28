@@ -4,6 +4,11 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2026-12-28: Unpaid pass revocation also retro-charges late-cancelled tier-1 sessions
+
+- **Decision (Ashok, 2026-12-28):** When an admin revokes an unpaid season pass, `listRetroChargeableSessions` (`src/worker/passes/model.ts`) retro-charges both `confirmed` tier-1 sessions **and** `late_cancelled` tier-1 sessions covered by that pass (`purchasedAt < rsvpCloseAt`) — on `v2` events always, and on `legacy` events when `refilled = false` — provided the session has no existing unreversed charge. Refilled `legacy` late-cancels stay `0 kr`.
+- **Why:** A member who held a guaranteed tier-1 seat at close via an unpaid pass and then late-cancelled consumed that commitment without ever paying for the pass; skipping it would allow free late cancellation of guaranteed spots.
+
 ## 2026-12-28: Booking, waitlist & roster redesign (E14–E16) — confirmed contract & setup
 
 - **Decision (Ashok, 2026-12-28):** Confirmed the 3-release plan in [`docs/plans/BOLT-booking-implementation-plan-v3.md`](./plans/BOLT-booking-implementation-plan-v3.md) and [`docs/plans/BOLT-booking-design-v3.md`](./plans/BOLT-booking-design-v3.md) (superseding v1's 5-PR sequence and B7 refill distinction): **Release A** (`S14.0`–`S14.4` → Gate A, `A01`–`A12`), **Release B** (`S15.1`–`S15.2` → Gate B, `B01`–`B04`), and **Release C** (`S16.1`–`S16.3` → Gate C, `C01`–`C05`).

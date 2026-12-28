@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gt, inArray, isNull, lte, notInArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNull, lte, notInArray, or } from "drizzle-orm";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
 import {
@@ -702,8 +702,9 @@ async function lockRevocablePass(
 }
 
 /**
- * Confirmed tier-1 sessions on already-closed/completed events strictly covered by `p`
- * (`purchasedAt < rsvpCloseAt`) that do not already carry an unreversed charge.
+ * Confirmed or late-cancelled (v2, or unrefilled legacy) tier-1 sessions on already-closed/completed
+ * events strictly covered by `p` (`purchasedAt < rsvpCloseAt`) that do not already carry an
+ * unreversed charge (Ashok decision 2026-12-28).
  */
 async function listRetroChargeableSessions(tx: Tx, p: PassRow) {
   const candidates = await tx
@@ -720,7 +721,13 @@ async function listRetroChargeableSessions(tx: Tx, p: PassRow) {
       and(
         eq(rsvp.memberId, p.memberId),
         eq(rsvp.tier, 1),
-        eq(rsvp.status, "confirmed"),
+        or(
+          eq(rsvp.status, "confirmed"),
+          and(
+            eq(rsvp.status, "late_cancelled"),
+            or(eq(event.bookingPolicy, "v2"), eq(rsvp.refilled, false)),
+          ),
+        ),
         eq(event.seriesId, p.seriesId),
         eq(event.kind, "series"),
         inArray(event.status, ["closed", "completed"]),

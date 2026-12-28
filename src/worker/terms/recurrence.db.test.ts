@@ -2,7 +2,16 @@
 import { asc, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { auditLog, event, pass, series, seriesCaptain, term } from "../../../db/schema";
+import {
+  auditLog,
+  event,
+  guest,
+  pass,
+  rsvp,
+  series,
+  seriesCaptain,
+  term,
+} from "../../../db/schema";
 import { localParts } from "../../domain/recurrence";
 import { FixedClock } from "../core/clock";
 import { configureRequestDeps } from "../core/context";
@@ -447,6 +456,52 @@ describe("recurrence, skip-dates, occurrence edits (S3.2)", () => {
       expect(edit.status).toBe(200);
       expect(og.calls).toHaveLength(0);
       expect(og.store.size).toBe(0);
+    });
+
+    it("rejects pre-close occurrence capacity reductions below confirmed member + guest count", async () => {
+      await seed("active");
+      await call(admin, "POST", "/series/s1/generate-events");
+      const [first] = await eventsOf();
+      const memberA = await makeMember(t.db);
+      const memberB = await makeMember(t.db);
+      await t.db.insert(rsvp).values([
+        {
+          id: "r1",
+          eventId: first!.id,
+          memberId: memberA.id,
+          status: "confirmed",
+          tier: 1,
+          requestedAt: clock.now(),
+          confirmedAt: clock.now(),
+        },
+        {
+          id: "r2",
+          eventId: first!.id,
+          memberId: memberB.id,
+          status: "confirmed",
+          tier: 2,
+          requestedAt: clock.now(),
+          confirmedAt: clock.now(),
+        },
+      ]);
+      await t.db.insert(guest).values({
+        id: "g1",
+        rsvpId: "r1",
+        name: "Guest One",
+        status: "confirmed",
+        tier: 3,
+        requestedAt: clock.now(),
+      });
+
+      const res = await call(admin, "PATCH", `/series/s1/occurrences/${first!.id}`, {
+        capacity: 2,
+      });
+      expect(res.status).toBe(409);
+      expect(res.body).toEqual({
+        error: "capacity_below_confirmed",
+        confirmedCount: 3,
+        capacity: 2,
+      });
     });
   });
 });

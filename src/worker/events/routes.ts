@@ -210,7 +210,7 @@ export default new Hono<AppEnv>()
   .post(
     "/admin/booking-policy/activate-v2",
     requireGuard("admin"),
-    idempotent("POST /api/v1/admin/booking-policy/activate-v2"),
+    idempotent("POST /api/v1/admin/booking-policy/activate-v2", { cacheClientErrors: false }),
     async (c) => {
       const actor = c.var.actor;
       if (!actor) return c.json({ error: "forbidden" }, 403);

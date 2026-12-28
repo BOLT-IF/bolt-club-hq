@@ -2,7 +2,7 @@ import { and, asc, count, eq, ne } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
-import { event, pass, series, term } from "../../../db/schema";
+import { event, guest, pass, rsvp, series, term } from "../../../db/schema";
 import {
   isoWeekday,
   localParts,
@@ -437,6 +437,22 @@ export default new Hono<AppEnv>()
         let passCap = s.passCap;
         let overridden = false;
         if (patch.capacity !== undefined) {
+          const [memberCountRow] = await tx
+            .select({ n: count() })
+            .from(rsvp)
+            .where(and(eq(rsvp.eventId, eventId), eq(rsvp.status, "confirmed")));
+          const [guestCountRow] = await tx
+            .select({ n: count() })
+            .from(guest)
+            .innerJoin(rsvp, eq(guest.rsvpId, rsvp.id))
+            .where(and(eq(rsvp.eventId, eventId), eq(guest.status, "confirmed")));
+          const confirmedCount = (memberCountRow?.n ?? 0) + (guestCountRow?.n ?? 0);
+          if (patch.capacity < confirmedCount) {
+            return fail(409, "capacity_below_confirmed", {
+              confirmedCount,
+              capacity: patch.capacity,
+            });
+          }
           passCap = await passCapFor(tx, s, { eventId, capacity: patch.capacity });
           const sold = await passesSold(tx, seriesId);
           if (passCap < s.passCap && sold > passCap) {

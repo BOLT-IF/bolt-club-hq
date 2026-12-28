@@ -1107,4 +1107,128 @@ describe("RsvpPanel — S14.4 authoritative v2 booking card", () => {
     document.dispatchEvent(new Event("visibilitychange"));
     expect(await screen.findByRole("button", { name: "Claim Spot" })).toBeTruthy();
   });
+
+  it("shows queue-ahead copy when freeSpots > 0 and eligibleQueueCount > 0, and retained-charge hint for late_cancelled without duplicate banner", async () => {
+    configureApiClient({
+      fetch: () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify(
+              postClosePayload({
+                rsvp: {
+                  ...view({ status: "late_cancelled", tier: 2 }),
+                  firstLateCancelledAt: "2027-03-11T10:00:00.000Z",
+                },
+                hasRetainedCharge: true,
+                seatFeeSek: 85,
+                unitFeeSek: 0,
+                freeSpots: 1,
+                waitlistCount: 2,
+                eligibleQueueCount: 2,
+                canDirectJoin: false,
+              }),
+            ),
+            { status: 200 },
+          ),
+        ),
+    });
+
+    render(<RsvpPanel event={v2Event()} viewer={viewer} />);
+    expect(
+      await screen.findByText(
+        "Others are waiting ahead of you. You won’t be charged automatically — if a spot opens, you’ll need to claim it before start. Your original 85 kr charge still applies — rejoining won’t add a new charge.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Event is full/i)).toBeNull();
+    expect(
+      screen.queryByText("Your original 85 kr charge still applies. No new charge."),
+    ).toBeNull();
+  });
+
+  it("hides the card when a post-action refresh returns 403", async () => {
+    let getCount = 0;
+    configureApiClient({
+      fetch: (_input, init) => {
+        if ((init?.method ?? "GET") === "GET") {
+          getCount += 1;
+          if (getCount > 1) {
+            return Promise.resolve(
+              new Response(JSON.stringify({ error: "not_eligible" }), { status: 403 }),
+            );
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify(
+                postClosePayload({
+                  rsvp: view({ status: "waitlisted" }),
+                  freeSpots: 0,
+                  canDirectJoin: false,
+                }),
+              ),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ rsvp: view({ status: "cancelled" }) }), { status: 200 }),
+        );
+      },
+    });
+
+    const { container } = render(<RsvpPanel event={v2Event()} viewer={viewer} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Leave Waitlist" }));
+    await waitFor(() => {
+      expect(container.querySelector(".bcq-rsvp")).toBeNull();
+    });
+  });
+
+  it("snapshots expectedFreeCancel when opening the cancel dialog so crossing the deadline still fails safe", async () => {
+    const calls: Call[] = [];
+    let currentFree = true;
+    configureApiClient({
+      fetch: (input, init) => {
+        const headers = new Headers(init?.headers);
+        calls.push({
+          method: init?.method ?? "GET",
+          path: input.replace("/api/v1", ""),
+          body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+          key: headers.get("Idempotency-Key"),
+        });
+        if ((init?.method ?? "GET") === "GET") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify(
+                postClosePayload({
+                  rsvp: view({ status: "confirmed", tier: 2 }),
+                  inFreeCancelWindow: currentFree,
+                  freeCancelUntil: currentFree ? new Date(Date.now() + 800).toISOString() : null,
+                  serverNow: new Date().toISOString(),
+                  freeSpots: 0,
+                  canDirectJoin: false,
+                }),
+              ),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ error: "stale_action", reason: "status_changed" }), {
+            status: 409,
+          }),
+        );
+      },
+    });
+
+    render(<RsvpPanel event={v2Event()} viewer={viewer} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel Free" }));
+    // Advance past the 800ms freeCancelUntil timer while the dialog is open.
+    currentFree = false;
+    await new Promise((r) => setTimeout(r, 950));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm Cancel" }));
+
+    await waitFor(() => {
+      const post = calls.find((c) => c.method === "POST" && c.path.endsWith("/late-cancel"));
+      expect(post?.body).toMatchObject({ expectedFreeCancel: true });
+    });
+  });
 });

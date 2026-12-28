@@ -885,5 +885,35 @@ describe("post-close RSVP, cancel, promotion, refill (S4.4a)", () => {
         actualStatus: "confirmed",
       });
     });
+
+    it("returns 404 on GET /rsvp/postclose for events in a draft term", async () => {
+      const m1 = await makeMember(t.db);
+      await t.db.insert(term).values({
+        id: "term_draft_pc",
+        name: "Draft Term",
+        startsOn: "2027-07-01",
+        endsOn: "2027-09-30",
+        status: "draft",
+      });
+      await t.db.insert(series).values({
+        id: "ser_draft_pc",
+        termId: "term_draft_pc",
+        name: "Draft Series",
+        format: "Mixed Doubles",
+        weekday: 4,
+        startTime: "18:00",
+        durationMin: 90,
+        capacity: 12,
+        passPrice: 900,
+        adhocFee: 85,
+        maxGuestsDefault: 1,
+        shareSlug: "draft-ser-pc",
+        passCap: 6,
+      });
+      const ev = await addEvent({ seriesId: "ser_draft_pc", capacity: 12 });
+      const res = await send("GET", `/events/${ev.id}/rsvp/postclose`, m1.clerkUserId);
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: "not_found" });
+    });
   });
 });

@@ -309,4 +309,38 @@ describe("Gate A booking_v2 flag wiring and rollout routes (A01)", () => {
       .where(eq(auditLog.action, "booking_policy.activate_v2"));
     expect(audits).toHaveLength(1);
   });
+
+  it("does not cache 409 booking_v2_disabled so reusing the same Idempotency-Key succeeds once flag is enabled", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const sharedKey = "activate-retry-same-key";
+
+    const offRes = await app().request(
+      "/api/v1/admin/booking-policy/activate-v2",
+      {
+        method: "POST",
+        headers: {
+          [TEST_IDENTITY_HEADER]: admin.clerkUserId,
+          "Idempotency-Key": sharedKey,
+          "Content-Type": "application/json",
+        },
+      },
+      envFor("off"),
+    );
+    expect(offRes.status).toBe(409);
+    expect(await offRes.json()).toEqual({ error: "booking_v2_disabled" });
+
+    const onRes = await app().request(
+      "/api/v1/admin/booking-policy/activate-v2",
+      {
+        method: "POST",
+        headers: {
+          [TEST_IDENTITY_HEADER]: admin.clerkUserId,
+          "Idempotency-Key": sharedKey,
+          "Content-Type": "application/json",
+        },
+      },
+      envFor("on"),
+    );
+    expect(onRes.status).toBe(200);
+  });
 });

@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, like, or } from "drizzle-orm";
+import { and, asc, eq, inArray, like, or, sql } from "drizzle-orm";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
 import {
@@ -48,9 +48,9 @@ const erasedView = (m: Pick<MemberRow, "id" | "status" | "displayName">) => ({
   displayName: m.displayName,
 });
 
-function pseudonymizeValue(value: unknown, memberId: string): unknown {
+function pseudonymizeValue(value: unknown, memberId: string, redactNote = false): unknown {
   if (Array.isArray(value)) {
-    return value.map((item) => pseudonymizeValue(item, memberId));
+    return value.map((item) => pseudonymizeValue(item, memberId, redactNote));
   }
   if (typeof value === "object" && value !== null) {
     const out: Record<string, unknown> = {};
@@ -59,7 +59,8 @@ function pseudonymizeValue(value: unknown, memberId: string): unknown {
       else if (key === "email" || key === "rosterName" || key === "clerkUserId") out[key] = null;
       else if (key === "paymentRef") out[key] = erasedPaymentRef(memberId);
       else if (key === "guestName") out[key] = "Guest";
-      else out[key] = pseudonymizeValue(val, memberId);
+      else if (key === "note" && redactNote) out[key] = "[redacted]";
+      else out[key] = pseudonymizeValue(val, memberId, redactNote);
     }
     return out;
   }
@@ -70,11 +71,12 @@ function pseudonymizeAuditJson(
   raw: string | null,
   memberId: string,
   redactInvalid: boolean,
+  redactNote = false,
 ): string | null {
   if (raw === null) return null;
   try {
     const parsed: unknown = JSON.parse(raw);
-    return JSON.stringify(pseudonymizeValue(parsed, memberId));
+    return JSON.stringify(pseudonymizeValue(parsed, memberId, redactNote));
   } catch {
     return redactInvalid ? "[redacted]" : raw;
   }
@@ -229,6 +231,11 @@ export async function eraseMember(
       const auditConditions = [
         and(eq(auditLog.entity, "member"), eq(auditLog.entityId, targetId)),
         eq(auditLog.actorId, targetId),
+        and(
+          eq(auditLog.entity, "event"),
+          eq(auditLog.action, "event.roster_correction"),
+          sql`CASE WHEN ${auditLog.after} IS NOT NULL AND ${auditLog.after} LIKE '{%' THEN (${auditLog.after}::jsonb->>'beneficiaryMemberId') = ${targetId} ELSE FALSE END`,
+        ),
       ];
       if (joinRequestIds.length > 0) {
         auditConditions.push(
@@ -246,8 +253,9 @@ export async function eraseMember(
         .where(or(...auditConditions));
       for (const row of relatedAudits) {
         const redactInvalid = row.entity === "member" && row.entityId === targetId;
-        const nextBefore = pseudonymizeAuditJson(row.before, targetId, redactInvalid);
-        const nextAfter = pseudonymizeAuditJson(row.after, targetId, redactInvalid);
+        const redactNote = row.entity === "event" && row.action === "event.roster_correction";
+        const nextBefore = pseudonymizeAuditJson(row.before, targetId, redactInvalid, redactNote);
+        const nextAfter = pseudonymizeAuditJson(row.after, targetId, redactInvalid, redactNote);
         if (nextBefore !== row.before || nextAfter !== row.after) {
           await tx
             .update(auditLog)

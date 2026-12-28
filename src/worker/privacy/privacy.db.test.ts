@@ -846,6 +846,38 @@ describe("privacy: export, erasure, retention (S2.5)", () => {
         .where(eq(notification.id, "ntf_admin_rejected_jr"));
       expect(ntf?.body).toBe(`Former member #${target.id} asked to join the club.`);
     });
+
+    it("redacts event.roster_correction audit notes for erased beneficiaryMemberId", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const target = await makeMember(t.db, { displayName: "Erased Beneficiary" });
+
+      await t.db.insert(auditLog).values({
+        id: "aud_rc_1",
+        actorId: admin.id,
+        action: "event.roster_correction",
+        entity: "event",
+        entityId: "evt_rc_1",
+        after: JSON.stringify({
+          beneficiaryMemberId: target.id,
+          note: "Contact foo@example.com for refund",
+          amountSek: 120,
+        }),
+      });
+
+      configureClerkErase(
+        createClerkUserDeleter(() => Promise.resolve(new Response(null, { status: 200 }))),
+      );
+
+      const res = await call(admin.clerkUserId, "POST", `/admin/members/${target.id}/erase`);
+      expect(res.status).toBe(200);
+
+      const [row] = await t.db.select().from(auditLog).where(eq(auditLog.id, "aud_rc_1"));
+      expect(row?.after).toBeTruthy();
+      const parsed = JSON.parse(row!.after!) as Record<string, unknown>;
+      expect(parsed.note).toBe("[redacted]");
+      expect(parsed.amountSek).toBe(120);
+      expect(parsed.beneficiaryMemberId).toBe(target.id);
+    });
   });
 
   describe("retention purge cron hook", () => {

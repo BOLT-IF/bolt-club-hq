@@ -17,16 +17,17 @@ import { recordBookingAction, type BookingActionKey } from "./contracts";
 import { rsvpDeps } from "./deps";
 import { toRsvpView, type EventRow, type GuestRow, type RsvpStatus, type RsvpView } from "./model";
 import {
-  bookingIdempotent,
   buildBookingActionKey,
   canBookSeat,
   lockBookingEvent,
   checkBookingContract,
   computeSeatFeeSek,
+  hydrateBookingActionResponse,
   reconcilePaidOffers,
   replayBookingAction,
   replyBookingResult,
   toStoredBookingSnapshot,
+  withBookingActionRecovery,
   type StaleActionError,
 } from "./offers";
 import { resolveEventBookingPolicy } from "./policy";
@@ -392,35 +393,38 @@ export async function claimSpot(
   });
 }
 
-export default new Hono<AppEnv>()
-  .use(CLAIM_PATH, contextMiddleware())
-  .post(
-    CLAIM_PATH,
-    requireGuard("member"),
-    bookingIdempotent(`POST /api/v1${CLAIM_PATH}`),
-    async (c) => {
-      const rawBody: unknown = await c.req.json().catch(() => ({}));
-      const parsed = parseClaimBody(rawBody);
-      if (!parsed) return c.json({ error: "invalid_body" }, 400);
-      const eventId = c.req.param("id");
-      const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
-      if (e && !(await canAccessEvent(c.var.db, requireActor(c), e))) {
-        return c.json({ error: "not_eligible" }, 403);
-      }
-      const contractErr = checkBookingContract(c, e);
-      if (contractErr) return contractErr;
-      const bookingAction = await buildBookingActionKey(c, eventId, "claim", rawBody);
+export default new Hono<AppEnv>().use(CLAIM_PATH, contextMiddleware()).post(
+  CLAIM_PATH,
+  requireGuard("member"),
+  withBookingActionRecovery(`POST /api/v1${CLAIM_PATH}`, {
+    parse: parseClaimBody,
+    actionOf: () => "claim",
+    hashPayload: (raw) => raw,
+    hydrate: hydrateBookingActionResponse,
+  }),
+  async (c) => {
+    const rawBody: unknown = await c.req.json().catch(() => ({}));
+    const parsed = parseClaimBody(rawBody);
+    if (!parsed) return c.json({ error: "invalid_body" }, 400);
+    const eventId = c.req.param("id");
+    const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
+    if (e && !(await canAccessEvent(c.var.db, requireActor(c), e))) {
+      return c.json({ error: "not_eligible" }, 403);
+    }
+    const contractErr = checkBookingContract(c, e);
+    if (contractErr) return contractErr;
+    const bookingAction = await buildBookingActionKey(c, eventId, "claim", rawBody);
 
-      const result = await claimSpot(c.var.db, c.var.clock, {
-        eventId,
-        memberId: actorId(c),
-        prepaid: rsvpDeps().prepaid(c.var.db),
-        ...(parsed.guestId ? { guestId: parsed.guestId } : {}),
-        ...(parsed.offerId !== undefined ? { offerId: parsed.offerId } : {}),
-        ...(parsed.expectedFeeSek !== undefined ? { expectedFeeSek: parsed.expectedFeeSek } : {}),
-        ...(bookingAction ? { bookingAction } : {}),
-      });
+    const result = await claimSpot(c.var.db, c.var.clock, {
+      eventId,
+      memberId: actorId(c),
+      prepaid: rsvpDeps().prepaid(c.var.db),
+      ...(parsed.guestId ? { guestId: parsed.guestId } : {}),
+      ...(parsed.offerId !== undefined ? { offerId: parsed.offerId } : {}),
+      ...(parsed.expectedFeeSek !== undefined ? { expectedFeeSek: parsed.expectedFeeSek } : {}),
+      ...(bookingAction ? { bookingAction } : {}),
+    });
 
-      return replyBookingResult(c, result);
-    },
-  );
+    return replyBookingResult(c, result);
+  },
+);

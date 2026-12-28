@@ -187,7 +187,9 @@ function ShareLanding({ kind }: { readonly kind: Kind }) {
       {isPaidClubEvent(event) ? (
         <p className="bcq-event__where bcq-tabular-nums">
           {event.adhocFeeMode === "total"
-            ? `${String(event.adhocFee)} kr total, split among attendees`
+            ? event.settledShareSek !== null && event.settledShareSek !== undefined
+              ? `${String(event.settledShareSek)} kr per seat (settled share)`
+              : `${String(event.adhocFee)} kr total, split among attendees`
             : `${String(event.adhocFee)} kr drop-in`}
           {event.rsvpCloseAt ? ` · Closes ${formatRsvpAt(event.rsvpCloseAt)}` : ""}
         </p>

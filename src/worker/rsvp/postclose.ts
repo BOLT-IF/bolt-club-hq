@@ -18,6 +18,7 @@ import { publishEvent } from "../core/events";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { PrepaidPort } from "../core/ports";
 import { canAccessEvent } from "../events/audience";
+import { isEventInDraftTerm } from "../events/model";
 import { rsvpTier } from "../events/oneoff-rules";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
@@ -35,17 +36,18 @@ import {
   toRsvpView,
 } from "./model";
 import {
-  bookingIdempotent,
   buildBookingActionKey,
   canBookSeat,
   lockBookingEvent,
   checkBookingContract,
   computeSeatFeeSek,
   countEligibleQueue,
+  hydrateBookingActionResponse,
   reconcilePaidOffers,
   replayBookingAction,
   replyBookingResult,
   toStoredBookingSnapshot,
+  withBookingActionRecovery,
   type StaleActionError,
 } from "./offers";
 import { resolveEventBookingPolicy } from "./policy";
@@ -826,7 +828,7 @@ export default new Hono<AppEnv>()
     const eventId = c.req.param("id");
     await closeDueEvents(c.var.db, c.var.clock, { targetEventId: eventId });
     const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
-    if (!e) return c.json({ error: "not_found" }, 404);
+    if (!e || (await isEventInDraftTerm(c.var.db, e))) return c.json({ error: "not_found" }, 404);
     if (!(await canAccessEvent(c.var.db, requireActor(c), e))) {
       return c.json({ error: "not_eligible" }, 403);
     }
@@ -905,7 +907,12 @@ export default new Hono<AppEnv>()
   .put(
     LATE_PATH,
     requireGuard("member"),
-    bookingIdempotent(`PUT /api/v1${LATE_PATH}`),
+    withBookingActionRecovery(`PUT /api/v1${LATE_PATH}`, {
+      parse: (raw) => parseLateBody(raw ?? {}),
+      actionOf: (parsed) => parsed.action ?? "join",
+      hashPayload: (raw) => raw ?? {},
+      hydrate: hydrateBookingActionResponse,
+    }),
     async (c) => {
       const rawBody: unknown = await c.req.json().catch(() => ({}));
       const parsed = parseLateBody(rawBody);
@@ -938,7 +945,12 @@ export default new Hono<AppEnv>()
   .post(
     CANCEL_PATH,
     requireGuard("member"),
-    bookingIdempotent(`POST /api/v1${CANCEL_PATH}`),
+    withBookingActionRecovery(`POST /api/v1${CANCEL_PATH}`, {
+      parse: (raw) => parseCancelBody(raw ?? {}),
+      actionOf: (parsed) => parsed.action ?? "late_cancel",
+      hashPayload: (raw) => raw ?? {},
+      hydrate: hydrateBookingActionResponse,
+    }),
     async (c) => {
       const rawBody: unknown = await c.req.json().catch(() => ({}));
       const parsed = parseCancelBody(rawBody);

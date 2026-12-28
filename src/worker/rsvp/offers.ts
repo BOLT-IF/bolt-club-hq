@@ -308,10 +308,22 @@ export function checkBookingContract(
   return c.json(check.body, check.status);
 }
 
-/** A worker can stop after the booking commits but before the HTTP cache
- * records its response. Only replay a committed match, never rerun the write. */
-export function bookingIdempotent(route: string): MiddlewareHandler<AppEnv> {
-  const guard = idempotent(route);
+/**
+ * Recovers a committed `booking_action` row when an HTTP idempotency claim was left with
+ * `responseBody = null` (e.g. Worker terminated between commit and claim release under
+ * `SKIP_IDEMPOTENCY_STORE_HEADER`). Leaves `409 idempotency_key_in_progress` intact when no
+ * committed action exists yet.
+ */
+export function withBookingActionRecovery<P>(
+  route: string,
+  options: {
+    parse: (body: unknown) => P | null;
+    actionOf: (parsed: P) => BookingActionKind;
+    hashPayload?: (raw: unknown, parsed: P) => unknown;
+    hydrate: (tx: Tx, responseJson: unknown) => Promise<Record<string, unknown>>;
+  },
+): MiddlewareHandler<AppEnv> {
+  const guard = idempotent(route, { cacheClientErrors: false });
   return async (c, next) => {
     const response = await guard(c, next);
     if (!response || response.status !== 409) return response;
@@ -320,25 +332,35 @@ export function bookingIdempotent(route: string): MiddlewareHandler<AppEnv> {
 
     const eventId = c.req.param("id");
     if (!eventId) return response;
-    const body = await c.req.json<{ action?: BookingActionKind }>().catch(() => null);
-    if (!body) return response;
-    const key = await buildBookingActionKey(c, eventId, body.action ?? "claim", body);
-    const replay = await c.var.db.transaction((tx) => replayBookingAction(tx, key));
-    if (!replay?.ok) return response;
+    const raw: unknown = await c.req.json().catch(() => null);
+    const parsed = options.parse(raw);
+    if (!parsed) return response;
+    const payload = options.hashPayload ? options.hashPayload(raw, parsed) : parsed;
+    const key = await buildBookingActionKey(c, eventId, options.actionOf(parsed), payload);
+    if (!key) return response;
+    const found = await c.var.db.transaction(async (tx) => {
+      const hit = await findBookingAction(tx, key);
+      if (hit === "miss" || hit.kind === "mismatch") return null;
+      return {
+        statusCode: hit.statusCode,
+        body: await options.hydrate(tx, hit.responseJson),
+      };
+    });
+    if (!found) return response;
     c.header("Idempotent-Replayed", "true");
-    return c.json(replay.body, replay.statusCode as 200);
+    return c.json(found.body, found.statusCode as 200);
   };
 }
 
-/** Builds a durable `booking_action` lookup key from the request's `Idempotency-Key` header. */
+/** Builds a durable `booking_action` lookup key from the exact raw `Idempotency-Key` header. */
 export async function buildBookingActionKey(
   c: Context<AppEnv>,
   eventId: string,
   action: BookingActionKind,
   payload: unknown,
 ): Promise<BookingActionKey | undefined> {
-  const idempotencyKey = c.req.header("Idempotency-Key")?.trim();
-  if (!idempotencyKey) return undefined;
+  const idempotencyKey = c.req.header("Idempotency-Key");
+  if (!idempotencyKey || idempotencyKey.trim().length === 0) return undefined;
   return {
     idempotencyKey,
     actorId: requireActor(c).id,
@@ -400,12 +422,11 @@ export async function replayBookingAction(
 }
 
 /** Re-hydrates live guest names from `guest` when replaying a PII-free `booking_action` snapshot. */
-export async function hydrateBookingActionResponse(
+export async function hydrateStoredRsvpView(
   tx: Tx,
-  responseJson: unknown,
-): Promise<Record<string, unknown>> {
-  const snap = responseJson as StoredBookingSnapshot;
-  const guestIds = snap.rsvp.guests.map((g) => g.id);
+  snapRsvp: StoredBookingSnapshot["rsvp"],
+): Promise<RsvpView> {
+  const guestIds = snapRsvp.guests.map((g) => g.id);
   const nameById = new Map<string, string>();
   if (guestIds.length > 0) {
     const rows = await tx
@@ -414,21 +435,30 @@ export async function hydrateBookingActionResponse(
       .where(inArray(guest.id, guestIds));
     for (const row of rows) nameById.set(row.id, row.name);
   }
-  const view: RsvpView = {
-    id: snap.rsvp.id,
-    status: snap.rsvp.status,
-    tier: snap.rsvp.tier,
-    ...(snap.rsvp.offerId ? { offerId: snap.rsvp.offerId } : {}),
-    ...(snap.rsvp.firstLateCancelledAt
-      ? { firstLateCancelledAt: snap.rsvp.firstLateCancelledAt }
+  return {
+    id: snapRsvp.id,
+    status: snapRsvp.status,
+    tier: snapRsvp.tier,
+    ...(snapRsvp.offerId ? { offerId: snapRsvp.offerId } : {}),
+    ...(snapRsvp.firstLateCancelledAt
+      ? { firstLateCancelledAt: snapRsvp.firstLateCancelledAt }
       : {}),
-    guests: snap.rsvp.guests.map((g) => ({
+    guests: snapRsvp.guests.map((g) => ({
       id: g.id,
       name: nameById.get(g.id) ?? "Guest",
       status: g.status,
       ...(g.offerId ? { offerId: g.offerId } : {}),
     })),
   };
+}
+
+/** Re-hydrates live guest names from `guest` when replaying a PII-free `booking_action` snapshot. */
+export async function hydrateBookingActionResponse(
+  tx: Tx,
+  responseJson: unknown,
+): Promise<Record<string, unknown>> {
+  const snap = responseJson as StoredBookingSnapshot;
+  const view = await hydrateStoredRsvpView(tx, snap.rsvp);
   return {
     rsvp: view,
     ...(snap.chargedSek !== undefined ? { chargedSek: snap.chargedSek } : {}),

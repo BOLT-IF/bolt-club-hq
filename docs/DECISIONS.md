@@ -4,6 +4,12 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2026-12-28: Booking, waitlist & roster redesign (E14–E16) — confirmed contract & setup
+
+- **Decision (Ashok, 2026-12-28):** Confirmed the 3-release plan in [`docs/plans/BOLT-booking-implementation-plan-v3.md`](./plans/BOLT-booking-implementation-plan-v3.md) and [`docs/plans/BOLT-booking-design-v3.md`](./plans/BOLT-booking-design-v3.md) (superseding v1's 5-PR sequence and B7 refill distinction): **Release A** (`S14.0`–`S14.4` → Gate A, `A01`–`A12`), **Release B** (`S15.1`–`S15.2` → Gate B, `B01`–`B04`), and **Release C** (`S16.1`–`S16.3` → Gate C, `C01`–`C05`).
+- **Settled rules:** RSVP close is the commitment deadline; post-close vacancies use first-valid-claim offers (no automatic post-close paid promotion); late cancellations retain their original fee even when replaced (no replacement-triggered reversals) and record durable **Late Cancelled** history; explicit priced late joins are allowed until start when no eligible queue exists; captain override ahead of outstanding offers requires an explicit displacement warning and never converts a waiting player via `Add Member` before start; a pass covers its holder's own seat only; captains may reduce headcount for themselves or their own guests (audited); pass revocation preserves existing downgrade behaviour with improved disclosure and safeguards.
+- **Rollout context:** Production is currently between terms (2026-12-28); `S14.0` still establishes an explicit stored per-event protection marker so both clean cutover and grandfathered dates are deterministically supported and tested. Run `S14.0 → S14.4` + Gate A independent review first, then evaluate before Release B/C.
+
 ## 2026-12-27: Pending payment claims on Admin Member Ledger
 
 - **Decision:** Return `pendingClaims` (pending-only, oldest `paidOn` then `id` asc, with `isOwn`) directly on `GET /api/v1/admin/balances/:memberId` so `AdminMemberLedger` can surface inline Confirm/Reject and a non-blocking `Record Payment` guardrail without a new endpoint or DB migration. Keep pending claims visually and financially separate from `ledger_entry` (never altering `balanceSek` until confirmed), hide the section completely when empty, and keep decided claim history on `/admin/money/claims` (with member links to `/admin/money/members/:id`).

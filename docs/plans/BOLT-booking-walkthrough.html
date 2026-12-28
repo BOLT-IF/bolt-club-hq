@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>BOLT HQ · Booking design walkthrough</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#17243a;--nav:#1e293b;--muted:#526075;--line:#dce1e8;--orange:#ff9429;--paper:#faf8f5;--red:#b91c1c;color:var(--ink);font:16px/1.45 system-ui,-apple-system,sans-serif;font-variant-numeric:tabular-nums;-webkit-text-size-adjust:100%}
+body{margin:0;background:#f1eee8}
+button,select{font:inherit;color:inherit;cursor:pointer;min-height:44px;touch-action:manipulation}
+button{border:0;background:none;font-weight:650;font-size:15px;transition:opacity .15s,transform .15s}
+button:active{transform:scale(.98);opacity:.84}
+:focus-visible{outline:3px solid #006bb5;outline-offset:3px}
+h1,h2,h3,p{margin:0}
+main{width:min(920px,95vw);padding:36px 0;margin:auto;display:grid;grid-template-columns:1fr 375px;gap:clamp(28px,6vw,80px);align-items:center}
+.kicker,.sub{font-size:12px;letter-spacing:1.55px;font-weight:750;color:#6b4932;text-transform:uppercase}
+h1{font-size:clamp(32px,3.8vw,45px);letter-spacing:-.043em;line-height:1.06;margin:11px 0}
+.intro{color:var(--muted);max-width:39ch}
+nav{display:grid;gap:3px;margin:17px 0 11px}
+nav button{display:flex;align-items:center;text-align:left;gap:14px;padding:8px 14px;border-radius:12px;color:#405067}
+nav button b{font-size:12px;opacity:.85}
+nav button[aria-pressed=true]{background:var(--nav);color:white}
+nav button[aria-pressed=true] b{color:#ffb75c}
+nav button[aria-pressed=true]:after{content:"›";margin-left:auto;color:var(--orange);font-size:20px;line-height:1}
+small{font-size:13px;color:var(--muted)}
+.mock{width:375px;height:667px;border-radius:27px;background:var(--paper);overflow:auto;box-shadow:0 12px 40px #18283a19,0 1px 5px #18283a20;position:relative;isolation:isolate}
+header{background:var(--nav);padding:11px 18px;display:flex;align-items:center;justify-content:space-between;color:white;border-bottom:3px solid var(--orange);font-size:16px;letter-spacing:-.3px}
+header b{font-weight:850;font-style:italic;display:flex;align-items:center;gap:6px;letter-spacing:-.55px}
+header svg{width:16px;height:22px;fill:var(--orange)}
+header span{font-size:13px;color:#e3eaf3;letter-spacing:0;font-weight:600}
+.mobile{display:none}
+.event{padding:21px 16px}
+h2{font-size:25px;line-height:1.2;letter-spacing:-.82px;margin:5px 0 6px}
+.sub{color:var(--muted);font-size:11px}
+.date{font-size:14px;color:var(--muted);line-height:1.55}
+.pair{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.count{font-size:14px;font-weight:650;margin-top:17px}
+.spots{display:flex;gap:4px;margin:7px 0 20px}
+.spots i{flex:1;background:#e2e8f0;height:6px;border-radius:4px}
+.spots i.filled{background:#465974}
+.card{background:#fff;border:1px solid #dfe4ea;box-shadow:0 2px 3px #16283a06;border-radius:18px;padding:16px;display:grid;gap:13px}
+h3{font-size:18px;line-height:1.22;letter-spacing:-.4px}
+.card p,.sheet p{font-size:15px;color:var(--muted);overflow-wrap:anywhere}
+.card p strong,.sheet p strong{color:var(--ink)}
+.pill{display:inline-flex;font-weight:700;font-size:12px;line-height:1.45;background:#f1f5f9;color:#475569;border-radius:24px;padding:4px 10px}
+.success{color:#047047;background:#e5f7f0}
+.warning{color:#894209;background:#fef0bf}
+.row{display:flex;gap:10px;justify-content:space-between;align-items:center;border-top:1px solid #e4e6ed;padding-top:12px;font-size:14px}
+.row span:last-child{text-align:right}
+.action{width:100%;min-height:47px;border-radius:13px;padding:10px 12px;background:#eef2f6;white-space:nowrap;line-height:1.15}
+.pick{display:grid;gap:4px;text-align:left;background:#fff3f2;color:#991b1b;padding:12px;border-radius:12px}
+.pick span{font-size:14px;font-weight:450;color:#475569}
+.primary{background:var(--orange);color:#0f172a}
+.remove{color:#b91c1c;background:#fef2f2}
+.danger{background:#b91c1c;color:white}
+.note{font-size:13px;color:var(--muted);padding:12px 5px}
+.mock:has(.overlay){overflow:hidden}
+.overlay{position:absolute;inset:0;background:#0f172a77;display:flex;align-items:flex-end;z-index:2}
+.sheet{width:100%;background:#fff;border-radius:23px 23px 0 0;padding:9px 16px max(16px,env(safe-area-inset-bottom));display:grid;gap:14px;max-height:85%;overflow:auto;box-shadow:0 -4px 18px #17243a15}
+.sheet:before{content:"";width:42px;height:5px;margin:0 auto 3px;background:#cbd5e1;border-radius:3px}
+.actions{position:sticky;bottom:0;background:white;display:grid;gap:9px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.actions .action{padding:10px 4px;font-size:14px}
+#reset{display:flex;align-items:center;gap:7px;background:#e6e2db;border-radius:12px;font-size:14px;min-height:44px;padding:7px 15px}
+footer{display:flex;align-items:center;gap:14px}
+@media (max-width:760px){
+body{background:var(--paper)}main{display:block;width:100%;padding:0;max-width:480px}
+aside{display:none}
+.mobile{display:flex;align-items:center;gap:9px;background:#fff;padding:7px 12px}
+select{max-width:100%;min-width:0;flex:1;border:1px solid var(--line);border-radius:11px;background:white;font-size:16px;padding:6px;color:var(--ink)}
+.mobile button{border-radius:12px;background:#edf1f7;padding:8px 12px;font-size:14px}
+.mock{width:100%;height:auto;min-height:calc(100dvh - 89px);box-shadow:none;border-radius:0;overflow:visible}
+.overlay{position:fixed;max-width:480px;margin:auto}
+.mobile.foot{justify-content:center;height:31px;color:var(--muted);background:var(--paper);font-size:12px}
+.event{padding-top:16px}
+}
+</style></head>
+<body>
+<main><aside>
+<div class="kicker">BOLT HQ · Design review</div>
+<h1>One night at the club</h1>
+<p class="intro">Try a booking decision from the player’s or captain’s side. Each example starts fresh.</p>
+<nav id="list" aria-label="Examples"></nav>
+<footer><button id="reset" data-act="reset">↻ Restart</button><small>Interactive preview only.<br>No bookings or charges.</small></footer></aside>
+<div class="mobile"><select aria-label="Example" id="select"></select><button data-act="reset">Restart</button></div>
+<div class="mock" id="phone"><section id="surface" aria-live="polite"></section><div id="layer"></div></div>
+<div class="mobile foot">Design preview · No bookings or charges</div></main>
+<script>
+const samples=[
+['Drop-in cancellation','Anders','Thu 10:00',8],
+['Pass holder','Erik','Thu 10:00',8],
+['Pass holder with guests','Erik','Thu 10:00',8],
+['Claim the last spot','Johan','Thu 10:01',7],
+['Someone claims first','Mira','Thu 10:01',7],
+['Waitlist changes','Mira','Thu 11:00',8],
+['Reduce headcount','Captain · Ashok','Thu 16:00',10],
+['One night only','Captain · Ashok','Wed 12:00',5],
+['Record a walk-in','Captain · Anders','Thu 18:02',8]
+];
+const $=s=>document.querySelector(s), surface=$('#surface'), layer=$('#layer');
+let idx=0,last=null,confirmed=0;
+const button=(txt,act,kind='')=>'<button class="action '+kind+'" data-act="'+act+'">'+txt+'</button>';
+const row=(k,v)=>'<div class="row"><strong>'+k+'</strong><span>'+v+'</span></div>';
+const pill=(v,t='')=>'<span class="pill '+t+'">'+v+'</span>';
+const card=(title,label,tone,content,foot='')=>'<div class="card"><div class="pair"><h3>'+title+'</h3>'+pill(label,tone)+'</div>'+content+'</div>'+(foot?'<div class="note">'+foot+'</div>':'');
+const para=t=>'<p>'+t+'</p>';
+function show(body,filled=samples[idx][3],cap=idx===6?12:8){
+ confirmed=filled;const [,person,time]=samples[idx];
+ const spots=Array.from({length:cap},(_,n)=>'<i class="'+(n<filled?'filled':'')+'"></i>').join('');
+ const before=idx===7;
+ surface.innerHTML='<header><b><svg aria-hidden="true" viewBox="0 0 20 24"><path d="M10 1h9L11 10h7L3 24l5-11H1z"/></svg>BOLT HQ</b><span>'+person+'</span></header><div class="event"><div class="pair"><div class="sub">'+time+' · '+(idx===8?'In Progress':before?'RSVPs Open':'RSVPs Closed')+'</div>'+(before?pill('Invite-Only'):'')+'</div><h2>Thursday Doubles</h2><div class="date">Thu 7 Jan · 18:00–20:00<br>Hall 1 · '+(idx===1||idx===2?'Series pass':'Drop-in price 85 kr')+'</div><div class="pair count"><span>Confirmed</span><strong>'+filled+' / '+cap+'</strong></div><div class="spots" aria-hidden="true">'+spots+'</div>'+body+'</div>';
+ $('#phone').scrollTop=0;
+}
+function clear(){layer.innerHTML='';surface.inert=false;if(last&&last.isConnected) last.focus();last=null;}
+function dialog(title,content,ok,act,cancel='Back'){
+ last=document.activeElement;
+ surface.inert=true;
+ layer.innerHTML='<div class="overlay"><div role="dialog" aria-modal="true" aria-labelledby="modal" aria-describedby="reason" class="sheet"><h3 id="modal">'+title+'</h3><div id="reason">'+content+'</div><div class="actions">'+button(cancel,'back')+button(ok,act,'danger')+'</div></div></div>';
+ layer.querySelector('button').focus()
+}
+function offer(message=''){
+ show(card('Your RSVP','Spot Offered','warning',para(message+'First to claim gets the spot. Claiming adds <strong>85 kr</strong>. The fee stays if you cancel.')+button('Claim Spot','claim','primary')+button('Leave Waitlist','leave'),'Offer ends at 18:00 or when the spot is taken.'),7);
+}
+function start(i){
+ clear();idx=i;$('#select').value=String(i);
+ document.querySelectorAll('nav button').forEach((b,j)=>b.setAttribute('aria-pressed',String(j===i)));
+ if(i<=2)show(card('Your RSVP','Confirmed','success',para(i?'Your spot is covered by your series pass.':'Your <strong>85 kr</strong> drop-in fee has been charged.')+(i===2?row('Ravi · Guest','Confirmed · 85 kr')+row('Lina · Guest','Waitlisted'):'')+button('Cancel RSVP','ask','remove')));
+ if(i===3||i===4)offer();
+ if(i===5)show(card('Your RSVP','Full','',para('If a spot opens, you choose whether to claim it. Joining the waitlist is free.')+button('Join Waitlist','wait','primary')));
+ if(i===6)show(card('Remove Ashok','Your Seat','',para('Choose what happened.')+'<button class="pick" data-act="ask">Player Cancelled<span>Your 85 kr fee stays. Capacity stays at 12.</span></button><button class="pick" data-act="cut">Reduce Headcount<span>Reverse 85 kr and close all spare spots. Capacity drops from 12 to 9.</span></button>','Organizer actions are recorded.'));
+ if(i===7)show(card('Add Mira','This Event Only','warning',para('This request is for Thursday only. Normal booking priority applies. Mira will be charged <strong>85 kr</strong> if confirmed at close.')+row('RSVP close','Wed 6 Jan · 18:00')+button('Request Spot','request','primary'),'Mira agreed to the booking. This won’t add her to Invited Players.'));
+ if(i===8)show(card('Add Guest','Full','warning',row('Player','Ravi')+row('Payer','Ashok · Not playing')+para('Ashok will be charged <strong>85 kr now</strong> and notified. Capacity increases from 8 to 9.')+button('Raise to 9 &amp; Add','record','primary'),'Ashok agreed to pay. This saves immediately, even if you leave Attendance.'));
+}
+function action(id){
+ if(id==='reset')return start(idx);
+ if(id==='back')return clear();
+ if(id==='ask'){
+  const text=idx===1?'This will be marked <strong>Late Cancelled</strong>. Cancelling gives another player a chance to join.':idx===2?'You and Ravi will be marked <strong>Late Cancelled</strong>. Ravi’s <strong>85 kr</strong> guest charge stays even if someone replaces him. Lina will leave the waitlist.':'Your <strong>85 kr</strong> charge stays even if someone takes your spot. Cancelling gives another player a chance to join.';
+  return dialog(idx===2?'Cancel your spot and guests?':'Cancel your spot?',para(text),idx===2?'Cancel All':'Cancel Spot','cancel',idx===2?'Keep Spots':'Keep Spot');
+ }
+ if(id==='cut')return dialog('Reduce to 9 players?',para('Remove yourself and reverse your <strong>85 kr</strong> charge. Two unused spots also close. No one will be offered a place.')+row('Confirmed / capacity','10 / 12 → 9 / 9'),'Reduce to 9','reduce');
+ clear();
+ switch(id){
+ case 'cancel': show(card('Your RSVP','Late Cancelled','warning',para('Thanks for letting the club know.')+(idx===1?'':row(idx===2?'Ravi’s guest fee':'Drop-in fee','85 kr retained'))+(idx===2?row('Lina','Left waitlist'):''),'This is recorded in your history.'),confirmed-(idx===2?2:1));break;
+ case 'reduce': show(card('Roster Updated','9 of 9','success',para('Your <strong>85 kr</strong> charge was reversed. No places were offered.')),9,9);break;
+ case 'wait': offer('<strong>A spot opened. You haven’t been charged.</strong> ');break;
+ case 'leave': show(card('Your RSVP','Left Waitlist','',para('You’re off the waitlist. No charge.')),confirmed);break;
+ case 'claim': if(idx===4)show(card('Your RSVP','Waitlisted','warning',para('Spot taken. You’re still waiting. <strong>No new charge.</strong>')+button('Leave Waitlist','leave')),8);
+ else show(card('Your RSVP','Confirmed','success',para('You got the spot. <strong>85 kr</strong> was added to your balance.')+button('Cancel RSVP','ask','remove')),8);break;
+ case 'request': show(card('Mira','Requested','warning',para('Mira was notified. Her place will be decided when RSVPs close.')));break;
+ case 'record': show(card('Ravi','Confirmed','success',para('Ashok was charged <strong>85 kr</strong> and notified.')+row('Attendance changes','Draft preserved')),9,9);break;
+ }
+}
+$('#list').innerHTML=samples.map((s,i)=>'<button data-idx="'+i+'"><b>0'+(i+1)+'</b>'+s[0]+'</button>').join('');
+$('#select').innerHTML=samples.map((s,i)=>'<option value="'+i+'">'+(i+1)+' · '+s[0]+'</option>').join('');
+$('#select').onchange=e=>start(Number(e.target.value));
+document.addEventListener('click',e=>{
+ if(e.target.classList.contains('overlay'))return clear();
+ const b=e.target.closest('button');
+ if(b?.dataset.idx!==undefined)start(Number(b.dataset.idx));
+ else if(b?.dataset.act)action(b.dataset.act)
+});
+document.addEventListener('keydown',e=>{
+ if(!layer.firstChild)return;
+ if(e.key==='Escape'){clear();return;}
+ if(e.key==='Tab'){const [a,b]=layer.querySelectorAll('button');e.preventDefault();(document.activeElement===a?b:a).focus()}
+});
+start(0);
+</script></body></html>

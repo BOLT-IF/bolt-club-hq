@@ -40,6 +40,12 @@ Errors: 400 `invalid_body` / `guest_limit` (`max`), 403 `not_eligible` (audience
 - **Organizer roster management (`organizer.ts`)**:
   - `POST /events/:id/roster/add` (`Idempotency-Key`, `canManageEvent`, `{ memberId }`) adds/confirms a member into an open spot (charging `adhocFee` / settled share on closed paid events).
   - `POST /events/:id/roster/remove` (`Idempotency-Key`, `canManageEvent`, `{ memberId, guestId? }`) cancels the member's RSVP (and guests), or—when `guestId` is given—cancels only that active guest (`404 guest_not_found` if missing/inactive), reverses only that guest's charge on closed events, promotes/refills if a confirmed spot was freed, audits `event.roster_remove_guest`, and notifies the host.
+- **Booking v2 policy & contracts foundation (`policy.ts`, `contracts.ts`, `0016_booking_v2_contracts.sql`, S14.0 / A01)**:
+  - Rollout flag `FLAG_BOOKING_V2` in `wrangler.jsonc` defaults to `"off"` in prod and preview.
+  - Additive columns: `event.booking_policy` (`'legacy' | 'v2'`, default `'legacy'`), `rsvp` / `guest` `first_late_cancelled_at`, `offer_id`, `active_charge_entry_id` (FK to `ledger_entry.id`), `rsvp.active_charge_reused` (default `false`), plus `booking_action` table (unique `(idempotency_key, actor_id, event_id, action)`, index `booking_action_event_created_idx`; stores IDs/statuses/amounts only, never PII).
+  - `resolveEventBookingPolicy` reads only the stored `event.booking_policy` column for paid club events (`kind !== "member_oneoff" && adhocFee > 0`), never dates or RSVP counts. `inventoryPaidEvents` and `activateBookingPolicyV2` lock non-cancelled/non-completed paid club events `ORDER BY id ASC FOR UPDATE` before classifying protected (`closed`, any `rsvp`, `guest`, or `ledger_entry`) vs `eligibleForV2`, promote eligible legacy rows to `'v2'`, leave protected rows at `'legacy'`, and write one `booking_policy.activate_v2` audit row.
+  - `BOOKING_MUTATION_OWNERSHIP` maps every booking, cancellation, promotion, refund, capacity, and pass mutation path to `S14.1`–`S14.3`.
+  - `contracts.ts` defines `X-Booking-Contract: "2"`, `requireBookingContractVersion` (`409 refresh_required` on `'v2'` events for missing/old headers; allows `'legacy'`), `hashBookingPayload` (canonical SHA-256), `findBookingAction`, and `recordBookingAction` (verifies `requestHash` on conflict). `src/app/api/client.ts` sends `X-Booking-Contract: 2` and triggers `markClientOutdated()` on `409 refresh_required`. `GET /events*` exposes `bookingPolicy`.
 
 ## Frontend (`src/app/components/rsvp/`)
 

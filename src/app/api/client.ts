@@ -4,6 +4,8 @@ export { CLIENT_VERSION } from "../lib/clientVersion";
 
 export const API_BASE = "/api/v1";
 export const SIGN_IN_PATH = "/sign-in";
+export const BOOKING_CONTRACT_HEADER = "X-Booking-Contract";
+export const BOOKING_CONTRACT_VERSION = "2";
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -82,15 +84,20 @@ async function readBody(response: Response): Promise<unknown> {
 }
 
 /**
- * Single entry point for API calls. Adds the bearer token, X-Client-Version and
- * Idempotency-Key. 401 sends the user to sign-in with a return-to; 426 marks the
- * client as outdated so the refresh banner shows. Other errors throw ApiError.
+ * Single entry point for API calls. Adds the bearer token, X-Client-Version,
+ * X-Booking-Contract and Idempotency-Key. 401 sends the user to sign-in with a
+ * return-to; 426 or 409 refresh_required marks the client as outdated so the
+ * refresh banner shows. Other errors throw ApiError.
  */
 export async function apiFetch<T = void>(
   path: string,
   options: ApiRequestOptions = {},
 ): Promise<T> {
-  const headers = new Headers({ Accept: "application/json", "X-Client-Version": CLIENT_VERSION });
+  const headers = new Headers({
+    Accept: "application/json",
+    "X-Client-Version": CLIENT_VERSION,
+    [BOOKING_CONTRACT_HEADER]: BOOKING_CONTRACT_VERSION,
+  });
 
   const token = options.skipAuth ? null : await (config.getToken ?? (() => null))();
   if (token) headers.set("Authorization", `Bearer ${token}`);
@@ -114,7 +121,14 @@ export async function apiFetch<T = void>(
     markClientOutdated();
   }
   if (!response.ok) {
-    throw new ApiError(response.status, await readBody(response));
+    const body = await readBody(response);
+    if (
+      response.status === 409 &&
+      (body as { error?: unknown } | null)?.error === "refresh_required"
+    ) {
+      markClientOutdated();
+    }
+    throw new ApiError(response.status, body);
   }
   if (response.status === 204) {
     return undefined as T;

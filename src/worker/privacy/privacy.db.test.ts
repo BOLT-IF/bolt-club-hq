@@ -99,6 +99,8 @@ const NON_PII_TABLES = new Set([
   // S12: links receipts to ledger rows (amounts only) and the per-year number counter.
   "receipt_entry",
   "receipt_number_seq",
+  // S14.0: durable booking action retry log (IDs/statuses/amounts only, no PII), matching idempotency_record.
+  "booking_action",
 ]);
 
 const SENSITIVE_PII_COLUMNS = new Set([

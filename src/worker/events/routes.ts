@@ -38,6 +38,7 @@ function toDto(row: EventRow, now: Date, audienceLabel: string | null = null) {
     adhocFee: row.adhocFee,
     adhocFeeMode: row.adhocFeeMode,
     settledShareSek: row.settledShareSek,
+    bookingPolicy: row.bookingPolicy,
     maxGuestsPerMember: row.maxGuestsPerMember,
     rsvpCloseAt: row.rsvpCloseAt,
     allocationMode: row.allocationMode,

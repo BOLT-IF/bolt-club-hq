@@ -129,7 +129,9 @@ describe("booking policy & rollout (S14.0 / A01)", () => {
     expect(res.protectedIds).toEqual([]);
     expect(res.promotedIds.sort()).toEqual([tiered.event.id, instant.id, split.id].sort());
 
-    const rows = await t.db.select({ id: event.id, bookingPolicy: event.bookingPolicy }).from(event);
+    const rows = await t.db
+      .select({ id: event.id, bookingPolicy: event.bookingPolicy })
+      .from(event);
     const byId = new Map(rows.map((r) => [r.id, r.bookingPolicy]));
     expect(byId.get(tiered.event.id)).toBe("v2");
     expect(byId.get(instant.id)).toBe("v2");
@@ -202,21 +204,29 @@ describe("booking policy & rollout (S14.0 / A01)", () => {
       createdBy: admin.id,
       bookingPolicy: "legacy",
     });
-    const led = await makeLedgerEntry(t.db, p1.id, { amountSek: 85, reason: "adhoc" });
-    await t.db
-      .update(ledgerEntry)
-      .set({ eventId: withLedgerOnly.id })
-      .where(eq(ledgerEntry.id, led.id));
+    await makeLedgerEntry(t.db, p1.id, {
+      amountSek: 85,
+      reason: "adhoc",
+      eventId: withLedgerOnly.id,
+    });
 
     const fresh = await paidInstantOneoff(t.db, { createdBy: admin.id, bookingPolicy: "legacy" });
 
     const result = await activateBookingPolicyV2(t.db, clock, { actorId: admin.id });
     expect(result.promotedIds).toEqual([fresh.id]);
     expect(result.protectedIds.sort()).toEqual(
-      [withRsvp.event.id, withWaitlist.id, withGuest.id, alreadyClosed.id, withLedgerOnly.id].sort(),
+      [
+        withRsvp.event.id,
+        withWaitlist.id,
+        withGuest.id,
+        alreadyClosed.id,
+        withLedgerOnly.id,
+      ].sort(),
     );
 
-    const rows = await t.db.select({ id: event.id, bookingPolicy: event.bookingPolicy }).from(event);
+    const rows = await t.db
+      .select({ id: event.id, bookingPolicy: event.bookingPolicy })
+      .from(event);
     const byId = new Map(rows.map((r) => [r.id, r.bookingPolicy]));
     for (const id of result.protectedIds) expect(byId.get(id)).toBe("legacy");
     expect(byId.get(fresh.id)).toBe("v2");
@@ -297,11 +307,11 @@ describe("booking policy & rollout (S14.0 / A01)", () => {
     const admin = await makeMember(t.db, { role: "admin" });
     const player = await makeMember(t.db);
     const liveV2 = await paidInstantOneoff(t.db, { createdBy: admin.id, bookingPolicy: "v2" });
-    const charge = await makeLedgerEntry(t.db, player.id, { amountSek: 85, reason: "adhoc" });
-    await t.db
-      .update(ledgerEntry)
-      .set({ eventId: liveV2.id })
-      .where(eq(ledgerEntry.id, charge.id));
+    const charge = await makeLedgerEntry(t.db, player.id, {
+      amountSek: 85,
+      reason: "adhoc",
+      eventId: liveV2.id,
+    });
 
     const afterRollbackPolicy = defaultBookingPolicyForNewEvent(
       { kind: "admin_oneoff", adhocFee: 85 },

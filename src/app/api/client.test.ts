@@ -99,9 +99,7 @@ describe("apiFetch", () => {
 
   it("marks client outdated on 409 refresh_required while throwing ApiError, and not on other 409s", async () => {
     configureApiClient({
-      fetch: vi.fn(() =>
-        Promise.resolve(jsonResponse(409, { error: "stale_action" })),
-      ),
+      fetch: vi.fn(() => Promise.resolve(jsonResponse(409, { error: "stale_action" }))),
     });
     await expect(apiFetch("/events/e1/claim", { method: "POST" })).rejects.toMatchObject({
       status: 409,
@@ -111,9 +109,7 @@ describe("apiFetch", () => {
 
     configureApiClient({
       fetch: vi.fn(() =>
-        Promise.resolve(
-          jsonResponse(409, { error: "refresh_required", minBookingContract: "2" }),
-        ),
+        Promise.resolve(jsonResponse(409, { error: "refresh_required", minBookingContract: "2" })),
       ),
     });
     await expect(apiFetch("/events/e1/claim", { method: "POST" })).rejects.toMatchObject({

@@ -5,9 +5,10 @@ import type { EventWithViewer } from "../../api/events";
 import { useAuthState } from "../../auth/AuthProvider";
 import { peekIntent, saveIntent, takeIntent } from "../../auth/intent";
 import { noteRsvpSaved } from "../../components/install";
+import { isPaidClubEvent, type RsvpView } from "../../components/rsvp/api";
 import { Button, ErrorState, Skeleton, StatusChip } from "../../components/ui";
 import { navigate, useCurrentPath } from "../../lib/navigate";
-import { formatWhen } from "../events/format";
+import { formatRsvpAt, formatWhen } from "../events/format";
 import { Slot } from "../events/slots";
 import { matchPath } from "../registry";
 import "../events/events.css";
@@ -65,15 +66,28 @@ function ShareLanding({ kind }: { readonly kind: Kind }) {
         const intent = peekIntent();
         if (intent?.rsvp?.eventSlug === data.event.slug) {
           takeIntent();
-          try {
-            await apiFetch(`/events/${encodeURIComponent(data.event.id)}/rsvp`, {
-              method: "PUT",
-              body: { guests: [] },
-              idempotencyKey: newIdempotencyKey(),
-            });
-            noteRsvpSaved();
-          } catch {
-            // If auto-RSVP fails (e.g. already closed), the event page still lets the member see why.
+          if (!isPaidClubEvent(data.event)) {
+            try {
+              const existingRes = await apiFetch<{ rsvp: RsvpView | null }>(
+                `/events/${encodeURIComponent(data.event.id)}/rsvp`,
+              );
+              const existing = existingRes.rsvp;
+              const isExistingActive =
+                existing !== null &&
+                existing.status !== "cancelled" &&
+                existing.status !== "late_cancelled" &&
+                existing.status !== "declined";
+              if (!isExistingActive) {
+                await apiFetch(`/events/${encodeURIComponent(data.event.id)}/rsvp`, {
+                  method: "PUT",
+                  body: { guests: [] },
+                  idempotencyKey: newIdempotencyKey(),
+                });
+                noteRsvpSaved();
+              }
+            } catch {
+              // If auto-RSVP fails (e.g. already closed), the event page still lets the member see why.
+            }
           }
         }
         if (!isAborted()) setState({ kind: "ready", ...data });
@@ -170,6 +184,14 @@ function ShareLanding({ kind }: { readonly kind: Kind }) {
       </h1>
       <p className="bcq-event__when">{formatWhen(event.startsAt, event.endsAt)}</p>
       {event.location ? <p className="bcq-event__where">{event.location}</p> : null}
+      {isPaidClubEvent(event) ? (
+        <p className="bcq-event__where bcq-tabular-nums">
+          {event.adhocFeeMode === "total"
+            ? `${String(event.adhocFee)} kr total, split among attendees`
+            : `${String(event.adhocFee)} kr drop-in`}
+          {event.rsvpCloseAt ? ` · Closes ${formatRsvpAt(event.rsvpCloseAt)}` : ""}
+        </p>
+      ) : null}
       <p className="bcq-event__chips">
         <StatusChip>{event.format}</StatusChip>{" "}
         {event.status === "cancelled" ? <StatusChip tone="danger">Cancelled</StatusChip> : null}

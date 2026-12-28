@@ -2,7 +2,15 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Hono } from "hono";
 import { and, asc, eq } from "drizzle-orm";
 
-import { domainEventOutbox, guest, ledgerEntry, rsvp, series, term } from "../../../db/schema";
+import {
+  domainEventOutbox,
+  event,
+  guest,
+  ledgerEntry,
+  rsvp,
+  series,
+  term,
+} from "../../../db/schema";
 import { FixedClock } from "../core/clock";
 import { configureRequestDeps } from "../core/context";
 import { TEST_IDENTITY_HEADER } from "../core/test-identity";
@@ -912,6 +920,115 @@ describe("rsvp routes (S4.2)", () => {
         ["Zara", "declined"],
         ["Cancelled User", "cancelled"],
       ]);
+    });
+
+    it("S14.4: exposes late_cancelled only to player and organizers, and returns Not Going (declined) to ordinary attendees", async () => {
+      const organizer = await makeMember(t.db, { role: "admin", displayName: "Org Admin" });
+      const latePlayer = await makeMember(t.db, { displayName: "Late Player" });
+      const otherMember = await makeMember(t.db, { displayName: "Other Member" });
+      const e = await addEvent({ createdBy: organizer.id, status: "closed", rsvpCloseAt: at(-1) });
+      await t.db.insert(rsvp).values([
+        {
+          id: "rsv_late_p",
+          eventId: e.id,
+          memberId: latePlayer.id,
+          status: "late_cancelled",
+          tier: 2,
+          requestedAt: at(-4),
+          confirmedAt: at(-3),
+          cancelledAt: at(-0.5),
+          firstLateCancelledAt: at(-0.5),
+        },
+        {
+          id: "rsv_other_m",
+          eventId: e.id,
+          memberId: otherMember.id,
+          status: "confirmed",
+          tier: 2,
+          requestedAt: at(-5),
+          confirmedAt: at(-3),
+        },
+      ]);
+
+      const readAttendees = async (clerkUserId: string) => {
+        const res = await app().request(
+          `/events/${e.id}/attendees`,
+          { headers: { [TEST_IDENTITY_HEADER]: clerkUserId } },
+          testEnv,
+        );
+        expect(res.status).toBe(200);
+        return res.json<{ declined: Array<{ memberId: string; status: string }> }>();
+      };
+
+      const asOther = await readAttendees(otherMember.clerkUserId);
+      expect(asOther.declined.find((d) => d.memberId === latePlayer.id)?.status).toBe("declined");
+
+      const asSelf = await readAttendees(latePlayer.clerkUserId);
+      expect(asSelf.declined.find((d) => d.memberId === latePlayer.id)?.status).toBe(
+        "late_cancelled",
+      );
+
+      const asOrg = await readAttendees(organizer.clerkUserId);
+      expect(asOrg.declined.find((d) => d.memberId === latePlayer.id)?.status).toBe(
+        "late_cancelled",
+      );
+    });
+
+    it("S14.4: GET /rsvp returns coveredByPass and serverNow, and GET /rsvp/postclose returns coveredByPass, seatFeeSek, inFreeCancelWindow, freeCancelUntil, and serverNow", async () => {
+      const covered = await makeMember(t.db, { displayName: "Pass Holder" });
+      const dropIn = await makeMember(t.db, { displayName: "Drop In" });
+      const openEvt = await addEvent({ adhocFee: 85, bookingPolicy: "v2" });
+      prepaid.markPrepaid(covered.id, openEvt.id);
+
+      const openCovered = await send("GET", openEvt.id, covered.clerkUserId);
+      expect(openCovered.status).toBe(200);
+      const openCoveredBody = await openCovered.json<{
+        rsvp: RsvpDto | null;
+        coveredByPass: boolean;
+        serverNow: string;
+      }>();
+      expect(openCoveredBody.coveredByPass).toBe(true);
+      expect(openCoveredBody.serverNow).toBe(new Date(NOW).toISOString());
+
+      const openDropIn = await send("GET", openEvt.id, dropIn.clerkUserId);
+      expect(openDropIn.status).toBe(200);
+      const openDropInBody = await openDropIn.json<{
+        coveredByPass: boolean;
+        serverNow: string;
+      }>();
+      expect(openDropInBody.coveredByPass).toBe(false);
+      expect(openDropInBody.serverNow).toBe(new Date(NOW).toISOString());
+
+      const closedEvt = await addEvent({
+        adhocFee: 85,
+        bookingPolicy: "v2",
+        status: "closed",
+        rsvpCloseAt: at(-2),
+        closedProcessedAt: at(-2),
+      });
+      await t.db
+        .update(event)
+        .set({ materialChangeAt: at(-1) })
+        .where(eq(event.id, closedEvt.id));
+      prepaid.markPrepaid(covered.id, closedEvt.id);
+      const pcRes = await app().request(
+        `/events/${closedEvt.id}/rsvp/postclose`,
+        { headers: { [TEST_IDENTITY_HEADER]: covered.clerkUserId } },
+        testEnv,
+      );
+      expect(pcRes.status).toBe(200);
+      const pcBody = await pcRes.json<{
+        coveredByPass: boolean;
+        seatFeeSek: number | null;
+        inFreeCancelWindow: boolean;
+        freeCancelUntil: string | null;
+        serverNow: string;
+      }>();
+      expect(pcBody.coveredByPass).toBe(true);
+      expect(pcBody.seatFeeSek).toBe(85);
+      expect(pcBody.inFreeCancelWindow).toBe(true);
+      expect(pcBody.freeCancelUntil).toBe(at(23).toISOString());
+      expect(pcBody.serverNow).toBe(new Date(NOW).toISOString());
     });
   });
 });

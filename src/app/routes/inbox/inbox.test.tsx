@@ -205,6 +205,9 @@ describe("inbox screen", () => {
         if (input === "/api/v1/events/by-slug/thu-xd") {
           return Promise.resolve(json({ event: { id: "evt_thu" } }));
         }
+        if (input === "/api/v1/events/evt_thu/rsvp" && method === "GET") {
+          return Promise.resolve(json({ rsvp: null }));
+        }
         if (input === "/api/v1/events/evt_thu/rsvp/decline" && method === "POST") {
           return Promise.resolve(
             json({ rsvp: { id: "r1", status: "declined", tier: 2, guests: [] } }),
@@ -449,5 +452,109 @@ describe("inbox screen", () => {
     } finally {
       window.removeEventListener("bcq:inbox-unread", onUnread);
     }
+  });
+
+  it("A02: suppresses inline Going/Not Going buttons for paid club events and navigates to the event without mutating", async () => {
+    const calls: Array<{ method: string; url: string }> = [];
+    configureApiClient({
+      fetch: vi.fn((input: string, init?: RequestInit) => {
+        const method = init?.method ?? "GET";
+        calls.push({ method, url: input });
+        if (input === "/api/v1/notifications" && method === "GET") {
+          return Promise.resolve(
+            json({
+              items: [
+                item({
+                  id: "ev_paid",
+                  category: "new_events",
+                  title: "New paid event",
+                  body: "Thursday Competitive — 85 kr drop-in",
+                  link: "/events/paid-thu",
+                }),
+              ],
+              unreadCount: 1,
+            }),
+          );
+        }
+        if (input === "/api/v1/notifications/read") return Promise.resolve(json({ updated: 1 }));
+        if (input === "/api/v1/events/by-slug/paid-thu") {
+          return Promise.resolve(
+            json({
+              event: {
+                id: "evt_paid",
+                slug: "paid-thu",
+                kind: "series",
+                adhocFee: 85,
+                startsAt: "2030-01-01T18:00:00.000Z",
+                rsvpCloseAt: "2030-01-01T12:00:00.000Z",
+                status: "scheduled",
+                readOnly: false,
+              },
+            }),
+          );
+        }
+        if (input === "/api/v1/events/evt_paid/rsvp") {
+          return Promise.resolve(json({ rsvp: null }));
+        }
+        return Promise.resolve(json({ error: "unexpected" }, 500));
+      }),
+    });
+
+    renderInbox();
+    expect(await screen.findByText("New Paid Event")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Going" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Not Going" })).toBeNull();
+    expect(document.querySelectorAll(".bcq-inbox__chevron")).toHaveLength(1);
+    expect(calls.some((c) => c.method === "PUT" || c.url.includes("/decline"))).toBe(false);
+  });
+
+  it("hides quick RSVP buttons when getMyRsvp fails so existing guests are not wiped", async () => {
+    configureApiClient({
+      fetch: vi.fn((input: string) => {
+        if (input === "/api/v1/notifications") {
+          return Promise.resolve(
+            json({
+              items: [
+                item({
+                  id: "ev_rsvp_err",
+                  category: "new_events",
+                  title: "New free event",
+                  body: "Open social session",
+                  link: "/events/free-social",
+                }),
+              ],
+              unreadCount: 1,
+            }),
+          );
+        }
+        if (input === "/api/v1/events/by-slug/free-social") {
+          return Promise.resolve(
+            json({
+              event: {
+                id: "evt_free_social",
+                slug: "free-social",
+                kind: "series",
+                adhocFee: 0,
+                startsAt: "2030-01-01T18:00:00.000Z",
+                rsvpCloseAt: "2030-01-01T12:00:00.000Z",
+                status: "scheduled",
+                readOnly: false,
+              },
+            }),
+          );
+        }
+        if (input === "/api/v1/events/evt_free_social/rsvp") {
+          return Promise.resolve(json({ error: "boom" }, 500));
+        }
+        return Promise.resolve(json({ error: "unexpected" }, 500));
+      }),
+    });
+
+    renderInbox();
+    expect(await screen.findByText("Open social session")).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Going" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Not Going" })).toBeNull();
+    });
   });
 });

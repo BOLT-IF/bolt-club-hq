@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { ApiError, apiFetch } from "../../api/client";
 import { listEventsWithMeta, type EventDetail, type MyRsvpStatus } from "../../api/events";
 import { fetchMyLedger, type MyLedger } from "../../api/ledger";
-import { declineRsvp, putRsvp } from "../../components/rsvp/api";
+import { declineRsvp, isPaidClubEvent, putRsvp } from "../../components/rsvp/api";
 import {
   AppLink,
   Button,
@@ -14,7 +14,7 @@ import {
   type StatusTone,
 } from "../../components/ui";
 import { useFeatureFlag } from "../../lib/flags";
-import { formatWhen } from "../events/format";
+import { formatRsvpAt, formatWhen } from "../events/format";
 import { groupUpcomingEvents } from "../events/grouping";
 import { fetchPassOffers, type MemberPass } from "../money/passes/passesApi";
 import { listPolls, type Poll } from "../polls/api";
@@ -714,7 +714,14 @@ export function HomePage() {
                   ) : null}
                   <ul className="bcq-home__divided-list">
                     {visibleUnanswered.map((event) => {
+                      const isPaid = isPaidClubEvent(event);
                       const isBusy = busyEventId === event.id;
+                      const feeText = isPaid
+                        ? event.adhocFeeMode === "total"
+                          ? `${String(event.adhocFee)} kr total split`
+                          : `${String(event.adhocFee)} kr drop-in`
+                        : null;
+                      const closeText = formatRsvpAt(event.rsvpCloseAt);
                       const respond = (action: "going" | "decline") => {
                         if (busyEventId !== null) return;
                         setBusyEventId(event.id);
@@ -765,36 +772,54 @@ export function HomePage() {
                                 {formatWhen(event.startsAt, event.endsAt)}
                                 {event.location ? ` · ${event.location}` : ""}
                               </span>
+                              {isPaid && feeText ? (
+                                <span className="bcq-home__row-meta">
+                                  {feeText}
+                                  {closeText ? ` · Closes ${closeText}` : ""}
+                                </span>
+                              ) : null}
                             </span>
                             <span className="bcq-home__row-chevron" aria-hidden="true">
                               <ChevronRightIcon />
                             </span>
                           </AppLink>
-                          <div className="bcq-home__quick-actions">
-                            <Button
-                              className="bcq-home__quick-btn"
-                              disabled={isBusy}
-                              aria-label={`Going to ${event.title}`}
-                              onClick={() => {
-                                respond("going");
-                              }}
-                            >
-                              <CheckIcon />
-                              <span>Going</span>
-                            </Button>
-                            <Button
-                              variant="tonal"
-                              className="bcq-home__quick-btn"
-                              disabled={isBusy}
-                              aria-label={`Not Going to ${event.title}`}
-                              onClick={() => {
-                                respond("decline");
-                              }}
-                            >
-                              <XIcon />
-                              <span>Not Going</span>
-                            </Button>
-                          </div>
+                          {isPaid ? (
+                            <div className="bcq-home__actions bcq-home__actions--single">
+                              <AppLink
+                                href={`/events/${event.slug}`}
+                                className="bcq-btn bcq-btn--tonal bcq-home__action-btn"
+                              >
+                                <span>Open Event</span>
+                                <ChevronRightIcon />
+                              </AppLink>
+                            </div>
+                          ) : (
+                            <div className="bcq-home__quick-actions">
+                              <Button
+                                className="bcq-home__quick-btn"
+                                disabled={isBusy}
+                                aria-label={`Going to ${event.title}`}
+                                onClick={() => {
+                                  respond("going");
+                                }}
+                              >
+                                <CheckIcon />
+                                <span>Going</span>
+                              </Button>
+                              <Button
+                                variant="tonal"
+                                className="bcq-home__quick-btn"
+                                disabled={isBusy}
+                                aria-label={`Not Going to ${event.title}`}
+                                onClick={() => {
+                                  respond("decline");
+                                }}
+                              >
+                                <XIcon />
+                                <span>Not Going</span>
+                              </Button>
+                            </div>
+                          )}
                         </li>
                       );
                     })}

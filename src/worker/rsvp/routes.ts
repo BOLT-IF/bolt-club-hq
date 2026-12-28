@@ -57,6 +57,7 @@ export default new Hono<AppEnv>()
     }
     const view = await getEventAttendees(c.var.db, eventId, {
       includeGuestIds: canManageEvent(actor, e),
+      viewerMemberId: actor.id,
     });
     return view ? c.json(view) : c.json({ error: "not_found" }, 404);
   })
@@ -65,13 +66,24 @@ export default new Hono<AppEnv>()
     await closeDueEvents(c.var.db, c.var.clock, { targetEventId: eventId });
     const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
     if (e && (await isEventInDraftTerm(c.var.db, e))) return c.json({ error: "not_found" }, 404);
-    if (e && !(await canAccessEvent(c.var.db, requireActor(c), e))) {
+    const actor = requireActor(c);
+    if (e && !(await canAccessEvent(c.var.db, actor, e))) {
       return c.json({ error: "not_eligible" }, 403);
     }
-    const result = await getRsvp(c.var.db, eventId, actorId(c), {
-      hideExpiredOffers: e !== undefined && e.startsAt <= c.var.clock.now(),
+    const now = c.var.clock.now();
+    const result = await getRsvp(c.var.db, eventId, actor.id, {
+      hideExpiredOffers: e !== undefined && e.startsAt <= now,
     });
-    return reply(c, result);
+    if (!result.ok) return reply(c, result);
+    const coveredByPass =
+      e?.kind === "series"
+        ? await rsvpDeps().prepaid(c.var.db).isPrepaid({ memberId: actor.id, eventId })
+        : false;
+    return c.json({
+      rsvp: result.rsvp,
+      coveredByPass,
+      serverNow: now.toISOString(),
+    });
   })
   .put(PATH, requireGuard("member"), idempotent("PUT /api/v1/events/:id/rsvp"), async (c) => {
     const guests = parseGuests(await c.req.json().catch(() => ({})));

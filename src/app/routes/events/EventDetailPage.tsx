@@ -246,11 +246,15 @@ export function EventDetailPage() {
                   )
                 ) : (
                   <>
-                    <span className="bcq-event-hero__meta-primary">{event.adhocFee} kr</span>
+                    <span className="bcq-event-hero__meta-primary bcq-tabular-nums">
+                      {event.kind === "member_oneoff"
+                        ? `${String(event.adhocFee)} kr`
+                        : `${String(event.adhocFee)} kr drop-in`}
+                    </span>
                     <span className="bcq-event-hero__meta-sub">
                       {event.kind === "member_oneoff"
                         ? "Settled directly with organizer"
-                        : "Ad-hoc fee · Billed via BOLT HQ"}
+                        : "Drop-in price · Billed via BOLT HQ"}
                     </span>
                   </>
                 )}

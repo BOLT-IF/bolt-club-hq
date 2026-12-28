@@ -154,4 +154,27 @@ describe("join flow", () => {
     expect(await screen.findByRole("heading", { name: /you're in/i })).toBeTruthy();
     expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
+
+  it("A02: after approval, a paid club event join intent opens the event without auto-submitting PUT /rsvp", async () => {
+    window.localStorage.setItem(
+      "bcq.join-rsvp-intent",
+      JSON.stringify({ eventSlug: "paid-evt", idempotencyKey: "k-paid", savedAt: Date.now() }),
+    );
+    const calls = renderAt("/join", (_method, path) => {
+      if (path === "/me") return json(200, active);
+      if (path === "/events/by-slug/paid-evt")
+        return json(200, {
+          event: { id: "evt_paid", slug: "paid-evt", kind: "series", adhocFee: 85 },
+          viewer: {},
+        });
+      return json(500, {});
+    });
+    expect(await screen.findByRole("heading", { name: /you're in/i })).toBeTruthy();
+    expect(await screen.findByText(/fee and deadline/i)).toBeTruthy();
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+    expect(screen.getByRole("link", { name: /open the event/i }).getAttribute("href")).toBe(
+      "/events/paid-evt",
+    );
+    expect(peekJoinRsvpIntent()).toBeNull();
+  });
 });

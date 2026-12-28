@@ -1,4 +1,5 @@
 import { ApiError, apiFetch, newIdempotencyKey } from "../../api/client";
+import { isPaidClubEvent } from "../../components/rsvp/api";
 
 /**
  * The RSVP a pending member asked for before they were approved (PLAN §7 flow 5). The server
@@ -54,6 +55,7 @@ export type CompleteResult =
   | { readonly kind: "waiting" }
   | { readonly kind: "retry" }
   | { readonly kind: "done"; readonly eventSlug: string }
+  | { readonly kind: "open_event"; readonly eventSlug: string }
   | { readonly kind: "dropped"; readonly eventSlug: string };
 
 const isClientError = (e: unknown) => e instanceof ApiError && e.status >= 400 && e.status < 500;
@@ -77,9 +79,13 @@ export async function completeJoinRsvpIntent(now: number = Date.now()): Promise<
     return isClientError(error) ? { kind: "waiting" } : { kind: "retry" };
   }
   try {
-    const { event } = await apiFetch<{ event: { id: string } }>(
-      `/events/by-slug/${encodeURIComponent(eventSlug)}`,
-    );
+    const { event } = await apiFetch<{
+      event: { id: string; kind?: string; adhocFee?: number };
+    }>(`/events/by-slug/${encodeURIComponent(eventSlug)}`);
+    if (isPaidClubEvent(event)) {
+      clearJoinRsvpIntent();
+      return { kind: "open_event", eventSlug };
+    }
     const rsvpPath = `/events/${encodeURIComponent(event.id)}/rsvp`;
     const { rsvp } = await apiFetch<{ rsvp: unknown }>(rsvpPath);
     if (rsvp === null) {

@@ -51,9 +51,12 @@ describe("post-close RSVP, cancel, promotion, refill (S4.4a)", () => {
     method: "GET" | "POST" | "PUT" | "DELETE",
     path: string,
     clerkUserId: string,
-    opts: { body?: unknown; key?: string } = {},
+    opts: { body?: unknown; key?: string; contract?: string } = {},
   ) => {
     const headers: Record<string, string> = { [TEST_IDENTITY_HEADER]: clerkUserId };
+    if (opts.contract !== undefined) {
+      headers["X-Booking-Contract"] = opts.contract;
+    }
     if (method !== "GET") {
       headers["Idempotency-Key"] = opts.key ?? `k${String(++keySeq)}`;
     }
@@ -839,6 +842,48 @@ describe("post-close RSVP, cancel, promotion, refill (S4.4a)", () => {
 
       const entries = await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.eventId, ev.id));
       expect(entries).toHaveLength(0);
+    });
+  });
+
+  describe("v2 expectedFreeCancel guard (S14.4)", () => {
+    it("rejects late-cancel with 409 stale_action when expectedFreeCancel is true after the 24h window ends", async () => {
+      const ev = await addEvent({
+        kind: "admin_oneoff",
+        seriesId: null,
+        capacity: 4,
+        adhocFee: 85,
+      });
+      await t.db
+        .update(event)
+        .set({ bookingPolicy: "v2", materialChangeAt: at(20) })
+        .where(eq(event.id, ev.id));
+
+      const m1 = await makeMember(t.db);
+      const putRes = await send("PUT", `/events/${ev.id}/rsvp`, m1.clerkUserId, {
+        contract: "2",
+        body: { guests: [] },
+      });
+      expect(putRes.status).toBe(200);
+
+      clock.set(at(25));
+      await closeEvent(t.db, clock, ev.id);
+
+      // At at(45), 25h have elapsed since materialChangeAt (at(20)) — free window ended, startsAt (at(48)) still future.
+      clock.set(at(45));
+      const res = await send("POST", `/events/${ev.id}/rsvp/late-cancel`, m1.clerkUserId, {
+        contract: "2",
+        body: {
+          action: "late_cancel",
+          expectedStatus: "confirmed",
+          expectedFreeCancel: true,
+        },
+      });
+      expect(res.status).toBe(409);
+      expect(await res.json<{ error: string; reason: string; actualStatus: string }>()).toEqual({
+        error: "stale_action",
+        reason: "status_changed",
+        actualStatus: "confirmed",
+      });
     });
   });
 });

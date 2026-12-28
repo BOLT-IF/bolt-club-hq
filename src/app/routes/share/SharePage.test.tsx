@@ -79,7 +79,7 @@ describe("ShareEventPage (S7.1)", () => {
                   endsAt: "2027-03-11T19:30:00.000Z",
                   location: "Hall X",
                   capacity: 16,
-                  adhocFee: 50,
+                  adhocFee: 0,
                   maxGuestsPerMember: 1,
                   rsvpCloseAt: "2027-03-11T17:00:00.000Z",
                   allocationMode: "tiered",
@@ -99,11 +99,7 @@ describe("ShareEventPage (S7.1)", () => {
             }),
           );
         }
-        return Promise.resolve(
-          new Response(JSON.stringify({ rsvp: { id: "r_1", status: "requested", guests: [] } }), {
-            status: 200,
-          }),
-        );
+        return Promise.resolve(new Response(JSON.stringify({ rsvp: null }), { status: 200 }));
       },
     });
 
@@ -206,5 +202,124 @@ describe("ShareEventPage (S7.1)", () => {
 
     render(<ShareEventPage />);
     expect(await screen.findByText(/couldn't find that event/i)).toBeTruthy();
+  });
+
+  it("A02: does not auto-RSVP on a paid club event after sign-in, and shows price and deadline", async () => {
+    window.history.replaceState(null, "", "/e/paid-slug");
+    saveIntent({ returnTo: "/e/paid-slug", rsvp: { eventSlug: "paid-slug", response: "in" } });
+
+    const calls: Array<{ url: string; method: string }> = [];
+    configureApiClient({
+      fetch: (url, init) => {
+        calls.push({ url, method: init?.method ?? "GET" });
+        if (url.endsWith("/events/by-slug/paid-slug")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                event: {
+                  id: "evt_paid",
+                  slug: "paid-slug",
+                  seriesId: "ser_1",
+                  kind: "series",
+                  title: "Competitive Doubles",
+                  format: "Doubles",
+                  startsAt: "2027-03-11T18:00:00.000Z",
+                  endsAt: "2027-03-11T19:30:00.000Z",
+                  location: "Hall X",
+                  capacity: 12,
+                  adhocFee: 85,
+                  maxGuestsPerMember: 0,
+                  rsvpCloseAt: "2027-03-11T12:00:00.000Z",
+                  allocationMode: "tiered",
+                  bookingPolicy: "v2",
+                  status: "scheduled",
+                  readOnly: false,
+                },
+                viewer: { canManage: false, canSeeAttendees: true },
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ rsvp: null, coveredByPass: false }), { status: 200 }),
+        );
+      },
+    });
+
+    render(
+      <ToastProvider>
+        <ShareEventPage />
+      </ToastProvider>,
+    );
+    expect(await screen.findByRole("heading", { name: "Competitive Doubles" })).toBeTruthy();
+    expect(screen.getAllByText(/85 kr drop-in/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/closes/i).length).toBeGreaterThanOrEqual(1);
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+    expect(peekIntent()).toBeNull();
+  });
+
+  it("A02: preserves existing guests when returning from sign-in on a free event", async () => {
+    window.history.replaceState(null, "", "/e/free-slug");
+    saveIntent({ returnTo: "/e/free-slug", rsvp: { eventSlug: "free-slug", response: "in" } });
+
+    const calls: Array<{ url: string; method: string }> = [];
+    configureApiClient({
+      fetch: (url, init) => {
+        calls.push({ url, method: init?.method ?? "GET" });
+        if (url.endsWith("/events/by-slug/free-slug")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                event: {
+                  id: "evt_free",
+                  slug: "free-slug",
+                  seriesId: null,
+                  kind: "member_oneoff",
+                  title: "Friday Free Social",
+                  format: "Open",
+                  startsAt: "2027-03-11T18:00:00.000Z",
+                  endsAt: "2027-03-11T19:30:00.000Z",
+                  location: "Hall X",
+                  capacity: 12,
+                  adhocFee: 0,
+                  maxGuestsPerMember: 2,
+                  rsvpCloseAt: "2027-03-11T17:00:00.000Z",
+                  allocationMode: "instant",
+                  status: "scheduled",
+                  readOnly: false,
+                },
+                viewer: { canManage: false, canSeeAttendees: true },
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              rsvp: {
+                id: "r_existing",
+                status: "confirmed",
+                tier: 2,
+                guests: [{ id: "g_1", name: "Ravi", status: "confirmed" }],
+              },
+            }),
+            { status: 200 },
+          ),
+        );
+      },
+    });
+
+    render(
+      <ToastProvider>
+        <ShareEventPage />
+      </ToastProvider>,
+    );
+    expect(await screen.findByRole("heading", { name: "Friday Free Social" })).toBeTruthy();
+    await waitFor(() => {
+      expect(peekIntent()).toBeNull();
+    });
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
   });
 });

@@ -670,7 +670,14 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
                 <ul className="bcq-attendees__list" aria-label="Not Going">
                   {visibleDeclined.map((row) => {
                     const timestamp = formatRsvpAt(row.respondedAt);
-                    const chipLabel = row.status === "cancelled" ? "Cancelled" : "Not Going";
+                    const chipLabel =
+                      row.status === "late_cancelled"
+                        ? "Late Cancelled"
+                        : row.status === "cancelled"
+                          ? "Cancelled"
+                          : "Not Going";
+                    const chipTone: StatusTone =
+                      row.status === "late_cancelled" ? "warning" : "neutral";
                     return (
                       <li key={row.memberId} className="bcq-attendees__item">
                         <div className="bcq-attendees__name-wrap">
@@ -683,7 +690,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
                             </span>
                           ) : null}
                         </div>
-                        <StatusChip tone="neutral">{chipLabel}</StatusChip>
+                        <StatusChip tone={chipTone}>{chipLabel}</StatusChip>
                       </li>
                     );
                   })}

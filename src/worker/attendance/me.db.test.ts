@@ -294,4 +294,239 @@ describe("member attendance & why history (S8.2)", () => {
     expect(prepaidItem.ledgerEntries[0]?.guestId).toBe("gst_1");
     expect(prepaidItem.ledgerEntries[0]?.amountSek).toBe(120);
   });
+
+  it("explains v2 late cancellation and return coexistence without refill wording and excludes future confirmations from effectiveAttendance", async () => {
+    const admin = await makeMember(t.db, {
+      id: "mem_admin_v2",
+      role: "admin",
+      displayName: "Admin",
+    });
+    const m = await makeMember(t.db, { id: "mem_v2", displayName: "Erik" });
+    const ledger = createLedgerService({ db: t.db, clock });
+
+    // 1. Past v2 event: late cancelled, 85 kr charge stands (no refill wording).
+    await t.db.insert(event).values({
+      id: "evt_v2_lc",
+      kind: "admin_oneoff",
+      createdBy: admin.id,
+      title: "Tuesday Singles",
+      format: "Singles",
+      startsAt: new Date("2027-04-01T18:00:00Z"),
+      endsAt: new Date("2027-04-01T19:30:00Z"),
+      location: "Hall A",
+      capacity: 8,
+      adhocFee: 85,
+      maxGuestsPerMember: 0,
+      rsvpCloseAt: new Date("2027-04-01T12:00:00Z"),
+      allocationMode: "tiered",
+      bookingPolicy: "v2",
+      status: "closed",
+      shareSlug: "tue-singles",
+      closedProcessedAt: new Date("2027-04-01T12:00:00Z"),
+    });
+    await t.db.insert(rsvp).values({
+      id: "rsvp_v2_lc",
+      eventId: "evt_v2_lc",
+      memberId: m.id,
+      status: "late_cancelled",
+      tier: 2,
+      requestedAt: new Date("2027-03-31T10:00:00Z"),
+      confirmedAt: new Date("2027-04-01T12:00:00Z"),
+      cancelledAt: new Date("2027-04-01T14:00:00Z"),
+      firstLateCancelledAt: new Date("2027-04-01T14:00:00Z"),
+      refilled: false,
+    });
+    await ledger.charge({
+      memberId: m.id,
+      amountSek: 85,
+      reason: "adhoc",
+      eventId: "evt_v2_lc",
+      idempotencyKey: "close:evt_v2_lc:mem_v2",
+    });
+
+    // 2. Past v2 event: returned after late cancellation (firstLateCancelledAt set + confirmed + attended).
+    await t.db.insert(event).values({
+      id: "evt_v2_ret",
+      kind: "admin_oneoff",
+      createdBy: admin.id,
+      title: "Wednesday Doubles",
+      format: "Mixed Doubles",
+      startsAt: new Date("2027-04-02T09:00:00Z"),
+      endsAt: new Date("2027-04-02T10:30:00Z"),
+      location: "Hall B",
+      capacity: 8,
+      adhocFee: 85,
+      maxGuestsPerMember: 0,
+      rsvpCloseAt: new Date("2027-04-01T20:00:00Z"),
+      allocationMode: "tiered",
+      bookingPolicy: "v2",
+      status: "closed",
+      shareSlug: "wed-doubles",
+      closedProcessedAt: new Date("2027-04-01T20:00:00Z"),
+    });
+    await t.db.insert(rsvp).values({
+      id: "rsvp_v2_ret",
+      eventId: "evt_v2_ret",
+      memberId: m.id,
+      status: "confirmed",
+      tier: 2,
+      requestedAt: new Date("2027-04-01T18:00:00Z"),
+      confirmedAt: new Date("2027-04-02T08:00:00Z"),
+      firstLateCancelledAt: new Date("2027-04-01T21:00:00Z"),
+      attendance: "attended",
+      activeChargeReused: true,
+    });
+    await ledger.charge({
+      memberId: m.id,
+      amountSek: 85,
+      reason: "adhoc",
+      eventId: "evt_v2_ret",
+      idempotencyKey: "close:evt_v2_ret:mem_v2",
+    });
+
+    // 3. Future v2 event: confirmed but starts after clock.now() (2027-04-02T12:00:00Z).
+    await t.db.insert(event).values({
+      id: "evt_v2_future",
+      kind: "admin_oneoff",
+      createdBy: admin.id,
+      title: "Next Week Open",
+      format: "Open",
+      startsAt: new Date("2027-04-09T18:00:00Z"),
+      endsAt: new Date("2027-04-09T19:30:00Z"),
+      location: "Hall C",
+      capacity: 8,
+      adhocFee: 85,
+      maxGuestsPerMember: 0,
+      rsvpCloseAt: new Date("2027-04-09T12:00:00Z"),
+      allocationMode: "tiered",
+      bookingPolicy: "v2",
+      status: "closed",
+      shareSlug: "next-week-open",
+      closedProcessedAt: new Date("2027-04-09T12:00:00Z"),
+    });
+    await t.db.insert(rsvp).values({
+      id: "rsvp_v2_future",
+      eventId: "evt_v2_future",
+      memberId: m.id,
+      status: "confirmed",
+      tier: 2,
+      requestedAt: new Date("2027-04-02T08:00:00Z"),
+      confirmedAt: new Date("2027-04-02T09:00:00Z"),
+      attendance: "unknown",
+    });
+
+    const res = await getHistory(m.clerkUserId);
+    expect(res.status).toBe(200);
+    const body = await res.json<{
+      items: Array<{
+        eventId: string;
+        bookingPolicy: string;
+        isUpcoming: boolean;
+        netChargedSek: number;
+        why: string;
+        rsvp: {
+          status: string;
+          firstLateCancelledAt: string | null;
+          effectiveAttendance: string | null;
+        } | null;
+      }>;
+    }>();
+
+    const byId = new Map(body.items.map((i) => [i.eventId, i]));
+
+    const lc = byId.get("evt_v2_lc")!;
+    expect(lc.bookingPolicy).toBe("v2");
+    expect(lc.isUpcoming).toBe(false);
+    expect(lc.rsvp?.firstLateCancelledAt).toBe("2027-04-01T14:00:00.000Z");
+    expect(lc.why).toBe("Late cancelled — 85 kr charge stands.");
+    expect(lc.why.toLowerCase()).not.toContain("refill");
+
+    const ret = byId.get("evt_v2_ret")!;
+    expect(ret.bookingPolicy).toBe("v2");
+    expect(ret.rsvp?.status).toBe("confirmed");
+    expect(ret.rsvp?.firstLateCancelledAt).toBe("2027-04-01T21:00:00.000Z");
+    expect(ret.rsvp?.effectiveAttendance).toBe("attended");
+    expect(ret.why).toBe(
+      "Returned after late cancellation — original 85 kr charge applied (no extra fee).",
+    );
+
+    const fut = byId.get("evt_v2_future")!;
+    expect(fut.isUpcoming).toBe(true);
+    expect(fut.rsvp?.effectiveAttendance).toBeNull();
+  });
+
+  it("uses member-only net charge in member why text when a guest is also charged, and uses 'share' for total-mode", async () => {
+    const admin = await makeMember(t.db, {
+      id: "mem_admin_split",
+      role: "admin",
+      displayName: "Admin",
+    });
+    const m = await makeMember(t.db, { id: "mem_split", displayName: "Maja" });
+    const ledger = createLedgerService({ db: t.db, clock });
+
+    await t.db.insert(event).values({
+      id: "evt_v2_guest_split",
+      kind: "admin_oneoff",
+      createdBy: admin.id,
+      title: "Split Doubles",
+      format: "Mixed Doubles",
+      startsAt: new Date("2027-04-02T09:00:00Z"),
+      endsAt: new Date("2027-04-02T10:30:00Z"),
+      location: "Hall A",
+      capacity: 8,
+      adhocFee: 170,
+      adhocFeeMode: "total",
+      settledShareSek: 85,
+      maxGuestsPerMember: 1,
+      rsvpCloseAt: new Date("2027-04-01T20:00:00Z"),
+      allocationMode: "tiered",
+      bookingPolicy: "v2",
+      status: "closed",
+      shareSlug: "split-doubles",
+      closedProcessedAt: new Date("2027-04-01T20:00:00Z"),
+    });
+    await t.db.insert(rsvp).values({
+      id: "rsvp_split",
+      eventId: "evt_v2_guest_split",
+      memberId: m.id,
+      status: "confirmed",
+      tier: 2,
+      requestedAt: new Date("2027-04-01T10:00:00Z"),
+      confirmedAt: new Date("2027-04-01T20:00:00Z"),
+      attendance: "attended",
+    });
+    await t.db.insert(guest).values({
+      id: "gst_split",
+      rsvpId: "rsvp_split",
+      name: "Leo",
+      status: "confirmed",
+      tier: 3,
+      requestedAt: new Date("2027-04-01T10:01:00Z"),
+    });
+    await ledger.charge({
+      memberId: m.id,
+      amountSek: 85,
+      reason: "adhoc",
+      eventId: "evt_v2_guest_split",
+      idempotencyKey: "close:evt_v2_guest_split:mem_split",
+    });
+    await ledger.charge({
+      memberId: m.id,
+      amountSek: 85,
+      reason: "guest",
+      eventId: "evt_v2_guest_split",
+      guestId: "gst_split",
+      idempotencyKey: "close:evt_v2_guest_split:gst_split",
+    });
+
+    const res = await getHistory(m.clerkUserId);
+    expect(res.status).toBe(200);
+    const body = await res.json<{
+      items: Array<{ eventId: string; netChargedSek: number; why: string }>;
+    }>();
+    const item = body.items.find((i) => i.eventId === "evt_v2_guest_split")!;
+    // Total billed to host account is 170 kr, while member's own why explains their 85 kr share.
+    expect(item.netChargedSek).toBe(170);
+    expect(item.why).toBe("Confirmed spot — 85 kr share.");
+  });
 });

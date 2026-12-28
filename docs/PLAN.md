@@ -187,9 +187,13 @@ DomainEventOutbox id, type, payload, created_at, processed_at
                tiered: pass holder of this series → CONFIRMED*, else REQUESTED
                cancel → CANCELLED, no fee
  close → allocation (6.2) + charges (6.3)
- after close:  space → CONFIRMED (+charge on paid events) else WAITLISTED (tier order, A5)
-               cancel → LATE_CANCELLED: charge stands unless REFILLED (6.4)
-               promotion: automatic until the cutoff (A6), then OFFERED to all, first claim wins
+ after close:  space (no eligible queue) → CONFIRMED (+charge on paid events) else WAITLISTED
+               cancel → LATE_CANCELLED:
+                 - booking_policy = 'v2' (Release A): charge stands even if someone takes the spot;
+                   all genuine pre-start vacancies are OFFERED to eligible waiters (no auto-promote);
+                   returning with a retained charge reuses it with no extra fee.
+                 - booking_policy = 'legacy' (grandfathered): charge stands unless REFILLED;
+                   automatic promotion until cutoff, then OFFERED.
  * guaranteed by the pass cap
 ```
 
@@ -218,9 +222,9 @@ A single read closes at most 5 due events. Correctness never depends on the cron
 | Admin paid one-off | n/a (everyone pays) | fee | fee |
 | Member one-off | 0 | 0 | 0 |
 
-- **Refill:** someone is confirmed into a spot freed while the event was full. When several late cancels are waiting, the earliest is reversed first.
-- **Handing over a spot:** done as a cancel plus a refill. There is no direct transfer.
-- **Guests:** name edits are free. Guests added after close join the waitlist as tier 3.
+- **Refill (`legacy` only):** On grandfathered `legacy` events, someone confirmed into a spot freed while full reverses the earliest unrefilled late-cancel's charge. On `booking_policy = 'v2'` paid club events (Release A), replacements **never** reverse a retained late-cancel charge; returning with a retained charge reuses the original fee with no extra charge, and `first_late_cancelled_at` stays recorded independently of subsequent attendance.
+- **Handing over a spot:** done as a cancel plus a claim/re-entry. There is no direct transfer.
+- **Guests:** name edits are free. Guests added after close join the waitlist as tier 3. On `v2` paid events, individual guests are claimed, cancelled, or removed from the waitlist by ID.
 
 ### 6.5 Passes
 - Price = `round_half_up(pass_price × remaining / total)`. Not offered when no events remain.

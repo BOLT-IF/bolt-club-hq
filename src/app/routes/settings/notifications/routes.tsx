@@ -113,7 +113,7 @@ function Settings() {
         <div className="bcq-prefs-groups">
           <p className="bcq-prefs__intro">
             Switch off what you do not want pushed to your phone. Everything still lands in your
-            inbox.
+            inbox, and spot offers always appear inside the event even if push is turned off.
           </p>
           <GroupedList.Section title="Global">
             <GroupedList.Row

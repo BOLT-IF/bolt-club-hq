@@ -215,7 +215,7 @@ test("club-week mobile journey across Home, Money, and Polls has zero serious ax
 
   await page.goto("/");
   await expect(page.getByText("Thursday Mixed")).toBeVisible();
-  await expect(page.getByText("120 kr")).toBeVisible();
+  await expect(page.getByText("Owes 120 kr")).toBeVisible();
   await expect(page.getByText("New shuttle brand?")).toBeVisible();
 
   await settle(page);

@@ -6,9 +6,7 @@ import type { EventDetail, EventViewer } from "../../api/events";
 import { Slot } from "../../routes/events/slots";
 import { ToastProvider } from "../ui";
 import type { RsvpView } from "./api";
-import { ClaimSpotPanel } from "./claim";
 import { CapacityPanel } from "./claim-capacity";
-import "./postclose";
 import "./register";
 
 const closedEvent = (over: Partial<EventDetail> = {}): EventDetail => ({
@@ -54,7 +52,7 @@ afterEach(() => {
   configureApiClient({});
 });
 
-describe("ClaimSpotPanel & CapacityPanel (S4.4b)", () => {
+describe("CapacityPanel & RsvpSlot claim (S4.4b)", () => {
   it("claims an offered spot with Idempotency-Key", async () => {
     const calls: Call[] = [];
     configureApiClient({
@@ -91,7 +89,7 @@ describe("ClaimSpotPanel & CapacityPanel (S4.4b)", () => {
         <Slot name="RsvpSlot" event={closedEvent()} viewer={viewer} />
       </ToastProvider>,
     );
-    const btn = await screen.findByRole("button", { name: "Claim spot" });
+    const btn = await screen.findByRole("button", { name: "Claim Spot" });
     fireEvent.click(btn);
 
     await waitFor(() => {
@@ -144,26 +142,7 @@ describe("ClaimSpotPanel & CapacityPanel (S4.4b)", () => {
     });
   });
 
-  it("renders nothing in ClaimSpotPanel when not offered", () => {
-    configureApiClient({
-      fetch: () =>
-        Promise.resolve(
-          new Response(
-            JSON.stringify({
-              rsvp: view({ status: "waitlisted" }),
-              freeSpots: 0,
-              waitlistCount: 1,
-              isPastCutoff: false,
-            }),
-            { status: 200 },
-          ),
-        ),
-    });
-    const { container } = render(<ClaimSpotPanel event={closedEvent()} viewer={viewer} />);
-    expect(container.firstChild).toBeNull();
-  });
-
-  it("renders only ClaimSpotPanel (no duplicate PostCloseRsvpPanel or RsvpPanel) when status is offered, and refreshes PostCloseRsvpPanel on claim", async () => {
+  it("renders only one authoritative RsvpSlot card when status is offered, and refreshes on claim", async () => {
     let currentStatus: RsvpView["status"] = "offered";
     configureApiClient({
       fetch: (input, init) => {
@@ -193,16 +172,16 @@ describe("ClaimSpotPanel & CapacityPanel (S4.4b)", () => {
         <Slot name="RsvpSlot" event={closedEvent()} viewer={viewer} />
       </ToastProvider>,
     );
-    const claimBtn = await screen.findByRole("button", { name: "Claim spot" });
+    const claimBtn = await screen.findByRole("button", { name: "Claim Spot" });
 
-    // Only ClaimSpotPanel renders during offered state (no duplicate/conflicting Spot offered card).
+    // Only one authoritative RsvpPanel renders during offered state (no duplicate/conflicting card).
     expect(container.querySelectorAll(".bcq-rsvp")).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: "Leave waitlist" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Leave Waitlist" })).toBeTruthy();
 
     fireEvent.click(claimBtn);
     await waitFor(() => {
       expect(screen.getByText(/spot claimed/i)).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Late cancel" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Late Cancel" })).toBeTruthy();
     });
     expect(screen.queryByText("Spot offered")).toBeNull();
   });
@@ -220,6 +199,9 @@ describe("ClaimSpotPanel & CapacityPanel (S4.4b)", () => {
               freeSpots: 1,
               waitlistCount: 0,
               isPastCutoff: false,
+              unitFeeSek: 14,
+              guestUnitFeeSek: 14,
+              seatFeeSek: 14,
             }),
             { status: 200 },
           ),
@@ -227,19 +209,22 @@ describe("ClaimSpotPanel & CapacityPanel (S4.4b)", () => {
     });
 
     render(
-      <ClaimSpotPanel
-        event={closedEvent({
-          kind: "admin_oneoff",
-          seriesId: null,
-          adhocFee: 200,
-          adhocFeeMode: "total",
-          settledShareSek: 14,
-        })}
-        viewer={viewer}
-      />,
+      <ToastProvider>
+        <Slot
+          name="RsvpSlot"
+          event={closedEvent({
+            kind: "admin_oneoff",
+            seriesId: null,
+            adhocFee: 200,
+            adhocFeeMode: "total",
+            settledShareSek: 14,
+          })}
+          viewer={viewer}
+        />
+      </ToastProvider>,
     );
 
-    const charges = await screen.findAllByText(/Your balance will be charged 14 kr\./);
+    const charges = await screen.findAllByText(/Claiming charges 14 kr/i);
     expect(charges).toHaveLength(2);
     expect(screen.queryByText(/200 kr/)).toBeNull();
   });

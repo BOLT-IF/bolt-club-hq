@@ -70,6 +70,7 @@ export async function makeLedgerEntry(db: Db | Tx, memberId: string, overrides: 
 const DEFAULT_STARTS = new Date("2027-04-02T18:00:00Z");
 const DEFAULT_ENDS = new Date("2027-04-02T19:30:00Z");
 const DEFAULT_CLOSE = new Date("2027-04-01T18:00:00Z");
+const DEFAULT_NOW = new Date("2027-03-10T12:00:00Z");
 
 export interface BookingEventOverrides {
   id?: string;
@@ -85,6 +86,7 @@ export interface BookingEventOverrides {
   startsAt?: Date;
   endsAt?: Date;
   rsvpCloseAt?: Date;
+  closedProcessedAt?: Date | null;
   bookingPolicy?: BookingPolicy;
 }
 
@@ -109,6 +111,7 @@ async function insertBookingEvent(db: Db | Tx, overrides: BookingEventOverrides)
       rsvpCloseAt: overrides.rsvpCloseAt ?? DEFAULT_CLOSE,
       allocationMode: overrides.allocationMode ?? "tiered",
       status: overrides.status ?? "scheduled",
+      closedProcessedAt: overrides.closedProcessedAt ?? null,
       shareSlug: `slug-${id}`,
       bookingPolicy: overrides.bookingPolicy ?? "v2",
     })
@@ -146,7 +149,7 @@ export async function paidTieredSeries(db: Db | Tx, overrides: BookingEventOverr
       adhocFee: overrides.adhocFee ?? 85,
       maxGuestsDefault: 1,
       shareSlug: `slug-${seriesId}`,
-      passCap: 8,
+      passCap: overrides.capacity ?? 8,
     })
     .returning();
   if (!seriesRow) throw new Error("paidTieredSeries: series insert returned no row");
@@ -160,10 +163,28 @@ export async function paidTieredSeries(db: Db | Tx, overrides: BookingEventOverr
 }
 
 export function paidInstantOneoff(db: Db | Tx, overrides: BookingEventOverrides) {
+  const kind = overrides.kind ?? "admin_oneoff";
+  const adhocFee = overrides.adhocFee ?? 85;
+  const adhocFeeMode = overrides.adhocFeeMode ?? "per_person";
+  // Matches planOneoff: paid per-person club instant events start closed at creation time.
+  const startsClosed = kind === "admin_oneoff" && adhocFee > 0 && adhocFeeMode === "per_person";
+  const status = overrides.status ?? (startsClosed ? "closed" : "scheduled");
+  const rsvpCloseAt = overrides.rsvpCloseAt ?? (startsClosed ? DEFAULT_NOW : DEFAULT_CLOSE);
+  const closedProcessedAt =
+    overrides.closedProcessedAt !== undefined
+      ? overrides.closedProcessedAt
+      : status === "closed"
+        ? rsvpCloseAt
+        : null;
   return insertBookingEvent(db, {
     ...overrides,
-    kind: overrides.kind ?? "admin_oneoff",
+    kind,
+    adhocFee,
+    adhocFeeMode,
     allocationMode: "instant",
+    status,
+    rsvpCloseAt,
+    closedProcessedAt,
   });
 }
 

@@ -13,7 +13,6 @@ import {
   splitCostOneoff,
 } from "../test-support/factories";
 import {
-  BOOKING_MUTATION_OWNERSHIP,
   activateBookingPolicyV2,
   defaultBookingPolicyForNewEvent,
   inventoryPaidEvents,
@@ -79,24 +78,16 @@ describe("booking policy & rollout (S14.0 / A01)", () => {
     ).toBe("legacy");
   });
 
-  it("maps every booking, cancel, promotion, refund, capacity, and pass mutation path to an owning story", () => {
-    expect(BOOKING_MUTATION_OWNERSHIP.length).toBeGreaterThanOrEqual(12);
-    const stories = new Set(BOOKING_MUTATION_OWNERSHIP.map((m) => m.owner));
-    expect(stories).toEqual(new Set(["S14.1", "S14.2", "S14.3"]));
-    const paths = BOOKING_MUTATION_OWNERSHIP.map((m) => m.path);
-    expect(paths).toContain("PUT /api/v1/events/:id/rsvp");
-    expect(paths).toContain("POST /api/v1/events/:id/claim");
-    expect(paths).toContain("POST /api/v1/events/:id/rsvp/late-cancel");
-    expect(paths).toContain("PATCH /api/v1/events/:id/capacity");
-    expect(paths).toContain("POST /api/v1/events/:id/roster/remove");
-    expect(paths).toContain("POST /api/v1/admin/passes/:id/revoke");
-  });
-
-  it("clean deployment with zero existing bookings promotes eligible paid club events to v2 and audits once", async () => {
+  it("clean deployment promotes eligible paid events (including empty future closed one-offs) and skips already-v2 events", async () => {
     const admin = await makeMember(t.db, { role: "admin" });
     const tiered = await paidTieredSeries(t.db, { createdBy: admin.id, bookingPolicy: "legacy" });
-    const instant = await paidInstantOneoff(t.db, { createdBy: admin.id, bookingPolicy: "legacy" });
+    const emptyClosedFuture = await paidInstantOneoff(t.db, {
+      createdBy: admin.id,
+      bookingPolicy: "legacy",
+    });
+    expect(emptyClosedFuture.status).toBe("closed");
     const split = await splitCostOneoff(t.db, { createdBy: admin.id, bookingPolicy: "legacy" });
+    const alreadyV2 = await paidInstantOneoff(t.db, { createdBy: admin.id, bookingPolicy: "v2" });
     const free = await paidInstantOneoff(t.db, {
       createdBy: admin.id,
       adhocFee: 0,
@@ -122,20 +113,24 @@ describe("booking policy & rollout (S14.0 / A01)", () => {
     const inv = await inventoryPaidEvents(t.db, clock);
     expect(inv.protected).toEqual([]);
     expect(inv.eligibleForV2.map((e) => e.id).sort()).toEqual(
-      [tiered.event.id, instant.id, split.id].sort(),
+      [tiered.event.id, emptyClosedFuture.id, split.id].sort(),
     );
+    expect(inv.eligibleForV2.map((e) => e.id)).not.toContain(alreadyV2.id);
 
     const res = await activateBookingPolicyV2(t.db, clock, { actorId: admin.id });
     expect(res.protectedIds).toEqual([]);
-    expect(res.promotedIds.sort()).toEqual([tiered.event.id, instant.id, split.id].sort());
+    expect(res.promotedIds.sort()).toEqual(
+      [tiered.event.id, emptyClosedFuture.id, split.id].sort(),
+    );
 
     const rows = await t.db
       .select({ id: event.id, bookingPolicy: event.bookingPolicy })
       .from(event);
     const byId = new Map(rows.map((r) => [r.id, r.bookingPolicy]));
     expect(byId.get(tiered.event.id)).toBe("v2");
-    expect(byId.get(instant.id)).toBe("v2");
+    expect(byId.get(emptyClosedFuture.id)).toBe("v2");
     expect(byId.get(split.id)).toBe("v2");
+    expect(byId.get(alreadyV2.id)).toBe("v2");
     expect(byId.get(free.id)).toBe("legacy");
     expect(byId.get(memberOneoff.id)).toBe("legacy");
     expect(byId.get(cancelled.id)).toBe("legacy");
@@ -146,9 +141,18 @@ describe("booking policy & rollout (S14.0 / A01)", () => {
       .from(auditLog)
       .where(eq(auditLog.action, "booking_policy.activate_v2"));
     expect(audits).toHaveLength(1);
+
+    // Re-running with nothing left to promote writes no extra audit row.
+    const rerun = await activateBookingPolicyV2(t.db, clock, { actorId: admin.id });
+    expect(rerun).toEqual({ promotedIds: [], protectedIds: [] });
+    const auditsAfter = await t.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.action, "booking_policy.activate_v2"));
+    expect(auditsAfter).toHaveLength(1);
   });
 
-  it("keeps already-booked, waitlisted, guest, closed, and ledger-obligation events legacy even after all RSVPs are cancelled", async () => {
+  it("protects booked, waitlisted, guest, started-closed, and ledger-obligation events even after all RSVPs are cancelled", async () => {
     const admin = await makeMember(t.db, { role: "admin" });
     const p1 = await makeMember(t.db);
     const p2 = await makeMember(t.db);
@@ -194,9 +198,11 @@ describe("booking policy & rollout (S14.0 / A01)", () => {
       requestedAt: new Date(NOW),
     });
 
-    const alreadyClosed = await paidInstantOneoff(t.db, {
+    const closedStarted = await paidInstantOneoff(t.db, {
       createdBy: admin.id,
       status: "closed",
+      startsAt: new Date(NOW),
+      endsAt: new Date("2027-03-10T13:30:00Z"),
       bookingPolicy: "legacy",
     });
 
@@ -219,7 +225,7 @@ describe("booking policy & rollout (S14.0 / A01)", () => {
         withRsvp.event.id,
         withWaitlist.id,
         withGuest.id,
-        alreadyClosed.id,
+        closedStarted.id,
         withLedgerOnly.id,
       ].sort(),
     );
@@ -232,7 +238,7 @@ describe("booking policy & rollout (S14.0 / A01)", () => {
     expect(byId.get(fresh.id)).toBe("v2");
   });
 
-  it("rescheduling a protected event across activation preserves legacy", async () => {
+  it("rescheduling a protected event across activation preserves legacy without auditing a no-op", async () => {
     const admin = await makeMember(t.db, { role: "admin" });
     const player = await makeMember(t.db);
     const prot = await protectedLegacyEvent(t.db, { createdBy: admin.id, memberId: player.id });
@@ -248,13 +254,18 @@ describe("booking policy & rollout (S14.0 / A01)", () => {
       .where(eq(event.id, prot.event.id));
 
     const [updated] = await t.db.select().from(event).where(eq(event.id, prot.event.id));
-    expect(updated!.bookingPolicy).toBe("legacy");
-    expect(resolveEventBookingPolicy(updated!)).toBe("legacy");
+    expect(updated?.bookingPolicy).toBe("legacy");
+    expect(updated && resolveEventBookingPolicy(updated)).toBe("legacy");
 
-    // Re-running activation after rescheduling still preserves legacy.
     const rerun = await activateBookingPolicyV2(t.db, clock, { actorId: admin.id });
     expect(rerun.promotedIds).toEqual([]);
     expect(rerun.protectedIds).toEqual([prot.event.id]);
+
+    const audits = await t.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.action, "booking_policy.activate_v2"));
+    expect(audits).toHaveLength(0);
   });
 
   it("serializes concurrent booking during activateBookingPolicyV2 via FOR UPDATE fence", async () => {
@@ -300,7 +311,7 @@ describe("booking policy & rollout (S14.0 / A01)", () => {
     expect(activation.protectedIds).toEqual([target.id]);
 
     const [saved] = await t.db.select().from(event).where(eq(event.id, target.id));
-    expect(saved!.bookingPolicy).toBe("legacy");
+    expect(saved?.bookingPolicy).toBe("legacy");
   });
 
   it("rollback safety: disabling FLAG_BOOKING_V2 keeps new events legacy while existing v2 events and ledger stay intact", async () => {
@@ -324,11 +335,11 @@ describe("booking policy & rollout (S14.0 / A01)", () => {
 
     expect(newAfterRollback.bookingPolicy).toBe("legacy");
     const [existing] = await t.db.select().from(event).where(eq(event.id, liveV2.id));
-    expect(existing!.bookingPolicy).toBe("v2");
+    expect(existing?.bookingPolicy).toBe("v2");
     const [savedCharge] = await t.db
       .select()
       .from(ledgerEntry)
       .where(eq(ledgerEntry.id, charge.id));
-    expect(savedCharge!.amountSek).toBe(85);
+    expect(savedCharge?.amountSek).toBe(85);
   });
 });

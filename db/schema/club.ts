@@ -270,7 +270,7 @@ export const bookingAction = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
   (t) => [
-    unique("booking_action_unique_key").on(t.idempotencyKey, t.actorId, t.eventId, t.action),
+    unique("booking_action_unique_key").on(t.idempotencyKey, t.actorId, t.eventId),
     index("booking_action_event_created_idx").on(t.eventId, t.createdAt),
   ],
 );

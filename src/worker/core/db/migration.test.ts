@@ -197,7 +197,7 @@ describe("migrations", () => {
       `),
     ).rejects.toThrow();
 
-    // booking_action enforces unique (idempotency_key, actor_id, event_id, action) and FKs.
+    // booking_action enforces unique (idempotency_key, actor_id, event_id) even across different actions, plus FKs.
     await t.db.execute(sql`
       insert into booking_action (
         id, idempotency_key, actor_id, event_id, action, request_hash,
@@ -213,8 +213,8 @@ describe("migrations", () => {
           id, idempotency_key, actor_id, event_id, action, request_hash,
           status_code, response_json, created_at
         ) values (
-          'act_2', 'key_1', 'mem_mig16', 'evt_mig16_old', 'claim', 'hash_1',
-          200, '{"status":"confirmed"}'::jsonb, '2027-05-01T19:00:01Z'
+          'act_2', 'key_1', 'mem_mig16', 'evt_mig16_old', 'late_cancel', 'hash_2',
+          200, '{"status":"late_cancelled"}'::jsonb, '2027-05-01T19:00:01Z'
         )
       `),
     ).rejects.toThrow();

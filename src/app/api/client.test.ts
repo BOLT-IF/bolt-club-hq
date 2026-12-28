@@ -108,6 +108,15 @@ describe("apiFetch", () => {
     expect(isClientOutdated()).toBe(false);
 
     configureApiClient({
+      fetch: vi.fn(() => Promise.resolve(new Response("conflict", { status: 409 }))),
+    });
+    await expect(apiFetch("/events/e1/claim", { method: "POST" })).rejects.toMatchObject({
+      status: 409,
+      body: "conflict",
+    });
+    expect(isClientOutdated()).toBe(false);
+
+    configureApiClient({
       fetch: vi.fn(() =>
         Promise.resolve(jsonResponse(409, { error: "refresh_required", minBookingContract: "2" })),
       ),

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as schema from "../../../db/schema";
 import {
   auditLog,
+  bookingAction,
   clubFee,
   event,
   eventEligibleMember,
@@ -99,7 +100,7 @@ const NON_PII_TABLES = new Set([
   // S12: links receipts to ledger rows (amounts only) and the per-year number counter.
   "receipt_entry",
   "receipt_number_seq",
-  // S14.0: durable booking action retry log (IDs/statuses/amounts only, no PII), matching idempotency_record.
+  // S14.0: durable booking action retry log (IDs/statuses/amounts only, no PII); erased on member deletion like idempotency_record.
   "booking_action",
 ]);
 
@@ -542,6 +543,30 @@ describe("privacy: export, erasure, retention (S2.5)", () => {
         responseStatus: 201,
         responseBody: JSON.stringify({ name: "Alice Secret" }),
       });
+      await t.db.insert(bookingAction).values([
+        {
+          id: "act_alice",
+          idempotencyKey: "idem_ba_alice",
+          actorId: target.id,
+          eventId: "evt_1",
+          action: "claim",
+          requestHash: "hash_alice",
+          statusCode: 200,
+          responseJson: { status: "confirmed", chargedSek: 85 },
+          createdAt: new Date(NOW),
+        },
+        {
+          id: "act_other",
+          idempotencyKey: "idem_ba_other",
+          actorId: admin.id,
+          eventId: "evt_1",
+          action: "claim",
+          requestHash: "hash_other",
+          statusCode: 200,
+          responseJson: { status: "confirmed", chargedSek: 85 },
+          createdAt: new Date(NOW),
+        },
+      ]);
       // Admin notification from target's join request also contains target's display name.
       await t.db.insert(notification).values({
         id: "ntf_admin_jr",
@@ -633,6 +658,12 @@ describe("privacy: export, erasure, retention (S2.5)", () => {
       expect(
         await t.db.select().from(idempotencyRecord).where(eq(idempotencyRecord.actorId, target.id)),
       ).toHaveLength(0);
+      expect(
+        await t.db.select().from(bookingAction).where(eq(bookingAction.actorId, target.id)),
+      ).toHaveLength(0);
+      expect(
+        await t.db.select().from(bookingAction).where(eq(bookingAction.actorId, admin.id)),
+      ).toHaveLength(1);
 
       // Guest names scrubbed to "Guest", claim note cleared, admin join-request notification scrubbed.
       const [scrubbedGuest] = await t.db.select().from(guest).where(eq(guest.id, "gst_alice"));

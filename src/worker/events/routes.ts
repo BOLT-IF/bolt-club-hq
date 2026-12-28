@@ -6,6 +6,7 @@ import { contextMiddleware } from "../core/context";
 import { requireGuard } from "../core/permissions";
 import { closeDueEvents } from "../rsvp/close";
 import { updateEventDetails } from "../rsvp/eventchange";
+import { resolveEventBookingPolicy } from "../rsvp/policy";
 import type { AppEnv } from "../types";
 import { canAccessEvent, filterAccessibleEvents } from "./audience";
 import { eventsDeps } from "./deps";
@@ -38,7 +39,7 @@ function toDto(row: EventRow, now: Date, audienceLabel: string | null = null) {
     adhocFee: row.adhocFee,
     adhocFeeMode: row.adhocFeeMode,
     settledShareSek: row.settledShareSek,
-    bookingPolicy: row.bookingPolicy,
+    bookingPolicy: resolveEventBookingPolicy(row),
     maxGuestsPerMember: row.maxGuestsPerMember,
     rsvpCloseAt: row.rsvpCloseAt,
     allocationMode: row.allocationMode,

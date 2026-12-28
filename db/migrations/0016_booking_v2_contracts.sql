@@ -17,6 +17,6 @@ CREATE TABLE "booking_action" (
 	"status_code" integer NOT NULL,
 	"response_json" jsonb NOT NULL,
 	"created_at" timestamp with time zone NOT NULL,
-	CONSTRAINT "booking_action_unique_key" UNIQUE ("idempotency_key", "actor_id", "event_id", "action")
+	CONSTRAINT "booking_action_unique_key" UNIQUE ("idempotency_key", "actor_id", "event_id")
 );--> statement-breakpoint
 CREATE INDEX "booking_action_event_created_idx" ON "booking_action" USING btree ("event_id", "created_at");

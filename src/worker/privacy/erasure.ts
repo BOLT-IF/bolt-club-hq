@@ -3,6 +3,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 
 import {
   auditLog,
+  bookingAction,
   eventEligibleMember,
   guest,
   idempotencyRecord,
@@ -154,6 +155,7 @@ export async function eraseMember(
       await tx.delete(seriesDiscountEligible).where(eq(seriesDiscountEligible.memberId, targetId));
       await tx.delete(eventEligibleMember).where(eq(eventEligibleMember.memberId, targetId));
       await tx.delete(idempotencyRecord).where(eq(idempotencyRecord.actorId, targetId));
+      await tx.delete(bookingAction).where(eq(bookingAction.actorId, targetId));
 
       const memberRsvps = await tx
         .select({ id: rsvp.id })

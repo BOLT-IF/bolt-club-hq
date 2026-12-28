@@ -1,7 +1,7 @@
 import { and, eq, lt } from "drizzle-orm";
 
 import { event, member, pass } from "../../../db/schema";
-import type { Db } from "../core/db/client";
+import type { Db, Tx } from "../core/db/client";
 import type { PrepaidPort } from "../core/ports";
 
 /**
@@ -9,7 +9,7 @@ import type { PrepaidPort } from "../core/ports";
  * Returns true only for series events when the member is active and holds an active pass
  * for that event's series purchased strictly before `rsvp_close_at`.
  */
-export function createPrepaidPort(db: Db): PrepaidPort {
+export function createPrepaidPort(db: Db | Tx): PrepaidPort {
   return {
     async isPrepaid({ memberId, eventId, tx }) {
       const runner = tx ?? db;

@@ -62,6 +62,7 @@ describe("S14.1 pass coverage boundaries, revoke-preview, overdue close-first re
     const text = await res.text();
     return {
       status: res.status,
+      headers: res.headers,
       body: text ? (JSON.parse(text) as Record<string, unknown>) : null,
     };
   }
@@ -232,9 +233,10 @@ describe("S14.1 pass coverage boundaries, revoke-preview, overdue close-first re
     // Move past ev0 close (overdue, closedProcessedAt IS NULL), before ev1 close.
     clock.set(new Date(ev0.rsvpCloseAt.getTime() + 60_000));
 
-    // Preview closes ev0 first and shows ev0 as retro-charged (not affectedOpenSessions).
+    // Preview closes ev0 first, sets Cache-Control: no-store, and shows ev0 as retro-charged (not affectedOpenSessions).
     const preview = await call(admin, "GET", `/admin/passes/${pass1Id}/revoke-preview`);
     expect(preview.status).toBe(200);
+    expect(preview.headers.get("Cache-Control")).toBe("no-store");
     expect(preview.body).toMatchObject({
       overdueClosedCount: 1,
       totalRetroChargeSek: 120,
@@ -297,8 +299,14 @@ describe("S14.1 pass coverage boundaries, revoke-preview, overdue close-first re
     expect(ev0Charges).toHaveLength(1);
     expect(ev0Charges[0]?.amountSek).toBe(120);
 
-    // Notification for overdue-only revocation (simulate no open sessions) never promises time to cancel after close.
+    // Notification for rev1 distinguishes the billed closed session from the upcoming downgraded RSVP;
+    // notification for overdue-only revocation (rev2) never promises time to cancel after close.
     const notes = await t.db.select().from(notification).where(eq(notification.memberId, buyer.id));
+    const rev1Note = notes.find((n) => n.idempotencyKey === `pass-revoke:${pass1Id}`);
+    expect(rev1Note?.body).toContain("1 upcoming RSVP(s) were moved to requested");
+    expect(rev1Note?.body).toContain(
+      "1 closed session(s) were billed at the drop-in rate (120 kr total).",
+    );
     const rev2Note = notes.find((n) => n.idempotencyKey === "pass-revoke:pas_second_overlap");
     expect(rev2Note?.body.toLowerCase()).not.toContain("cancel before");
   });

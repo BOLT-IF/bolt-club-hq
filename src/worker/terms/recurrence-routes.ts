@@ -390,6 +390,7 @@ export default new Hono<AppEnv>()
         if (!row) return fail(404, "not_found");
         if (t.status === "closed") return fail(409, "term_closed");
         if (
+          t.status !== "draft" &&
           row.status === "scheduled" &&
           row.closedProcessedAt === null &&
           row.rsvpCloseAt <= now

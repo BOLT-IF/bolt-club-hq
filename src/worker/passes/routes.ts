@@ -171,7 +171,10 @@ export default new Hono<AppEnv>()
     );
   })
 
+  // Lazily closes any overdue unclosed events in the pass's series first (matching close-on-read)
+  // so preview matches revocation consequences exactly; never cache the result.
   .get("/admin/passes/:id/revoke-preview", context, requireGuard("admin"), async (c) => {
+    c.header("Cache-Control", "no-store");
     return run(c, 200, () =>
       previewPassRevocation(c.var.db, c.var.clock, { passId: c.req.param("id") }),
     );

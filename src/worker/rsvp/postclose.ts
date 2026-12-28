@@ -376,7 +376,7 @@ export async function putLateRsvp(
         row.tier,
         null,
         `${row.id}:${String(now.getTime())}`,
-        { skipIfAlreadyCharged: true },
+        { skipIfAlreadyCharged: true, prepaid },
       );
     }
 

@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  auditLog,
   clubSettings,
   event,
   guest,
@@ -12,11 +13,13 @@ import {
   series,
   term,
 } from "../../../db/schema";
+import attendanceRoutes from "../attendance/routes";
 import { FixedClock } from "../core/clock";
 import { configureRequestDeps } from "../core/context";
 import { TEST_IDENTITY_HEADER } from "../core/test-identity";
 import { configureEventsDeps } from "../events/deps";
 import { createEvent } from "../events/model";
+import { createLedgerService } from "../ledger/service";
 import { requestIdMiddleware } from "../ops/logging";
 import { createTestDatabase, type TestDatabase } from "../test-support/database";
 import { makeMember } from "../test-support/factories";
@@ -110,7 +113,8 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
       .route("/", claimRoutes)
       .route("/", capacityRoutes)
       .route("/", eventchangeRoutes)
-      .route("/", organizerRoutes);
+      .route("/", organizerRoutes)
+      .route("/", attendanceRoutes);
 
   const send = async (
     method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
@@ -563,7 +567,7 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     expect(ev10Reversals).toHaveLength(0);
   });
 
-  it("Scenario 17: no-show causes zero ledger change", async () => {
+  it("Scenario 17: no-show via PUT /events/:id/attendance causes zero ledger change", async () => {
     const admin = await makeMember(t.db, { role: "admin" });
     const player = await makeMember(t.db);
     const ev = await seedSeriesEvent(admin.id, { capacity: 2 });
@@ -572,11 +576,23 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     clock.set(at(25));
     await closeEvent(t.db, clock, ev.id);
 
-    const before = await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.eventId, ev.id));
-    await t.db
-      .update(rsvp)
-      .set({ attendance: "no_show" })
+    const [playerRsvp] = await t.db
+      .select()
+      .from(rsvp)
       .where(and(eq(rsvp.eventId, ev.id), eq(rsvp.memberId, player.id)));
+    const before = await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.eventId, ev.id));
+
+    clock.set(at(49));
+    const markRes = await send("PUT", `/events/${ev.id}/attendance`, admin.clerkUserId, {
+      body: { rsvps: [{ id: playerRsvp!.id, attendance: "no_show" }] },
+    });
+    expect(markRes.status).toBe(200);
+
+    const [marked] = await t.db
+      .select()
+      .from(rsvp)
+      .where(and(eq(rsvp.eventId, ev.id), eq(rsvp.memberId, player.id)));
+    expect(marked?.attendance).toBe("no_show");
     const after = await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.eventId, ev.id));
     expect(after).toEqual(before);
     await assertEventReconciled(t.db, ev.id, { [player.id]: 85 });
@@ -638,5 +654,169 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     });
     expect(join.status).toBe(200);
     await assertEventReconciled(t.db, ev.id, { [player.id]: 85 });
+  });
+
+  it("Capacity-override reduction keeps reused retained charge intact, clears attribution, and flags partially waived charges for review", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const waived = await makeMember(t.db, { displayName: "Waived" });
+    const returning = await makeMember(t.db, { displayName: "Returning" });
+    const ev = await seedSeriesEvent(admin.id, { capacity: 2 });
+
+    // waived requests first (earlier requestedAt), returning requests second.
+    await send("PUT", `/events/${ev.id}/rsvp`, waived.clerkUserId, { body: { guests: [] } });
+    clock.advance(1_000);
+    await send("PUT", `/events/${ev.id}/rsvp`, returning.clerkUserId, { body: { guests: [] } });
+
+    clock.set(at(25));
+    await closeEvent(t.db, clock, ev.id);
+
+    // Partial waiver (30 kr) on waived member's 85 kr charge.
+    const ledger = createLedgerService({ db: t.db, clock });
+    await ledger.adjust({
+      memberId: waived.id,
+      amountSek: -30,
+      reason: "waiver",
+      note: "Partial waiver",
+      actor: { ...admin, seriesIds: [] },
+      idempotencyKey: "cap-waive-30",
+    });
+
+    // returning late-cancels (retaining 85 kr) then re-enters (activeChargeReused = true, newer requestedAt).
+    clock.set(at(26));
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, returning.clerkUserId, { body: {} });
+    clock.set(at(27));
+    expect(
+      (
+        await send("PUT", `/events/${ev.id}/rsvp/late`, returning.clerkUserId, {
+          body: { guests: [] },
+        })
+      ).status,
+    ).toBe(200);
+    const [retBefore] = await t.db
+      .select()
+      .from(rsvp)
+      .where(and(eq(rsvp.eventId, ev.id), eq(rsvp.memberId, returning.id)));
+    expect(retBefore?.activeChargeReused).toBe(true);
+
+    // Admin overrides capacity 2 -> 1: bumps returning (reused charge kept!).
+    clock.set(at(28));
+    const cut = await send("PATCH", `/events/${ev.id}/capacity`, admin.clerkUserId, {
+      body: { capacity: 1, override: true },
+    });
+    expect(cut.status).toBe(200);
+
+    const [retAfter] = await t.db
+      .select()
+      .from(rsvp)
+      .where(and(eq(rsvp.eventId, ev.id), eq(rsvp.memberId, returning.id)));
+    expect(retAfter).toMatchObject({
+      status: "waitlisted",
+      activeChargeEntryId: null,
+      activeChargeReused: false,
+    });
+    await assertEventReconciled(t.db, ev.id, { [returning.id]: 85, [waived.id]: 85 });
+
+    // Separate event where waived is the later entrant, so capacity 2 -> 1 bumps waived directly.
+    const ev2 = await seedSeriesEvent(admin.id, { capacity: 2 });
+    clock.set(NOW);
+    const early = await makeMember(t.db, { displayName: "Early" });
+    await send("PUT", `/events/${ev2.id}/rsvp`, early.clerkUserId, { body: { guests: [] } });
+    clock.advance(1_000);
+    await send("PUT", `/events/${ev2.id}/rsvp`, waived.clerkUserId, { body: { guests: [] } });
+    clock.set(at(25));
+    await closeEvent(t.db, clock, ev2.id);
+    // Pay ev's 55 kr balance first so a second 30 kr waiver covers ev2's 85 kr charge.
+    await ledger.recordPayment({
+      memberId: waived.id,
+      amountSek: 55,
+      actor: { ...admin, seriesIds: [] },
+      idempotencyKey: "pay-ev-before-ev2",
+    });
+    await ledger.adjust({
+      memberId: waived.id,
+      amountSek: -30,
+      reason: "waiver",
+      note: "Ev2 partial waiver",
+      actor: { ...admin, seriesIds: [] },
+      idempotencyKey: "cap-ev2-waive-30",
+    });
+    expect(await ledger.balance(waived.id)).toBe(55);
+    const [ev2WaivedCharge] = await t.db
+      .select()
+      .from(ledgerEntry)
+      .where(and(eq(ledgerEntry.eventId, ev2.id), eq(ledgerEntry.memberId, waived.id)));
+
+    const cut2 = await send("PATCH", `/events/${ev2.id}/capacity`, admin.clerkUserId, {
+      body: { capacity: 1, override: true },
+    });
+    expect(cut2.status).toBe(200);
+    expect(await ledger.balance(waived.id)).toBe(55);
+    const [waivedAfter] = await t.db
+      .select()
+      .from(rsvp)
+      .where(and(eq(rsvp.eventId, ev2.id), eq(rsvp.memberId, waived.id)));
+    expect(waivedAfter).toMatchObject({
+      status: "waitlisted",
+      activeChargeEntryId: null,
+      activeChargeReused: false,
+    });
+    const reviewAudits = await t.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.action, "ledger.reversal_review_needed"));
+    expect(reviewAudits.some((a) => a.entityId === ev2WaivedCharge!.id)).toBe(true);
+  });
+
+  it("Reused 85 kr charge stays intact on free-window material-change self-cancel (lateCancelRsvp)", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const anders = await makeMember(t.db, { displayName: "Anders" });
+    const ev = await seedSeriesEvent(admin.id, { capacity: 2, startsAt: at(72), endsAt: at(74) });
+
+    await send("PUT", `/events/${ev.id}/rsvp`, anders.clerkUserId, { body: { guests: [] } });
+    clock.set(at(25));
+    await closeEvent(t.db, clock, ev.id);
+
+    // Late cancel retains 85 kr; re-joining marks activeChargeReused = true.
+    clock.set(at(26));
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, { body: {} });
+    clock.set(at(27));
+    expect(
+      (
+        await send("PUT", `/events/${ev.id}/rsvp/late`, anders.clerkUserId, {
+          body: { guests: [] },
+        })
+      ).status,
+    ).toBe(200);
+    const [rejoined] = await t.db
+      .select()
+      .from(rsvp)
+      .where(and(eq(rsvp.eventId, ev.id), eq(rsvp.memberId, anders.id)));
+    expect(rejoined?.activeChargeReused).toBe(true);
+
+    // Material change opens 24h free-cancel window; self-cancelling the return must NOT reverse the earlier retained 85 kr.
+    clock.set(at(28));
+    expect(
+      (
+        await send("PATCH", `/events/${ev.id}/details`, admin.clerkUserId, {
+          body: { location: "Hall Z" },
+        })
+      ).status,
+    ).toBe(200);
+    clock.set(at(29));
+    expect(
+      (await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, { body: {} }))
+        .status,
+    ).toBe(200);
+
+    await assertEventReconciled(t.db, ev.id, { [anders.id]: 85 });
+    const [afterFreeCancel] = await t.db
+      .select()
+      .from(rsvp)
+      .where(and(eq(rsvp.eventId, ev.id), eq(rsvp.memberId, anders.id)));
+    expect(afterFreeCancel).toMatchObject({
+      activeChargeEntryId: null,
+      activeChargeReused: false,
+    });
+    expect(afterFreeCancel?.firstLateCancelledAt?.toISOString()).toBe(at(26).toISOString());
   });
 });

@@ -667,6 +667,78 @@ export interface PassRevokePreviewView {
 }
 
 /**
+ * Locks `series` -> `pass` (matching `issuePass` lock order), verifies the pass is active and
+ * unpaid, and computes the un-waived reversal amount.
+ */
+async function lockRevocablePass(
+  tx: Tx,
+  clock: Clock,
+  input: { seriesId: string; passId: string },
+) {
+  const [s] = await tx.select().from(series).where(eq(series.id, input.seriesId)).for("update");
+  const [p] = await tx.select().from(pass).where(eq(pass.id, input.passId)).for("update");
+  if (!p || !s) return fail(404, "pass_not_found");
+  if (p.status === "revoked") return fail(409, "pass_already_revoked");
+
+  const ledger = createLedgerService({ db: tx, clock });
+  const itemized = await ledger.itemize(p.memberId);
+  const chargeItem = itemized.items.find(
+    (i) => i.entry.passId === p.id && i.entry.kind === "charge" && i.entry.reason === "pass",
+  );
+  if (!chargeItem || chargeItem.outstandingSek <= 0) {
+    return fail(409, "pass_already_paid");
+  }
+
+  // F-I2-001 (#198): the reversal returns only the part of the charge that was not
+  // already forgiven by a waiver. Waived debt stays forgiven — reversing it too
+  // would hand the member spendable credit no payment ever backed. Payments, by
+  // contrast, are reversed and become credit that the retro charges (Option A)
+  // then offset, per the 2026-12-03 revoke decision.
+  const rows = itemized.items.map((i) => i.entry);
+  const waiverCover = waiverCoverSek(rows, chargeItem.entry.id);
+  const reverseAmountSek = chargeItem.entry.amountSek - waiverCover;
+
+  return ok({ s, p, ledger, chargeItem, waiverCover, reverseAmountSek });
+}
+
+/**
+ * Confirmed tier-1 sessions on already-closed/completed events strictly covered by `p`
+ * (`purchasedAt < rsvpCloseAt`) that do not already carry an unreversed charge.
+ */
+async function listRetroChargeableSessions(tx: Tx, p: PassRow) {
+  const candidates = await tx
+    .select({
+      rsvpId: rsvp.id,
+      eventId: rsvp.eventId,
+      title: event.title,
+      startsAt: event.startsAt,
+      adhocFee: event.adhocFee,
+    })
+    .from(rsvp)
+    .innerJoin(event, eq(event.id, rsvp.eventId))
+    .where(
+      and(
+        eq(rsvp.memberId, p.memberId),
+        eq(rsvp.tier, 1),
+        eq(rsvp.status, "confirmed"),
+        eq(event.seriesId, p.seriesId),
+        eq(event.kind, "series"),
+        inArray(event.status, ["closed", "completed"]),
+        gt(event.rsvpCloseAt, p.purchasedAt),
+      ),
+    )
+    .orderBy(asc(event.startsAt), asc(event.id));
+
+  const chargeable: typeof candidates = [];
+  for (const row of candidates) {
+    if (row.adhocFee <= 0) continue;
+    if (await findUnreversedCharge(tx, row.eventId, p.memberId, null)) continue;
+    chargeable.push(row);
+  }
+  return chargeable;
+}
+
+/**
  * Computes revocation consequences after closing any overdue unclosed events in the pass's
  * series first (under `series` -> `pass` -> `event` lock order).
  */
@@ -683,24 +755,14 @@ export async function previewPassRevocation(
   if (!peek) return fail(404, "pass_not_found");
 
   return db.transaction(async (tx) => {
-    const [s] = await tx.select().from(series).where(eq(series.id, peek.seriesId)).for("update");
-    const [p] = await tx.select().from(pass).where(eq(pass.id, input.passId)).for("update");
-    if (!p || !s) return fail(404, "pass_not_found");
-    if (p.status === "revoked") return fail(409, "pass_already_revoked");
-
-    const ledger = createLedgerService({ db: tx, clock });
-    const itemized = await ledger.itemize(p.memberId);
-    const chargeItem = itemized.items.find(
-      (i) => i.entry.passId === p.id && i.entry.kind === "charge" && i.entry.reason === "pass",
-    );
-    if (!chargeItem || chargeItem.outstandingSek <= 0) {
-      return fail(409, "pass_already_paid");
-    }
+    const locked = await lockRevocablePass(tx, clock, {
+      seriesId: peek.seriesId,
+      passId: input.passId,
+    });
+    if (!locked.ok) return locked;
+    const { p, chargeItem, waiverCover, reverseAmountSek } = locked.value;
 
     const overdueClosedCount = await closeOverdueSeriesEvents(tx, clock, p.seriesId, now);
-    const rows = itemized.items.map((i) => i.entry);
-    const waiverCover = waiverCoverSek(rows, chargeItem.entry.id);
-    const reverseAmountSek = chargeItem.entry.amountSek - waiverCover;
 
     const openEvents = await tx
       .select()
@@ -743,41 +805,14 @@ export async function previewPassRevocation(
       });
     }
 
-    const candidateRetro = await tx
-      .select({
-        eventId: rsvp.eventId,
-        title: event.title,
-        startsAt: event.startsAt,
-        adhocFee: event.adhocFee,
-      })
-      .from(rsvp)
-      .innerJoin(event, eq(event.id, rsvp.eventId))
-      .where(
-        and(
-          eq(rsvp.memberId, p.memberId),
-          eq(rsvp.tier, 1),
-          eq(rsvp.status, "confirmed"),
-          eq(event.seriesId, p.seriesId),
-          eq(event.kind, "series"),
-          inArray(event.status, ["closed", "completed"]),
-          gt(event.rsvpCloseAt, p.purchasedAt),
-        ),
-      )
-      .orderBy(asc(event.startsAt), asc(event.id));
-
-    const retroChargedSessions: PassRevokePreviewView["retroChargedSessions"] = [];
-    let totalRetroChargeSek = 0;
-    for (const row of candidateRetro) {
-      if (row.adhocFee <= 0) continue;
-      if (await findUnreversedCharge(tx, row.eventId, p.memberId, null)) continue;
-      retroChargedSessions.push({
-        eventId: row.eventId,
-        title: row.title,
-        startsAt: row.startsAt.toISOString(),
-        adhocFee: row.adhocFee,
-      });
-      totalRetroChargeSek += row.adhocFee;
-    }
+    const chargeable = await listRetroChargeableSessions(tx, p);
+    const retroChargedSessions = chargeable.map((row) => ({
+      eventId: row.eventId,
+      title: row.title,
+      startsAt: row.startsAt.toISOString(),
+      adhocFee: row.adhocFee,
+    }));
+    const totalRetroChargeSek = chargeable.reduce((sum, row) => sum + row.adhocFee, 0);
 
     return ok({
       unpaidSek: chargeItem.outstandingSek,
@@ -800,45 +835,21 @@ export async function previewPassRevocation(
 async function chargeConfirmedSessions(
   tx: Tx,
   clock: Clock,
-  input: {
-    passId: string;
-    seriesId: string;
-    memberId: string;
-    purchasedAt: Date;
-    actor: CurrentMember;
-  },
+  input: { passRow: PassRow; actor: CurrentMember },
 ): Promise<{ chargedRsvps: number; chargedSek: number }> {
-  const used = await tx
-    .select({ rsvpId: rsvp.id, eventId: rsvp.eventId, adhocFee: event.adhocFee })
-    .from(rsvp)
-    .innerJoin(event, eq(event.id, rsvp.eventId))
-    .where(
-      and(
-        eq(rsvp.memberId, input.memberId),
-        eq(rsvp.tier, 1),
-        eq(rsvp.status, "confirmed"),
-        eq(event.seriesId, input.seriesId),
-        eq(event.kind, "series"),
-        inArray(event.status, ["closed", "completed"]),
-        gt(event.rsvpCloseAt, input.purchasedAt),
-      ),
-    )
-    .orderBy(asc(event.id));
-
+  const used = await listRetroChargeableSessions(tx, input.passRow);
   const ledger = createLedgerService({ db: tx, clock });
   let chargedRsvps = 0;
   let chargedSek = 0;
   for (const row of used) {
-    if (row.adhocFee <= 0) continue;
-    if (await findUnreversedCharge(tx, row.eventId, input.memberId, null)) continue;
     const res = await ledger.charge({
-      memberId: input.memberId,
+      memberId: input.passRow.memberId,
       amountSek: row.adhocFee,
       reason: "adhoc",
       eventId: row.eventId,
       note: "Session used under a later-revoked pass",
       actor: input.actor,
-      idempotencyKey: `revoke:${input.passId}:${row.eventId}`,
+      idempotencyKey: `revoke:${input.passRow.id}:${row.eventId}`,
     });
     await tx
       .update(rsvp)
@@ -871,33 +882,16 @@ export async function revokePass(
   if (!peek) return fail(404, "pass_not_found");
 
   return db.transaction(async (tx) => {
-    // Same lock order as issuePass: series -> pass -> open events.
-    const [s] = await tx.select().from(series).where(eq(series.id, peek.seriesId)).for("update");
-    const [p] = await tx.select().from(pass).where(eq(pass.id, input.passId)).for("update");
-    if (!p || !s) return fail(404, "pass_not_found");
-    if (p.status === "revoked") return fail(409, "pass_already_revoked");
-
-    const ledger = createLedgerService({ db: tx, clock });
-    const itemized = await ledger.itemize(p.memberId);
-    const chargeItem = itemized.items.find(
-      (i) => i.entry.passId === p.id && i.entry.kind === "charge" && i.entry.reason === "pass",
-    );
-    if (!chargeItem || chargeItem.outstandingSek <= 0) {
-      return fail(409, "pass_already_paid");
-    }
+    const locked = await lockRevocablePass(tx, clock, {
+      seriesId: peek.seriesId,
+      passId: input.passId,
+    });
+    if (!locked.ok) return locked;
+    const { s, p, ledger, chargeItem, reverseAmountSek } = locked.value;
 
     // Close overdue unclosed events BEFORE reversing/revoking the pass so pass coverage at
     // original close time is honored and overdue events are never downgraded to `requested`.
     await closeOverdueSeriesEvents(tx, clock, p.seriesId, now);
-
-    // F-I2-001 (#198): the reversal returns only the part of the charge that was not
-    // already forgiven by a waiver. Waived debt stays forgiven — reversing it too
-    // would hand the member spendable credit no payment ever backed. Payments, by
-    // contrast, are reversed and become credit that the retro charges (Option A)
-    // then offset, per the 2026-12-03 revoke decision.
-    const rows = itemized.items.map((i) => i.entry);
-    const waiverCover = waiverCoverSek(rows, chargeItem.entry.id);
-    const reverseAmountSek = chargeItem.entry.amountSek - waiverCover;
 
     const note = input.note?.trim() || "Pass revoked (unpaid)";
     const reversal = await ledger.reverse({
@@ -927,10 +921,7 @@ export async function revokePass(
     // Sessions already used under the pass are charged retroactively (Option A);
     // the reversed pass charge lets any payments offset them in the balance.
     const retro = await chargeConfirmedSessions(tx, clock, {
-      passId: p.id,
-      seriesId: p.seriesId,
-      memberId: p.memberId,
-      purchasedAt: p.purchasedAt,
+      passRow: p,
       actor: input.actor,
     });
 

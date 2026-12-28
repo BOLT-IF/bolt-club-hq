@@ -2,7 +2,15 @@ import { and, asc, eq, inArray, notExists } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { alias } from "drizzle-orm/pg-core";
 
-import { event, guest, ledgerEntry, rsvp, series, type AdhocFeeMode } from "../../../db/schema";
+import {
+  event,
+  guest,
+  ledgerEntry,
+  rsvp,
+  series,
+  term,
+  type AdhocFeeMode,
+} from "../../../db/schema";
 import { waiverCoverSek } from "../../domain/ledger";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
@@ -42,7 +50,7 @@ async function reverseIfNotPartiallyWaived(
   eventId: string,
   keyPrefix: string,
   actorId?: string,
-): Promise<boolean> {
+): Promise<"reversed" | "review_needed"> {
   let itemized = itemizedCache.get(row.memberId);
   if (!itemized) {
     itemized = await ledger.itemize(row.memberId);
@@ -72,13 +80,13 @@ async function reverseIfNotPartiallyWaived(
       },
       crypto.randomUUID(),
     );
-    return false;
+    return "review_needed";
   }
   await ledger.reverse({
     entryId: row.id,
     idempotencyKey: `${keyPrefix}:${row.id}`,
   });
-  return true;
+  return "reversed";
 }
 
 /**
@@ -217,18 +225,17 @@ export async function reverseMemberEventCharges(
   const itemizedCache = new Map<string, Awaited<ReturnType<typeof ledger.itemize>>>();
   let reversed = 0;
   for (const row of unreversed) {
-    if (
-      await reverseIfNotPartiallyWaived(
-        tx,
-        clock,
-        ledger,
-        itemizedCache,
-        row,
-        input.eventId,
-        input.keyPrefix,
-        input.actorId,
-      )
-    ) {
+    const outcome = await reverseIfNotPartiallyWaived(
+      tx,
+      clock,
+      ledger,
+      itemizedCache,
+      row,
+      input.eventId,
+      input.keyPrefix,
+      input.actorId,
+    );
+    if (outcome === "reversed") {
       reversed += 1;
     }
   }
@@ -396,20 +403,26 @@ export async function cancelEvent(
     const ledger = createLedgerService({ db: tx, clock });
     const itemizedCache = new Map<string, Awaited<ReturnType<typeof ledger.itemize>>>();
     let reversedCount = 0;
+    let reviewNeededCount = 0;
+    const reversedMembers = new Set<string>();
+    const reviewMembers = new Set<string>();
     for (const row of unreversed) {
-      if (
-        await reverseIfNotPartiallyWaived(
-          tx,
-          clock,
-          ledger,
-          itemizedCache,
-          row,
-          e.id,
-          "event-cancel",
-          input.actor.id,
-        )
-      ) {
+      const outcome = await reverseIfNotPartiallyWaived(
+        tx,
+        clock,
+        ledger,
+        itemizedCache,
+        row,
+        e.id,
+        "event-cancel",
+        input.actor.id,
+      );
+      if (outcome === "reversed") {
         reversedCount += 1;
+        reversedMembers.add(row.memberId);
+      } else {
+        reviewNeededCount += 1;
+        reviewMembers.add(row.memberId);
       }
     }
 
@@ -419,14 +432,21 @@ export async function cancelEvent(
     ]);
     const notify = createNotifyPort({ db: tx, clock });
     for (const memberId of notifyMemberIds) {
+      const hadReversal = reversedMembers.has(memberId);
+      const hadReview = reviewMembers.has(memberId);
+      const body =
+        hadReversal && hadReview
+          ? `${updated.title} has been cancelled. Eligible charges have been reversed and a partially waived charge is queued for admin review.`
+          : hadReview
+            ? `${updated.title} has been cancelled. Your partially waived charge is queued for admin review.`
+            : hadReversal
+              ? `${updated.title} has been cancelled. Any charges have been reversed.`
+              : `${updated.title} has been cancelled.`;
       await notify.notify({
         memberId,
         category: "event_changes",
         title: "Event cancelled",
-        body:
-          reversedCount > 0
-            ? `${updated.title} has been cancelled. Any charges have been reversed.`
-            : `${updated.title} has been cancelled.`,
+        body,
         link: `/events/${updated.shareSlug}`,
         idempotencyKey: `event-cancel-notify:${updated.id}:${memberId}`,
       });
@@ -441,7 +461,7 @@ export async function cancelEvent(
         entity: "event",
         entityId: updated.id,
         before: { status: e.status },
-        after: { status: "cancelled", reversedCount },
+        after: { status: "cancelled", reversedCount, reviewNeededCount },
       },
       crypto.randomUUID(),
     );
@@ -561,8 +581,19 @@ export async function updateEventDetails(
     if (e.status === "completed" || e.endsAt <= now) return { ok: false, error: "event_read_only" };
 
     if (e.status === "scheduled" && e.closedProcessedAt === null && e.rsvpCloseAt <= now) {
-      const closed = await closeEventLocked(tx, clock, e);
-      if (closed) e = closed;
+      let inDraftTerm = false;
+      if (e.seriesId !== null) {
+        const [parentTerm] = await tx
+          .select({ status: term.status })
+          .from(series)
+          .innerJoin(term, eq(series.termId, term.id))
+          .where(eq(series.id, e.seriesId));
+        inDraftTerm = parentTerm?.status === "draft";
+      }
+      if (!inDraftTerm) {
+        const closed = await closeEventLocked(tx, clock, e);
+        if (closed) e = closed;
+      }
     }
 
     const { patch } = input;

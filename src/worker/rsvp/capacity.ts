@@ -1,8 +1,7 @@
-import { and, asc, eq, inArray, isNull, notExists } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
-import { alias } from "drizzle-orm/pg-core";
 
-import { clubSettings, event, guest, ledgerEntry, rsvp } from "../../../db/schema";
+import { clubSettings, event, guest, rsvp } from "../../../db/schema";
 import { fillFromWaitlist, promote, type Candidate, type Roster } from "../../domain/allocation";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
@@ -13,10 +12,10 @@ import { idempotent } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { CurrentMember } from "../core/ports";
 import { canManageEvent, isReadOnly } from "../events/rules";
-import { createLedgerService } from "../ledger/service";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { closeDueEvents } from "./close";
+import { reverseMemberEventCharges } from "./eventchange";
 import type { EventRow, GuestRow, RsvpRow, RsvpStatus } from "./model";
 import { afterSeatsFilled, chargeConfirmedCandidate } from "./refill";
 import { loadRoster } from "./roster";
@@ -44,43 +43,6 @@ async function getCutoffMinutes(tx: Tx): Promise<number> {
     .from(clubSettings)
     .where(eq(clubSettings.id, 1));
   return settings?.cutoff ?? DEFAULT_CUTOFF_MIN;
-}
-
-async function reverseUnreversedCharge(
-  tx: Tx,
-  clock: Clock,
-  eventId: string,
-  memberId: string,
-  guestId: string | null,
-): Promise<void> {
-  const reversal = alias(ledgerEntry, "reversal");
-  const [unreversed] = await tx
-    .select({ id: ledgerEntry.id })
-    .from(ledgerEntry)
-    .where(
-      and(
-        eq(ledgerEntry.memberId, memberId),
-        eq(ledgerEntry.eventId, eventId),
-        eq(ledgerEntry.kind, "charge"),
-        guestId ? eq(ledgerEntry.guestId, guestId) : isNull(ledgerEntry.guestId),
-        notExists(
-          tx
-            .select({ id: reversal.id })
-            .from(reversal)
-            .where(eq(reversal.reversesEntryId, ledgerEntry.id)),
-        ),
-      ),
-    )
-    .orderBy(asc(ledgerEntry.createdAt), asc(ledgerEntry.id))
-    .limit(1);
-
-  if (unreversed) {
-    const ledger = createLedgerService({ db: tx, clock });
-    await ledger.reverse({
-      entryId: unreversed.id,
-      idempotencyKey: `capacity:${unreversed.id}`,
-    });
-  }
 }
 
 async function applyPromoted(
@@ -258,14 +220,26 @@ export async function changeEventCapacity(
           if (target.kind === "member") {
             const row = memberById.get(target.id);
             if (!row) continue;
+
+            await reverseMemberEventCharges(tx, clock, {
+              eventId: e.id,
+              memberId: row.memberId,
+              seatScope: { includeMember: true },
+              actorId: input.actor.id,
+              keyPrefix: "capacity",
+            });
+
             const [updated] = await tx
               .update(rsvp)
-              .set({ status: "waitlisted", confirmedAt: null })
+              .set({
+                status: "waitlisted",
+                confirmedAt: null,
+                activeChargeEntryId: null,
+                activeChargeReused: false,
+              })
               .where(eq(rsvp.id, row.id))
               .returning();
             if (!updated) continue;
-
-            await reverseUnreversedCharge(tx, clock, e.id, row.memberId, null);
 
             const activeGuests = guests.filter(
               (g) => g.rsvpId === row.id && isActive(g.status),
@@ -299,8 +273,17 @@ export async function changeEventCapacity(
             const host = memberById.get(g.rsvpId);
             if (!host) continue;
 
-            await tx.update(guest).set({ status: "waitlisted" }).where(eq(guest.id, g.id));
-            await reverseUnreversedCharge(tx, clock, e.id, host.memberId, g.id);
+            await reverseMemberEventCharges(tx, clock, {
+              eventId: e.id,
+              memberId: host.memberId,
+              guestId: g.id,
+              actorId: input.actor.id,
+              keyPrefix: "capacity",
+            });
+            await tx
+              .update(guest)
+              .set({ status: "waitlisted", activeChargeEntryId: null })
+              .where(eq(guest.id, g.id));
 
             await notify.notify({
               memberId: host.memberId,

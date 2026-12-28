@@ -7,6 +7,7 @@ import {
   clubSettings,
   event,
   ledgerEntry,
+  notification,
   receipt,
   receiptEntry,
   series,
@@ -28,6 +29,7 @@ import type { AppEnv } from "../types";
 import { closeEvent } from "./close";
 import { configureRsvpDeps } from "./deps";
 import eventchangeRoutes from "./eventchange";
+import organizerRoutes from "./organizer";
 import postcloseRoutes from "./postclose";
 import rsvpRoutes from "./routes";
 
@@ -48,6 +50,7 @@ describe("S14.1 commitment-safe edits (event + recurrence) & partially waived re
       .route("/", rsvpRoutes)
       .route("/", postcloseRoutes)
       .route("/", eventchangeRoutes)
+      .route("/", organizerRoutes)
       .route("/", termsRoutes);
 
   const send = async (
@@ -348,5 +351,181 @@ describe("S14.1 commitment-safe edits (event + recurrence) & partially waived re
     expect(closedRow?.status).toBe("closed");
     const entries = await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.eventId, ev.id));
     expect(entries.map((e) => e.amountSek)).toEqual([60]);
+  });
+
+  it("Draft-term edit after rsvpCloseAt does not close the draft event on either details or occurrence routes", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    await t.db.insert(term).values({
+      id: "term_draft",
+      name: "Autumn Draft",
+      startsOn: "2027-08-01",
+      endsOn: "2027-12-01",
+      status: "draft",
+    });
+    await t.db.insert(series).values({
+      id: "ser_draft",
+      termId: "term_draft",
+      name: "Draft Thu",
+      format: "Mixed Doubles",
+      weekday: 4,
+      startTime: "19:00",
+      durationMin: 90,
+      location: "Hall A",
+      capacity: 8,
+      passPrice: 1000,
+      adhocFee: 100,
+      maxGuestsDefault: 1,
+      rsvpCloseOffsetMin: 1440,
+      shareSlug: "ser-draft",
+      passCap: 8,
+    });
+    const draftEv = await createEvent(
+      { db: t.db, clock, publishOg: new FakePublishOg() },
+      {
+        seriesId: "ser_draft",
+        kind: "series",
+        createdBy: admin.id,
+        title: "Draft Night",
+        format: "Mixed Doubles",
+        startsAt: at(48),
+        endsAt: at(50),
+        rsvpCloseAt: at(24),
+        location: "Hall A",
+        capacity: 8,
+        adhocFee: 100,
+        maxGuestsPerMember: 1,
+        allocationMode: "tiered",
+        bookingPolicy: "v2",
+      },
+    );
+
+    clock.set(at(25));
+    const detailRes = await send("PATCH", `/events/${draftEv.id}/details`, admin.clerkUserId, {
+      body: { location: "Hall B" },
+    });
+    expect(detailRes.status).toBe(200);
+    const [afterDetail] = await t.db.select().from(event).where(eq(event.id, draftEv.id));
+    expect(afterDetail).toMatchObject({ status: "scheduled", closedProcessedAt: null });
+
+    const occRes = await send(
+      "PATCH",
+      `/series/ser_draft/occurrences/${draftEv.id}`,
+      admin.clerkUserId,
+      { body: { location: "Hall C" } },
+    );
+    expect(occRes.status).toBe(409);
+    expect(await occRes.json()).toEqual({ error: "event_closed" });
+    const [afterOcc] = await t.db.select().from(event).where(eq(event.id, draftEv.id));
+    expect(afterOcc).toMatchObject({ status: "scheduled", closedProcessedAt: null });
+  });
+
+  it("Mixed unwaived (Alice) and partially waived (Bob) charges on cancelEvent notify each accurately and audit reviewNeededCount; partial waiver on free-window lateCancelRsvp and organizerRemoveMember flag review", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const alice = await makeMember(t.db, { displayName: "Alice" });
+    const bob = await makeMember(t.db, { displayName: "Bob" });
+    const ev = await seedSeriesAndEvent(admin.id, { adhocFee: 85 });
+
+    await send("PUT", `/events/${ev.id}/rsvp`, alice.clerkUserId, { body: { guests: [] } });
+    await send("PUT", `/events/${ev.id}/rsvp`, bob.clerkUserId, { body: { guests: [] } });
+    clock.set(at(24));
+    await closeEvent(t.db, clock, ev.id);
+
+    const ledger = createLedgerService({ db: t.db, clock });
+    await ledger.adjust({
+      memberId: bob.id,
+      amountSek: -30,
+      reason: "waiver",
+      note: "Bob partial waiver",
+      actor: { ...admin, seriesIds: [] },
+      idempotencyKey: "bob-waive-30",
+    });
+
+    clock.set(at(25));
+    expect((await send("POST", `/events/${ev.id}/cancel`, admin.clerkUserId)).status).toBe(200);
+
+    expect(await ledger.balance(alice.id)).toBe(0);
+    expect(await ledger.balance(bob.id)).toBe(55);
+
+    const [aliceNote] = await t.db
+      .select()
+      .from(notification)
+      .where(and(eq(notification.memberId, alice.id), eq(notification.title, "Event cancelled")));
+    const [bobNote] = await t.db
+      .select()
+      .from(notification)
+      .where(and(eq(notification.memberId, bob.id), eq(notification.title, "Event cancelled")));
+    expect(aliceNote?.body).toBe(
+      "Thursday Mixed has been cancelled. Any charges have been reversed.",
+    );
+    expect(bobNote?.body).toBe(
+      "Thursday Mixed has been cancelled. Your partially waived charge is queued for admin review.",
+    );
+
+    const [cancelAudit] = await t.db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.action, "event.cancel"), eq(auditLog.entityId, ev.id)));
+    expect(JSON.parse(cancelAudit!.after ?? "{}")).toMatchObject({
+      status: "cancelled",
+      reversedCount: 1,
+      reviewNeededCount: 1,
+    });
+
+    // Partial waiver on free-window lateCancelRsvp and organizerRemoveMember.
+    clock.set(NOW);
+    const carol = await makeMember(t.db, { displayName: "Carol" });
+    const dave = await makeMember(t.db, { displayName: "Dave" });
+    const ev2 = await seedSeriesAndEvent(admin.id, {
+      adhocFee: 85,
+      startsAt: at(72),
+      endsAt: at(74),
+    });
+    await send("PUT", `/events/${ev2.id}/rsvp`, carol.clerkUserId, { body: { guests: [] } });
+    await send("PUT", `/events/${ev2.id}/rsvp`, dave.clerkUserId, { body: { guests: [] } });
+    clock.set(at(24));
+    await closeEvent(t.db, clock, ev2.id);
+
+    for (const [m, key] of [
+      [carol, "carol-w"],
+      [dave, "dave-w"],
+    ] as const) {
+      await ledger.adjust({
+        memberId: m.id,
+        amountSek: -20,
+        reason: "waiver",
+        note: "Partial waiver",
+        actor: { ...admin, seriesIds: [] },
+        idempotencyKey: key,
+      });
+    }
+
+    clock.set(at(25));
+    await send("PATCH", `/events/${ev2.id}/details`, admin.clerkUserId, {
+      body: { location: "Hall Y" },
+    });
+    clock.set(at(26));
+    expect(
+      (await send("POST", `/events/${ev2.id}/rsvp/late-cancel`, carol.clerkUserId, { body: {} }))
+        .status,
+    ).toBe(200);
+    expect(
+      (
+        await send("POST", `/events/${ev2.id}/roster/remove`, admin.clerkUserId, {
+          body: { memberId: dave.id },
+        })
+      ).status,
+    ).toBe(200);
+
+    expect(await ledger.balance(carol.id)).toBe(65);
+    expect(await ledger.balance(dave.id)).toBe(65);
+    const reviews = await t.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.action, "ledger.reversal_review_needed"));
+    const flaggedMembers = reviews.map(
+      (a) => (JSON.parse(a.after ?? "{}") as { memberId: string }).memberId,
+    );
+    expect(flaggedMembers).toContain(carol.id);
+    expect(flaggedMembers).toContain(dave.id);
   });
 });

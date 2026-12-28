@@ -245,7 +245,7 @@ export async function organizerAddMember(
         tier,
         null,
         `org-add:${e.id}:${target.id}:${String(now.getTime())}`,
-        { skipIfAlreadyCharged: true },
+        { skipIfAlreadyCharged: true, prepaid },
       );
       await afterSeatsFilled(tx, clock, e, 1);
     }
@@ -300,9 +300,6 @@ export async function organizerRemoveMember(
     const locked = await lockManageableEvent(tx, input.eventId, input.actor, now);
     if (!locked.ok) return locked;
     const e = locked.event;
-    if (e.status === "closed" && isUnsettledTotalEvent(e)) {
-      return { ok: false, error: "event_not_settled" } as const;
-    }
 
     const [row] = await tx
       .select()

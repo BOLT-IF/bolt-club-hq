@@ -93,7 +93,6 @@ export async function closeEventLocked(
 
   const effectiveRsvps: RsvpRow[] = [];
   if (e.kind === "series") {
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment -- PgTransaction satisfies Db here; isPrepaid receives tx directly.
     const prepaid = rsvpDeps().prepaid(tx);
     for (const r of activeRsvps) {
       if (r.tier === 1) {

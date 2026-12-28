@@ -4,6 +4,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { guest, ledgerEntry, rsvp } from "../../../db/schema";
 import type { Clock } from "../core/clock";
 import type { Tx } from "../core/db/client";
+import type { PrepaidPort } from "../core/ports";
 import { createLedgerService } from "../ledger/service";
 import { createNotifyPort } from "../notifications/notify";
 import { rsvpDeps } from "./deps";
@@ -166,7 +167,7 @@ export async function chargeConfirmedCandidate(
   tier: number,
   guestId: string | null,
   keySuffix: string,
-  options: { skipIfAlreadyCharged?: boolean } = {},
+  options: { skipIfAlreadyCharged?: boolean; prepaid?: PrepaidPort } = {},
 ): Promise<{ entryId: string | null; reused: boolean }> {
   const isV2 = resolveEventBookingPolicy(e) === "v2";
   if (isV2 && isUnsettledTotalEvent(e)) return { entryId: null, reused: false };
@@ -175,8 +176,8 @@ export async function chargeConfirmedCandidate(
 
   if (!guestId && e.kind === "series") {
     if (isV2) {
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment -- PgTransaction satisfies Db here; isPrepaid receives tx directly.
-      const covered = await rsvpDeps().prepaid(tx).isPrepaid({ memberId, eventId: e.id, tx });
+      const prepaid = options.prepaid ?? rsvpDeps().prepaid(tx);
+      const covered = await prepaid.isPrepaid({ memberId, eventId: e.id, tx });
       if (covered) return { entryId: null, reused: false };
     } else if (tier === 1) {
       return { entryId: null, reused: false };

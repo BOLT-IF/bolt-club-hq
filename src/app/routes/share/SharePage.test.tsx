@@ -253,8 +253,8 @@ describe("ShareEventPage (S7.1)", () => {
       </ToastProvider>,
     );
     expect(await screen.findByRole("heading", { name: "Competitive Doubles" })).toBeTruthy();
-    expect(screen.getByText(/85 kr drop-in/i)).toBeTruthy();
-    expect(screen.getByText(/closes/i)).toBeTruthy();
+    expect(screen.getAllByText(/85 kr drop-in/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/closes/i).length).toBeGreaterThanOrEqual(1);
     expect(calls.some((c) => c.method === "PUT")).toBe(false);
     expect(peekIntent()).toBeNull();
   });

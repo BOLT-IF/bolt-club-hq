@@ -879,9 +879,7 @@ describe("post-close RSVP, cancel, promotion, refill (S4.4a)", () => {
         },
       });
       expect(res.status).toBe(409);
-      expect(
-        await res.json<{ error: string; reason: string; actualStatus: string }>(),
-      ).toEqual({
+      expect(await res.json<{ error: string; reason: string; actualStatus: string }>()).toEqual({
         error: "stale_action",
         reason: "status_changed",
         actualStatus: "confirmed",

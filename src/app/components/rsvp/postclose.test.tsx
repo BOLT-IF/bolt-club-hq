@@ -98,7 +98,7 @@ describe("PostCloseRsvpPanel (S4.4a)", () => {
         <Slot name="RsvpSlot" event={closedEvent()} viewer={viewer} />
       </ToastProvider>,
     );
-    expect(await screen.findByRole("button", { name: "Join late" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Join" })).toBeTruthy();
   });
 
   it("shows the host each saved guest's status after close", async () => {
@@ -194,7 +194,7 @@ describe("PostCloseRsvpPanel (S4.4a)", () => {
         <Slot name="RsvpSlot" event={closedEvent({ allocationMode: "tiered" })} viewer={viewer} />
       </ToastProvider>,
     );
-    expect(await screen.findByRole("button", { name: "Late cancel" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Late Cancel" })).toBeTruthy();
     expect(container.querySelectorAll(".bcq-rsvp")).toHaveLength(1);
     expect(calls.some((c) => c.path === "/events/evt_1/rsvp")).toBe(false);
 
@@ -209,7 +209,7 @@ describe("PostCloseRsvpPanel (S4.4a)", () => {
         />
       </ToastProvider>,
     );
-    expect(await screen.findByRole("button", { name: "Late cancel" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Late Cancel" })).toBeTruthy();
     expect(c2.querySelectorAll(".bcq-rsvp")).toHaveLength(1);
     expect(calls2.some((c) => c.path === "/events/evt_1/rsvp")).toBe(false);
   });

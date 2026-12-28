@@ -148,7 +148,7 @@ describe("AttendanceHistoryPage (/history, S8.2)", () => {
     });
 
     expect(screen.getByText("Thursday XD")).toBeTruthy();
-    expect(screen.getByText("1 No Show")).toBeTruthy();
+    expect(screen.getByText("1 Late Cancelled · 1 No Show")).toBeTruthy();
     expect(screen.getByText("Spot Refilled")).toBeTruthy();
     expect(screen.getByText("No Show")).toBeTruthy();
     expect(screen.getByText("Late-cancelled, spot refilled — charge reversed.")).toBeTruthy();

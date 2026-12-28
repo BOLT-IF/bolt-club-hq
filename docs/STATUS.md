@@ -34,6 +34,7 @@ A five-iteration whitebox deep-dive ([`docs/qa/WHITEBOX-PLAN-v2.md`](./qa/WHITEB
 | Integration & QA | Chore follow-up wiring (#55, #75), S11.2 member import (#58), S11.1 club-week scenarios (#74), S11.3 launch checklist (#73) | merged |
 | Split-total-cost one-offs | E13 (`S13.0`–`S13.4`): `adhoc_fee_mode` (`per_person` \| `total`), `settled_share_sek`, close/refill/post-close billing, UI + E2E (`0014_event_fee_mode.sql`) | implemented |
 | Receipts (Kvitto) | E12 (`S12.0`–`S12.9` + hardening + PDF layout `v2`): contract (`0013_receipts.sql`, `0015_receipts_hardening.sql`), pure domain, club settings, client-side PDF engine (`v1` & `v2`), UI kit, worker API, member/admin/bulk+ZIP screens, E2E + docs | merged (`FLAG_RECEIPTS` `"on"` in prod) |
+| Paid booking rules (Release A) | E14 (`S14.0`–`S14.4`): `booking_policy` (`legacy` \| `v2`), `0016_booking_v2_contracts.sql`, allocation/money/pass invariants, paid waitlist offers & `booking_action` recovery, captain roster approvals/removals/capacity previews, single authoritative `RsvpPanel`, non-mutating paid shortcuts, `Late Cancelled` privacy & History counts | `S14.0`–`S14.3` merged; `S14.4` in PR (`FLAG_BOOKING_V2` `"off"` until Gate A) |
 
 ### Post-story enhancements & polish (`#76`–`#93`, all on `main`)
 

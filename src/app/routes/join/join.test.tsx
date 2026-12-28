@@ -160,7 +160,7 @@ describe("join flow", () => {
       "bcq.join-rsvp-intent",
       JSON.stringify({ eventSlug: "paid-evt", idempotencyKey: "k-paid", savedAt: Date.now() }),
     );
-    const calls = renderAt("/join", (method, path) => {
+    const calls = renderAt("/join", (_method, path) => {
       if (path === "/me") return json(200, active);
       if (path === "/events/by-slug/paid-evt")
         return json(200, {

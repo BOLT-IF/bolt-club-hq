@@ -113,8 +113,6 @@ describe("notification settings", () => {
   it("S14.4: notes that spot offers remain visible and claimable in the event even if push is off", async () => {
     stubApi(initial({ globalMute: true }));
     renderPage();
-    expect(
-      await screen.findByText(/spot offers always appear inside the event/i),
-    ).toBeTruthy();
+    expect(await screen.findByText(/spot offers always appear inside the event/i)).toBeTruthy();
   });
 });

@@ -149,7 +149,7 @@ export function JoinPage() {
 
 function Welcome({ rsvp }: { readonly rsvp: CompleteResult }) {
   const eventHref =
-    rsvp.kind === "done" || rsvp.kind === "dropped"
+    rsvp.kind === "done" || rsvp.kind === "open_event" || rsvp.kind === "dropped"
       ? `/events/${encodeURIComponent(rsvp.eventSlug)}`
       : null;
   return (
@@ -159,6 +159,9 @@ function Welcome({ rsvp }: { readonly rsvp: CompleteResult }) {
       </h1>
       <p>Your membership is approved. Welcome to BOLT IF.</p>
       {rsvp.kind === "done" ? <p role="status">Your RSVP has been sent.</p> : null}
+      {rsvp.kind === "open_event" ? (
+        <p role="status">Open the event to see the fee and deadline before confirming your spot.</p>
+      ) : null}
       {rsvp.kind === "dropped" ? (
         <p role="status">We couldn&apos;t send your saved RSVP: RSVPs may have closed.</p>
       ) : null}

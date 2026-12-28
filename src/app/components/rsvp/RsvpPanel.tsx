@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
-import { ApiError } from "../../api/client";
+import { ApiError, apiFetch, isFinalRefusal, newIdempotencyKey } from "../../api/client";
 import type { EventDetail } from "../../api/events";
+import { formatRsvpAt } from "../../routes/events/format";
 import type { SlotProps } from "../../routes/events/slots";
 import { noteRsvpSaved } from "../install";
 import {
@@ -17,9 +18,14 @@ import {
 import {
   cancelRsvp,
   declineRsvp,
-  getMyRsvp,
-  isClosedAndEditable,
+  getMyRsvpState,
+  getPostCloseState,
+  isPaidClubEvent,
+  notifyRsvpUpdated,
   putRsvp,
+  RSVP_UPDATED_EVENT,
+  type PostCloseRsvpState,
+  type RsvpGuestView,
   type RsvpStatus,
   type RsvpView,
 } from "./api";
@@ -29,178 +35,710 @@ const LABEL: Record<RsvpStatus, string> = {
   requested: "Requested",
   confirmed: "Confirmed",
   waitlisted: "Waitlisted",
-  offered: "Spot offered",
+  offered: "Spot Offered",
   cancelled: "Cancelled",
-  late_cancelled: "Cancelled",
+  late_cancelled: "Late Cancelled",
   declined: "Not Going",
 };
+
 const TONE: Record<RsvpStatus, StatusTone> = {
   requested: "info",
   confirmed: "success",
   waitlisted: "warning",
-  offered: "info",
+  offered: "warning",
   cancelled: "neutral",
   late_cancelled: "neutral",
   declined: "neutral",
 };
-const HINT: Partial<Record<RsvpStatus, string>> = {
-  requested: "You'll hear when RSVPs close whether you got a spot.",
-  confirmed: "You're in.",
-  waitlisted: "You're on the waitlist. We'll tell you if a spot opens.",
-  declined: "You're marked as not going and won't get reminders for this event.",
-};
+
 const ERRORS: Record<string, string> = {
   rsvp_closed: "RSVPs for this event have closed.",
+  rsvp_not_closed: "RSVPs have not closed yet.",
+  rsvp_cutoff_frozen: "Late RSVPs are closed for this session.",
+  event_ended: "This event has already started.",
+  event_not_settled: "The split price is not settled yet.",
   guest_limit: "That's more guests than this event allows.",
   invalid_body: "Please check the guest names.",
-  idempotency_key_in_progress: "Still saving your last change. Try again in a moment.",
+  no_active_rsvp: "You don't have an active RSVP to cancel.",
+  host_not_confirmed: "You must be confirmed before claiming a spot for your guest.",
+  no_seat: "Spot taken. You’re still waiting. No new charge.",
+  not_offered: "Spot taken. You’re still waiting. No new charge.",
+  idempotency_key_in_progress: "Checking your booking…",
 };
 
-const isActive = (r: RsvpView | null): r is RsvpView =>
-  r !== null &&
-  r.status !== "cancelled" &&
-  r.status !== "late_cancelled" &&
-  r.status !== "declined";
+const isActiveStatus = (s: RsvpStatus): boolean =>
+  s !== "cancelled" && s !== "late_cancelled" && s !== "declined";
 
-/** Before close only (S4.2). The server is the authority; this only hides controls. */
-function isOpen(e: EventDetail): boolean {
-  return e.status === "scheduled" && !e.readOnly && new Date(e.rsvpCloseAt).getTime() > Date.now();
+const isActive = (r: RsvpView | null): r is RsvpView => r !== null && isActiveStatus(r.status);
+
+type Phase = "pre_close" | "post_close" | "ended";
+
+function computePhase(e: EventDetail, nowMs: number): Phase {
+  const startsMs = Date.parse(e.startsAt);
+  const closeMs = Date.parse(e.rsvpCloseAt);
+  if (
+    e.readOnly ||
+    e.status === "cancelled" ||
+    e.status === "completed" ||
+    (Number.isFinite(startsMs) && startsMs <= nowMs)
+  ) {
+    return "ended";
+  }
+  if (e.status === "closed" || (Number.isFinite(closeMs) && closeMs <= nowMs)) {
+    return "post_close";
+  }
+  return "pre_close";
+}
+
+function errorCodeOf(error: unknown): string | undefined {
+  if (!(error instanceof ApiError)) return undefined;
+  const code = (error.body as { error?: unknown } | null)?.error;
+  return typeof code === "string" ? code : undefined;
 }
 
 function errorText(error: unknown): string {
-  if (error instanceof ApiError) {
-    const code = (error.body as { error?: string } | null)?.error;
-    if (code && ERRORS[code]) return ERRORS[code];
-  }
+  const code = errorCodeOf(error);
+  if (code && ERRORS[code]) return ERRORS[code];
   return "We couldn't save your RSVP. Please try again.";
+}
+
+function isUncertainError(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return true;
+  if (error.status >= 500) return true;
+  return errorCodeOf(error) === "idempotency_key_in_progress";
+}
+
+function formatContactList(names: readonly string[] | undefined): string {
+  if (!names || names.length === 0) return "a club admin";
+  return new Intl.ListFormat("en", { style: "long", type: "disjunction" }).format(names);
+}
+
+function joinList(items: readonly string[]): string {
+  return new Intl.ListFormat("en", { style: "long", type: "conjunction" }).format(items);
+}
+
+function guestDisplayLabel(
+  guest: Pick<RsvpGuestView, "name">,
+  index: number,
+  nameCounts: ReadonlyMap<string, number>,
+): string {
+  const trimmed = guest.name.trim();
+  const lower = trimmed.toLowerCase();
+  if (!trimmed || lower === "guest") return `Guest ${String(index + 1)}`;
+  if ((nameCounts.get(lower) ?? 0) > 1) return `Guest ${String(index + 1)} · ${trimmed}`;
+  return trimmed;
+}
+
+function buildGuestNameCounts(guests: readonly RsvpGuestView[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const g of guests) {
+    const key = g.name.trim().toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function seatFeeFromEvent(event: EventDetail): number {
+  return event.adhocFeeMode === "total" ? (event.settledShareSek ?? 0) : event.adhocFee;
+}
+
+function buildLateCancelDescription(params: {
+  event: EventDetail;
+  policy: "legacy" | "v2";
+  rsvp: RsvpView;
+  activeGuests: ReadonlyArray<{ readonly guest: RsvpGuestView; readonly label: string }>;
+  targetGuest: { readonly guest: RsvpGuestView; readonly label: string } | null;
+  coveredByPass: boolean;
+  memberFeeSek: number;
+  guestFeeSek: number;
+  inFreeCancelWindow: boolean;
+  freeCancelUntil: string | null;
+}): string {
+  const {
+    event,
+    policy,
+    rsvp,
+    activeGuests,
+    targetGuest,
+    coveredByPass,
+    memberFeeSek,
+    guestFeeSek,
+    inFreeCancelWindow,
+    freeCancelUntil,
+  } = params;
+
+  const isPaid = event.kind !== "member_oneoff" && event.adhocFee > 0;
+  const memberCovered = coveredByPass || rsvp.tier === 1;
+
+  if (inFreeCancelWindow) {
+    const until = freeCancelUntil ? ` until ${formatRsvpAt(freeCancelUntil)}` : "";
+    if (targetGuest) {
+      return `Free cancellation is open${until} due to an event change. Any charge for ${targetGuest.label} will be reversed.`;
+    }
+    const guestNote = activeGuests.length > 0 ? " Your guests will also be cancelled." : "";
+    return `Free cancellation is open${until} due to an event change. Any charge for this booking will be reversed.${guestNote}`;
+  }
+
+  if (policy === "legacy") {
+    const base = isPaid
+      ? `Your ${String(memberFeeSek)} kr charge stands unless your spot is refilled.`
+      : "Your spot will be given to the next person.";
+    if (targetGuest) return `Cancel ${targetGuest.label}? ${base}`;
+    return activeGuests.length > 0 ? `${base} Your guests will also be cancelled.` : base;
+  }
+
+  if (targetGuest) {
+    if (isPaid && guestFeeSek > 0) {
+      return `${targetGuest.label} will be marked Late Cancelled. ${targetGuest.label}’s ${String(guestFeeSek)} kr charge stays. Cancelling gives another player a chance to join.`;
+    }
+    return `${targetGuest.label} will be marked Late Cancelled. Cancelling gives another player a chance to join.`;
+  }
+
+  const confirmedGuests = activeGuests.filter((g) => g.guest.status === "confirmed");
+  const waitingGuests = activeGuests.filter((g) => g.guest.status !== "confirmed");
+
+  if (confirmedGuests.length === 0 && waitingGuests.length === 0) {
+    if (memberCovered || !isPaid || memberFeeSek <= 0) {
+      return "This will be marked Late Cancelled. Cancelling gives another player a chance to join.";
+    }
+    return `Your ${String(memberFeeSek)} kr charge stays even if someone takes your spot. Cancelling gives another player a chance to join.`;
+  }
+
+  const parts: string[] = [];
+  const latePeople = ["You", ...confirmedGuests.map((g) => g.label)];
+  parts.push(`${joinList(latePeople)} will be marked Late Cancelled.`);
+
+  if (isPaid) {
+    const chargeClauses: string[] = [];
+    if (!memberCovered && memberFeeSek > 0) {
+      chargeClauses.push(`Your ${String(memberFeeSek)} kr charge`);
+    }
+    if (guestFeeSek > 0) {
+      for (const g of confirmedGuests) {
+        chargeClauses.push(`${g.label}’s ${String(guestFeeSek)} kr charge`);
+      }
+    }
+    const firstCharge = chargeClauses[0];
+    if (chargeClauses.length === 1 && firstCharge !== undefined) {
+      parts.push(`${firstCharge} stays.`);
+    } else if (chargeClauses.length > 1) {
+      parts.push(`${joinList(chargeClauses)} stay.`);
+    }
+  }
+
+  if (waitingGuests.length > 0) {
+    parts.push(`${joinList(waitingGuests.map((g) => g.label))} will leave the waitlist.`);
+  }
+
+  return parts.join(" ");
+}
+
+interface PendingRetry {
+  readonly idempotencyKey: string;
+  readonly kind: "claim" | "late_put" | "late_cancel" | "pre_put" | "pre_cancel" | "decline";
+  readonly execute: (key: string) => Promise<RsvpView>;
+  readonly successMessage: string;
+  readonly isClaim?: boolean;
 }
 
 type Load = "loading" | "hidden" | "error" | "ready";
 
-/** RSVP panel for the event page (`RsvpSlot`): status, guest stepper, RSVP and cancel. */
+/**
+ * Single authoritative RSVP & Claim card (`RsvpSlot`, S14.4 / A02, A12).
+ * Owns pre-close, post-close, waitlist, offered, lost-claim, late-cancel,
+ * returned, expired, and uncertain-network recovery states in one place.
+ */
 export function RsvpPanel({ event }: SlotProps) {
   const toast = useToast();
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const serverOffsetRef = useRef(0);
+  const phase = computePhase(event, nowMs);
+
   const [load, setLoad] = useState<Load>("loading");
   const [rsvp, setRsvp] = useState<RsvpView | null>(null);
+  const [coveredByPassPre, setCoveredByPassPre] = useState(false);
+  const [postClose, setPostClose] = useState<PostCloseRsvpState | null>(null);
   const [names, setNames] = useState<string[]>([]);
   const [draftNames, setDraftNames] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [updateOpen, setUpdateOpen] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [guestCancelTarget, setGuestCancelTarget] = useState<{
+    readonly guest: RsvpGuestView;
+    readonly label: string;
+  } | null>(null);
+  const [liveStatus, setLiveStatus] = useState<{
+    readonly text: string;
+    readonly tone: "success" | "info" | "warn";
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sheetError, setSheetError] = useState<string | null>(null);
+  const [uncertain, setUncertain] = useState<PendingRetry | null>(null);
+
   const headingId = useId();
   const updateFormId = useId();
   const quickHandledRef = useRef(false);
+  const reqSeqRef = useRef(0);
+  const actionKeyRef = useRef<string>(newIdempotencyKey());
+  const busyRef = useRef(false);
 
-  const apply = (next: RsvpView | null) => {
-    setRsvp(next);
-    setNames(isActive(next) ? next.guests.map((g) => g.name) : []);
-  };
+  const applyPreClose = useCallback(
+    (next: RsvpView | null, covered: boolean, serverNow?: string) => {
+      setRsvp(next);
+      setCoveredByPassPre(covered);
+      setNames(isActive(next) ? next.guests.map((g) => g.name) : []);
+      if (serverNow) {
+        const parsed = Date.parse(serverNow);
+        if (Number.isFinite(parsed)) {
+          serverOffsetRef.current = parsed - Date.now();
+          setNowMs(parsed);
+        }
+      }
+    },
+    [],
+  );
 
-  const closedEditable = isClosedAndEditable(event);
+  const applyPostClose = useCallback((next: PostCloseRsvpState) => {
+    setPostClose(next);
+    setRsvp(next.rsvp);
+    setNames(isActive(next.rsvp) ? next.rsvp.guests.map((g) => g.name) : []);
+    if (next.serverNow) {
+      const parsed = Date.parse(next.serverNow);
+      if (Number.isFinite(parsed)) {
+        serverOffsetRef.current = parsed - Date.now();
+        setNowMs(parsed);
+      }
+    }
+  }, []);
 
+  const refreshAuthoritative = useCallback(
+    async (targetPhase: Phase = phase) => {
+      const seq = ++reqSeqRef.current;
+      if (targetPhase === "pre_close") {
+        const pre = await getMyRsvpState(event.id);
+        if (reqSeqRef.current !== seq) return;
+        applyPreClose(pre.rsvp, pre.coveredByPass, pre.serverNow);
+        setLoad("ready");
+      } else {
+        const pc = await getPostCloseState(event.id);
+        if (reqSeqRef.current !== seq) return;
+        applyPostClose(pc);
+        setLoad("ready");
+      }
+    },
+    [applyPostClose, applyPreClose, event.id, phase],
+  );
+
+  // Initial load & phase-change load
   useEffect(() => {
-    if (closedEditable) return;
     let cancelled = false;
     const isCancelled = () => cancelled;
-    getMyRsvp(event.id)
-      .then(async (data) => {
-        if (isCancelled()) return;
-        const params = new URLSearchParams(window.location.search);
-        const quick = params.get("quickRsvp");
-        if (
-          !quickHandledRef.current &&
-          (quick === "going" || quick === "decline") &&
-          isOpen(event)
-        ) {
-          quickHandledRef.current = true;
-          params.delete("quickRsvp");
-          const qs = params.toString();
-          window.history.replaceState(
-            null,
-            "",
-            `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`,
-          );
-          try {
-            if (quick === "going" && !isActive(data)) {
-              const saved = await putRsvp(event.id, []);
-              if (isCancelled()) return;
-              apply(saved);
-              noteRsvpSaved();
-              setLoad("ready");
-              return;
+    const seq = ++reqSeqRef.current;
+
+    if (phase === "pre_close") {
+      getMyRsvpState(event.id)
+        .then(async (state) => {
+          if (isCancelled() || reqSeqRef.current !== seq) return;
+          const params = new URLSearchParams(window.location.search);
+          const quick = params.get("quickRsvp");
+          if (!quickHandledRef.current && (quick === "going" || quick === "decline")) {
+            quickHandledRef.current = true;
+            params.delete("quickRsvp");
+            const qs = params.toString();
+            window.history.replaceState(
+              null,
+              "",
+              `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`,
+            );
+            // A02: Paid shortcuts never mutate bookings; route cleanly into the event.
+            if (!isPaidClubEvent(event)) {
+              try {
+                if (quick === "going" && !isActive(state.rsvp)) {
+                  const saved = await putRsvp(event.id, [], newIdempotencyKey(), headingId);
+                  if (isCancelled()) return;
+                  applyPreClose(saved, state.coveredByPass, state.serverNow);
+                  noteRsvpSaved();
+                  setLoad("ready");
+                  return;
+                }
+                if (quick === "decline" && state.rsvp?.status !== "declined") {
+                  const saved = await declineRsvp(event.id, newIdempotencyKey(), headingId);
+                  if (isCancelled()) return;
+                  applyPreClose(saved, state.coveredByPass, state.serverNow);
+                  setLoad("ready");
+                  return;
+                }
+              } catch (quickErr: unknown) {
+                if (isCancelled()) return;
+                applyPreClose(state.rsvp, state.coveredByPass, state.serverNow);
+                setError(errorText(quickErr));
+                setLoad("ready");
+                return;
+              }
             }
-            if (quick === "decline" && data?.status !== "declined") {
-              const saved = await declineRsvp(event.id);
-              if (isCancelled()) return;
-              apply(saved);
-              setLoad("ready");
-              return;
-            }
-          } catch (quickErr: unknown) {
-            if (isCancelled()) return;
-            apply(data);
-            setError(errorText(quickErr));
-            setLoad("ready");
-            return;
           }
-        }
-        apply(data);
-        setLoad("ready");
-      })
-      .catch((err: unknown) => {
-        if (isCancelled()) return;
-        const status = err instanceof ApiError ? err.status : 0;
-        // Pending, inactive and signed-out viewers cannot RSVP; the page explains why elsewhere.
-        setLoad(status === 401 || status === 403 ? "hidden" : "error");
-      });
+          applyPreClose(state.rsvp, state.coveredByPass, state.serverNow);
+          setLoad("ready");
+        })
+        .catch((err: unknown) => {
+          if (isCancelled() || reqSeqRef.current !== seq) return;
+          const status = err instanceof ApiError ? err.status : 0;
+          setLoad(status === 401 || status === 403 ? "hidden" : "error");
+        });
+    } else {
+      // Strip ?quickRsvp= on closed/ended paid events too without mutating.
+      const params = new URLSearchParams(window.location.search);
+      if (!quickHandledRef.current && params.has("quickRsvp")) {
+        quickHandledRef.current = true;
+        params.delete("quickRsvp");
+        const qs = params.toString();
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`,
+        );
+      }
+      getPostCloseState(event.id)
+        .then((pc) => {
+          if (isCancelled() || reqSeqRef.current !== seq) return;
+          applyPostClose(pc);
+          setLoad("ready");
+        })
+        .catch((err: unknown) => {
+          if (isCancelled() || reqSeqRef.current !== seq) return;
+          const status = err instanceof ApiError ? err.status : 0;
+          setLoad(status === 401 || status === 403 ? "hidden" : "error");
+        });
+    }
+
     return () => {
       cancelled = true;
     };
-  }, [closedEditable, event]);
+  }, [applyPostClose, applyPreClose, event, headingId, phase]);
 
-  if (closedEditable || load === "hidden") return null;
-  if (load === "loading") return <Skeleton lines={2} label="Loading your RSVP" />;
+  // Refresh when returning to foreground, regaining focus/network, or when another panel updates.
+  useEffect(() => {
+    const onUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<{ eventId?: string; sourceId?: string } | undefined>).detail;
+      if ((!detail?.eventId || detail.eventId === event.id) && detail?.sourceId !== headingId) {
+        void refreshAuthoritative().catch(() => {});
+      }
+    };
+    const onForeground = () => {
+      if (document.visibilityState === "visible") {
+        setNowMs(Date.now() + serverOffsetRef.current);
+        void refreshAuthoritative().catch(() => {});
+      }
+    };
+    const onFocusOrOnline = () => {
+      setNowMs(Date.now() + serverOffsetRef.current);
+      void refreshAuthoritative().catch(() => {});
+    };
 
-  const run = async (action: () => Promise<RsvpView>) => {
+    window.addEventListener(RSVP_UPDATED_EVENT, onUpdated);
+    document.addEventListener("visibilitychange", onForeground);
+    window.addEventListener("focus", onFocusOrOnline);
+    window.addEventListener("online", onFocusOrOnline);
+    return () => {
+      window.removeEventListener(RSVP_UPDATED_EVENT, onUpdated);
+      document.removeEventListener("visibilitychange", onForeground);
+      window.removeEventListener("focus", onFocusOrOnline);
+      window.removeEventListener("online", onFocusOrOnline);
+    };
+  }, [event.id, headingId, refreshAuthoritative]);
+
+  // Deadline-crossing timers (rsvpCloseAt -> post_close, startsAt -> ended/expired).
+  useEffect(() => {
+    const now = Date.now() + serverOffsetRef.current;
+    const candidates = [Date.parse(event.rsvpCloseAt), Date.parse(event.startsAt)]
+      .filter((ms) => Number.isFinite(ms) && ms > now)
+      .map((ms) => ms - now);
+    if (candidates.length === 0) return;
+    const nextDelay = Math.min(...candidates, 24 * 60 * 60 * 1000) + 50;
+    const timer = window.setTimeout(() => {
+      setNowMs(Date.now() + serverOffsetRef.current);
+      void refreshAuthoritative().catch(() => {});
+    }, nextDelay);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [event.rsvpCloseAt, event.startsAt, nowMs, refreshAuthoritative]);
+
+  const executeMutation = async (pending: PendingRetry, isRetry = false) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
+    if (!isRetry) setLiveStatus(null);
+
     try {
-      apply(await action());
-    } catch (err) {
+      const saved = await pending.execute(pending.idempotencyKey);
+      actionKeyRef.current = newIdempotencyKey();
+      setUncertain(null);
+      setRsvp(saved);
+      setNames(isActive(saved) ? saved.guests.map((g) => g.name) : []);
+      if (pending.kind === "pre_put") noteRsvpSaved();
+      if (pending.successMessage) {
+        setLiveStatus({ text: pending.successMessage, tone: "success" });
+      }
+      notifyRsvpUpdated(event.id, headingId);
+      if (phase !== "pre_close" && !isRetry) {
+        await refreshAuthoritative(phase).catch(() => {});
+      }
+    } catch (err: unknown) {
+      if (isUncertainError(err)) {
+        setUncertain(pending);
+        setLiveStatus({ text: "Checking your booking…", tone: "info" });
+        return;
+      }
+
+      if (isFinalRefusal(err)) {
+        actionKeyRef.current = newIdempotencyKey();
+      }
+      setUncertain(null);
+      const code = errorCodeOf(err);
+      const body =
+        err instanceof ApiError
+          ? (err.body as { reason?: string; actualFeeSek?: number | null } | null)
+          : null;
+
+      if (code === "stale_action" || code === "no_seat" || code === "not_offered") {
+        await refreshAuthoritative(phase).catch(() => {});
+        if (
+          pending.isClaim &&
+          (code === "no_seat" ||
+            code === "not_offered" ||
+            body?.reason === "offer_invalid" ||
+            body?.reason === "no_seat")
+        ) {
+          setLiveStatus({
+            text: "Spot taken. You’re still waiting. No new charge.",
+            tone: "warn",
+          });
+        } else if (body?.reason === "price_changed") {
+          const feeLabel =
+            body.actualFeeSek !== null && body.actualFeeSek !== undefined
+              ? `${String(body.actualFeeSek)} kr`
+              : "a new amount";
+          setLiveStatus({
+            text: `The fee changed to ${feeLabel}. Review and try again.`,
+            tone: "warn",
+          });
+        } else if (body?.reason === "queue_exists") {
+          setLiveStatus({
+            text: "Someone is on the waitlist. You can join the waitlist instead.",
+            tone: "warn",
+          });
+        } else {
+          setLiveStatus({
+            text: "Your booking changed. Review the updated status.",
+            tone: "warn",
+          });
+        }
+        return;
+      }
+
+      if (code === "refresh_required") {
+        setError("Please refresh this page to continue under the updated booking rules.");
+        return;
+      }
+
       setError(errorText(err));
+      if (phase !== "pre_close") {
+        await refreshAuthoritative(phase).catch(() => {});
+      }
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
 
-  const open = isOpen(event);
+  const startAction = (spec: Omit<PendingRetry, "idempotencyKey">) => {
+    const key = actionKeyRef.current;
+    void executeMutation({ ...spec, idempotencyKey: key }, false);
+  };
+
+  if (load === "hidden") return null;
+  if (load === "loading") return <Skeleton lines={2} label="Loading your RSVP" />;
+
+  const policy = postClose?.bookingPolicy ?? event.bookingPolicy ?? "legacy";
+  const isV2 = policy === "v2";
+  const isPaid = isPaidClubEvent(event);
   const active = isActive(rsvp);
   const declined = rsvp !== null && rsvp.status === "declined";
   const maxGuests = event.maxGuestsPerMember;
   const confirmedGuests = rsvp?.guests.filter((g) => g.status === "confirmed").length ?? 0;
-  const statusHint =
-    rsvp?.status === "confirmed" && confirmedGuests > 0
-      ? `You're in (${String(confirmedGuests)} ${confirmedGuests === 1 ? "guest" : "guests"}).`
-      : rsvp
-        ? HINT[rsvp.status]
-        : undefined;
+
+  const activeGuestsWithLabels = (() => {
+    if (!active) return [];
+    const counts = buildGuestNameCounts(rsvp.guests);
+    return rsvp.guests.map((guest, index) => ({
+      guest,
+      label: guestDisplayLabel(guest, index, counts),
+    }));
+  })();
+
+  const seatFeeSek = postClose?.seatFeeSek ?? seatFeeFromEvent(event);
+  const unitFeeSek = postClose?.unitFeeSek ?? seatFeeSek;
+  const guestUnitFeeSek = postClose?.guestUnitFeeSek ?? seatFeeSek;
+  const coveredByPass =
+    phase === "pre_close" ? coveredByPassPre : (postClose?.coveredByPass ?? rsvp?.tier === 1);
+  const hasRetainedCharge = postClose?.hasRetainedCharge === true;
+  const inFreeCancelWindow = postClose?.inFreeCancelWindow === true;
+  const freeCancelUntil = postClose?.freeCancelUntil ?? null;
+  const showReturnedNote =
+    isV2 &&
+    hasRetainedCharge &&
+    rsvp !== null &&
+    Boolean(rsvp.firstLateCancelledAt) &&
+    seatFeeSek > 0;
 
   const resizeNames = (current: string[], nextCount: number) =>
     nextCount > current.length
       ? [...current, ...Array<string>(nextCount - current.length).fill("")]
       : current.slice(0, nextCount);
 
+  const preCloseFeeHint = () => {
+    if (event.adhocFeeMode === "total" && event.kind !== "member_oneoff") {
+      return "Your share is set when RSVPs close.";
+    }
+    if (!isPaid) return "Free event.";
+    if (coveredByPass) return "Covered by season pass (0 kr).";
+    const closeTime = formatRsvpAt(event.rsvpCloseAt);
+    if (rsvp?.status === "requested") {
+      return `${String(seatFeeSek)} kr drop-in if confirmed. Confirmed when RSVPs close${closeTime ? ` (${closeTime})` : ""}.`;
+    }
+    return `${String(seatFeeSek)} kr drop-in${closeTime ? ` · Closes ${closeTime}` : ""}`;
+  };
+
+  const offerText = () => {
+    if (coveredByPass) {
+      return "A spot opened. Covered by your season pass — no extra charge.";
+    }
+    if (showReturnedNote) {
+      return `Your original ${String(seatFeeSek)} kr charge still applies. No new charge.`;
+    }
+    if (isPaid && unitFeeSek > 0) {
+      return `A spot opened. Claiming charges ${String(unitFeeSek)} kr.`;
+    }
+    return "A spot opened — first to claim gets it.";
+  };
+
+  const postCloseCancelCall = (opts: {
+    guestId?: string;
+    action: "leave" | "late_cancel";
+    expectedStatus: RsvpStatus;
+    key: string;
+  }) =>
+    apiFetch<{ rsvp: RsvpView }>(`/events/${encodeURIComponent(event.id)}/rsvp/late-cancel`, {
+      method: "POST",
+      body: isV2
+        ? {
+            ...(opts.guestId ? { guestId: opts.guestId } : {}),
+            action: opts.action,
+            expectedStatus: opts.expectedStatus,
+          }
+        : opts.guestId
+          ? { guestId: opts.guestId }
+          : {},
+      idempotencyKey: opts.key,
+    }).then((res) => res.rsvp);
+
+  const postClosePutCall = (opts: {
+    guests: readonly string[];
+    action: "join" | "waitlist_join" | "guest_edit";
+    key: string;
+  }) =>
+    apiFetch<{ rsvp: RsvpView }>(`/events/${encodeURIComponent(event.id)}/rsvp/late`, {
+      method: "PUT",
+      body: isV2
+        ? {
+            guests: opts.guests,
+            action: opts.action,
+            ...(opts.action === "join" ? { expectedFeeSek: unitFeeSek } : {}),
+            expectedStatus: rsvp?.status ?? null,
+          }
+        : { guests: opts.guests },
+      idempotencyKey: opts.key,
+    }).then((res) => res.rsvp);
+
+  const claimCall = (opts: {
+    guestId?: string;
+    offerId?: string | null;
+    expectedFeeSek: number;
+    key: string;
+  }) =>
+    apiFetch<{ rsvp: RsvpView }>(`/events/${encodeURIComponent(event.id)}/claim`, {
+      method: "POST",
+      body: isV2
+        ? {
+            ...(opts.guestId ? { guestId: opts.guestId } : {}),
+            ...(opts.offerId ? { offerId: opts.offerId } : {}),
+            expectedFeeSek: opts.expectedFeeSek,
+          }
+        : opts.guestId
+          ? { guestId: opts.guestId }
+          : {},
+      idempotencyKey: opts.key,
+    }).then((res) => res.rsvp);
+
+  const frozenForNewJoin =
+    phase === "post_close" && !active && !isV2 && (postClose?.isPastCutoff ?? false);
+  const canDirectJoin =
+    postClose?.canDirectJoin ??
+    ((postClose?.freeSpots ?? 0) > 0 && (postClose?.waitlistCount ?? 0) === 0);
+
+  const headingText =
+    phase === "post_close" && rsvp?.status === "offered" ? "Claim Offered Spot" : "Your RSVP";
+
+  const statusChip =
+    rsvp && (active || declined || phase !== "pre_close")
+      ? { tone: TONE[rsvp.status], label: LABEL[rsvp.status] }
+      : phase === "post_close" && frozenForNewJoin
+        ? { tone: "warning" as StatusTone, label: "Closed" }
+        : null;
+
+  const preCloseStatusHint =
+    rsvp?.status === "confirmed" && confirmedGuests > 0
+      ? `You're in (${String(confirmedGuests)} ${confirmedGuests === 1 ? "guest" : "guests"}).`
+      : rsvp?.status === "requested"
+        ? "You'll hear when RSVPs close whether you got a spot."
+        : rsvp?.status === "confirmed"
+          ? "You're in."
+          : rsvp?.status === "waitlisted"
+            ? "You're on the waitlist. We'll tell you if a spot opens."
+            : rsvp?.status === "declined"
+              ? "You're marked as not going and won't get reminders for this event."
+              : null;
+
+  const cancelDialogDescription =
+    phase === "pre_close"
+      ? "Cancelling your RSVP will release your spot for this event."
+      : rsvp
+        ? buildLateCancelDescription({
+            event,
+            policy,
+            rsvp,
+            activeGuests: activeGuestsWithLabels,
+            targetGuest: guestCancelTarget,
+            coveredByPass,
+            memberFeeSek: seatFeeSek,
+            guestFeeSek: guestUnitFeeSek,
+            inFreeCancelWindow,
+            freeCancelUntil,
+          })
+        : "";
+
+  const isEditingExistingV2Guests = phase === "post_close" && isV2 && active;
+  const minSheetGuests = isEditingExistingV2Guests ? rsvp.guests.length : 0;
+
   return (
     <section className="bcq-rsvp" aria-labelledby={headingId}>
       <div className="bcq-rsvp__head">
         <h2 id={headingId} className="bcq-rsvp__title">
-          Your RSVP
+          {headingText}
         </h2>
-        {active || declined ? (
-          <StatusChip tone={TONE[rsvp.status]}>{LABEL[rsvp.status]}</StatusChip>
-        ) : null}
+        {statusChip ? <StatusChip tone={statusChip.tone}>{statusChip.label}</StatusChip> : null}
       </div>
 
       {load === "error" ? (
@@ -209,125 +747,454 @@ export function RsvpPanel({ event }: SlotProps) {
         </p>
       ) : null}
 
-      {(active || declined) && statusHint && open ? (
-        <p className="bcq-rsvp__hint">{statusHint}</p>
-      ) : null}
+      <div aria-live="polite" aria-atomic="true">
+        {liveStatus ? (
+          <p
+            role="status"
+            className={
+              liveStatus.tone === "warn"
+                ? "bcq-rsvp__live-status bcq-rsvp__live-status--warn"
+                : liveStatus.tone === "info"
+                  ? "bcq-rsvp__live-status bcq-rsvp__live-status--info"
+                  : "bcq-rsvp__live-status"
+            }
+          >
+            {liveStatus.text}
+          </p>
+        ) : null}
+      </div>
 
-      {event.adhocFeeMode === "total" && event.kind !== "member_oneoff" && open ? (
-        <p className="bcq-rsvp__hint">Your share is set when RSVPs close.</p>
-      ) : null}
+      {uncertain ? (
+        <div className="bcq-rsvp__actions">
+          <p className="bcq-rsvp__hint">
+            Your last request may have gone through. Check status before trying again.
+          </p>
+          <Button
+            type="button"
+            variant="primary"
+            block
+            disabled={busy}
+            onClick={() => {
+              void executeMutation(uncertain, true);
+            }}
+          >
+            {busy ? "Checking…" : "Check Status"}
+          </Button>
+        </div>
+      ) : phase === "ended" ? (
+        <>
+          {postClose?.offerExpired ? (
+            <p className="bcq-rsvp__hint">This offer expired when the event started.</p>
+          ) : event.status === "cancelled" ? (
+            <p className="bcq-rsvp__hint">This event was cancelled.</p>
+          ) : (
+            <p className="bcq-rsvp__hint">RSVPs are closed.</p>
+          )}
+        </>
+      ) : phase === "pre_close" ? (
+        <>
+          {(active || declined) && preCloseStatusHint ? (
+            <p className="bcq-rsvp__hint">{preCloseStatusHint}</p>
+          ) : null}
 
-      {active && rsvp.guests.length > 0 ? (
-        <ul className="bcq-rsvp__guests" aria-label="Your guests">
-          {rsvp.guests.map((g) => (
-            <li key={g.id}>
-              {g.name} <StatusChip tone={TONE[g.status]}>{LABEL[g.status]}</StatusChip>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+          {event.adhocFeeMode === "total" && event.kind !== "member_oneoff" ? (
+            <p className="bcq-rsvp__hint">Your share is set when RSVPs close.</p>
+          ) : isV2 ? (
+            <p className="bcq-rsvp__hint">{preCloseFeeHint()}</p>
+          ) : null}
 
-      {!open ? (
-        <p className="bcq-rsvp__hint">RSVPs are closed.</p>
-      ) : load === "ready" ? (
-        active ? (
-          <div className="bcq-rsvp__actions">
-            {maxGuests > 0 ? (
+          {active && activeGuestsWithLabels.length > 0 ? (
+            <ul className="bcq-rsvp__guests" aria-label="Your guests">
+              {activeGuestsWithLabels.map(({ guest, label }) => (
+                <li key={guest.id}>
+                  <div className="bcq-rsvp__guest-row">
+                    <span className="bcq-rsvp__guest-label">{label}</span>
+                    <StatusChip tone={TONE[guest.status]}>{LABEL[guest.status]}</StatusChip>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+
+          {load === "ready" ? (
+            active ? (
+              <div className="bcq-rsvp__actions">
+                {maxGuests > 0 ? (
+                  <Button
+                    type="button"
+                    variant="tonal"
+                    block
+                    disabled={busy}
+                    onClick={() => {
+                      setDraftNames(rsvp.guests.map((g) => g.name));
+                      setSheetError(null);
+                      setUpdateOpen(true);
+                    }}
+                  >
+                    Update RSVP
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  variant="destructive-tonal"
+                  block
+                  disabled={busy}
+                  onClick={() => {
+                    setGuestCancelTarget(null);
+                    setConfirmCancel(true);
+                  }}
+                >
+                  {isV2 && rsvp.status === "requested" ? "Cancel Request" : "Cancel RSVP"}
+                </Button>
+              </div>
+            ) : (
+              <form
+                className="bcq-rsvp__form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  startAction({
+                    kind: "pre_put",
+                    execute: (key) => putRsvp(event.id, names, key, headingId),
+                    successMessage: "RSVP saved.",
+                  });
+                }}
+              >
+                {maxGuests > 0 ? (
+                  <div className="bcq-rsvp__field">
+                    <span className="bcq-rsvp__label" aria-hidden="true">
+                      Guests (max {maxGuests})
+                    </span>
+                    <Stepper
+                      label="guests"
+                      value={names.length}
+                      min={0}
+                      max={maxGuests}
+                      onChange={(n) => {
+                        setNames((current) => resizeNames(current, n));
+                      }}
+                    />
+                    {names.map((name, i) => (
+                      <label key={i} className="bcq-rsvp__guest">
+                        <span>Guest {i + 1} name</span>
+                        <input
+                          type="text"
+                          value={name}
+                          maxLength={60}
+                          autoComplete="off"
+                          placeholder="Guest"
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            setNames((current) => current.map((n, j) => (j === i ? value : n)));
+                          }}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                ) : null}
+
+                <div className="bcq-rsvp__actions">
+                  <Button type="submit" block disabled={busy}>
+                    {isV2 ? "Join" : "Going"}
+                  </Button>
+                  {!declined ? (
+                    <Button
+                      variant="tonal"
+                      block
+                      disabled={busy}
+                      onClick={() => {
+                        startAction({
+                          kind: "decline",
+                          execute: (key) => declineRsvp(event.id, key, headingId),
+                          successMessage: "Marked as not going.",
+                        });
+                      }}
+                    >
+                      Not Going
+                    </Button>
+                  ) : null}
+                </div>
+              </form>
+            )
+          ) : null}
+        </>
+      ) : (
+        /* post_close phase */
+        <>
+          {showReturnedNote ? (
+            <p className="bcq-rsvp__returned-note">
+              Your original {String(seatFeeSek)} kr charge still applies. No new charge.
+            </p>
+          ) : null}
+
+          {rsvp?.status === "offered" ? (
+            <div className="bcq-rsvp__offer-callout">
+              <p className="bcq-rsvp__offer-text">{offerText()}</p>
+              <div className="bcq-rsvp__actions">
+                <Button
+                  type="button"
+                  variant="primary"
+                  block
+                  disabled={busy}
+                  onClick={() => {
+                    startAction({
+                      kind: "claim",
+                      isClaim: true,
+                      execute: (key) =>
+                        claimCall({
+                          offerId: postClose?.offerId ?? rsvp.offerId ?? null,
+                          expectedFeeSek: unitFeeSek,
+                          key,
+                        }),
+                      successMessage: "Spot claimed! You’re confirmed.",
+                    });
+                  }}
+                >
+                  Claim Spot
+                </Button>
+                <Button
+                  type="button"
+                  variant="tonal"
+                  block
+                  disabled={busy}
+                  onClick={() => {
+                    startAction({
+                      kind: "late_cancel",
+                      execute: (key) =>
+                        postCloseCancelCall({ action: "leave", expectedStatus: "offered", key }),
+                      successMessage: "You left the waitlist.",
+                    });
+                  }}
+                >
+                  Leave Waitlist
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {rsvp?.status === "waitlisted" ? (
+            <div className="bcq-rsvp__actions">
+              <p className="bcq-rsvp__hint">
+                You’re on the waitlist. If a spot opens, you’ll need to claim it before start — you
+                won’t be charged automatically.
+              </p>
               <Button
                 type="button"
                 variant="tonal"
                 block
                 disabled={busy}
                 onClick={() => {
-                  setDraftNames(rsvp.guests.map((g) => g.name));
-                  setSheetError(null);
-                  setUpdateOpen(true);
+                  startAction({
+                    kind: "late_cancel",
+                    execute: (key) =>
+                      postCloseCancelCall({ action: "leave", expectedStatus: "waitlisted", key }),
+                    successMessage: "You left the waitlist.",
+                  });
                 }}
               >
-                Update RSVP
+                Leave Waitlist
               </Button>
-            ) : null}
-            <Button
-              type="button"
-              variant="destructive-tonal"
-              block
-              disabled={busy}
-              onClick={() => {
-                setConfirmCancel(true);
-              }}
-            >
-              Cancel RSVP
-            </Button>
-          </div>
-        ) : (
-          <form
-            className="bcq-rsvp__form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void run(async () => {
-                const saved = await putRsvp(event.id, names);
-                noteRsvpSaved();
-                return saved;
-              });
-            }}
-          >
-            {maxGuests > 0 ? (
-              <div className="bcq-rsvp__field">
-                <span className="bcq-rsvp__label" aria-hidden="true">
-                  Guests (max {maxGuests})
-                </span>
-                <Stepper
-                  label="guests"
-                  value={names.length}
-                  min={0}
-                  max={maxGuests}
-                  onChange={(n) => {
-                    setNames((current) => resizeNames(current, n));
-                  }}
-                />
-                {names.map((name, i) => (
-                  <label key={i} className="bcq-rsvp__guest">
-                    <span>Guest {i + 1} name</span>
-                    <input
-                      type="text"
-                      value={name}
-                      maxLength={60}
-                      autoComplete="off"
-                      placeholder="Guest"
-                      onChange={(e) => {
-                        const value = e.target.value;
-                        setNames((current) => current.map((n, j) => (j === i ? value : n)));
-                      }}
-                    />
-                  </label>
-                ))}
-              </div>
-            ) : null}
+            </div>
+          ) : null}
 
+          {rsvp?.status === "confirmed" ? (
+            <p className="bcq-rsvp__coverage">
+              {coveredByPass
+                ? "Covered by season pass."
+                : showReturnedNote
+                  ? "Your spot is confirmed."
+                  : isPaid && seatFeeSek > 0
+                    ? `${String(seatFeeSek)} kr drop-in.`
+                    : "Your spot is confirmed."}
+            </p>
+          ) : null}
+
+          {active && activeGuestsWithLabels.length > 0 ? (
+            <div className="bcq-rsvp__field bcq-rsvp__guests-section">
+              <span className="bcq-rsvp__subhead">Your Guests</span>
+              <ul className="bcq-rsvp__guests" aria-label="Your guests">
+                {activeGuestsWithLabels.map(({ guest, label }) => (
+                  <li key={guest.id}>
+                    <div className="bcq-rsvp__guest-row">
+                      <span className="bcq-rsvp__guest-label">{label}</span>
+                      <StatusChip tone={TONE[guest.status]}>{LABEL[guest.status]}</StatusChip>
+                    </div>
+                    <div className="bcq-rsvp__guest-actions">
+                      {guest.status === "offered" ? (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          disabled={busy}
+                          aria-label={`Claim spot for ${label}`}
+                          onClick={() => {
+                            startAction({
+                              kind: "claim",
+                              isClaim: true,
+                              execute: (key) =>
+                                claimCall({
+                                  guestId: guest.id,
+                                  offerId: guest.offerId ?? null,
+                                  expectedFeeSek: guestUnitFeeSek,
+                                  key,
+                                }),
+                              successMessage: `Spot claimed for ${label}.`,
+                            });
+                          }}
+                        >
+                          Claim Spot
+                        </Button>
+                      ) : null}
+                      {guest.status === "offered" ||
+                      guest.status === "waitlisted" ||
+                      guest.status === "requested" ? (
+                        <Button
+                          type="button"
+                          variant="tonal"
+                          disabled={busy}
+                          aria-label={`Remove ${label} from waitlist`}
+                          onClick={() => {
+                            startAction({
+                              kind: "late_cancel",
+                              execute: (key) =>
+                                postCloseCancelCall({
+                                  guestId: guest.id,
+                                  action: "leave",
+                                  expectedStatus: guest.status,
+                                  key,
+                                }),
+                              successMessage: `${label} left the waitlist.`,
+                            });
+                          }}
+                        >
+                          Leave Waitlist
+                        </Button>
+                      ) : null}
+                      {guest.status === "confirmed" ? (
+                        <Button
+                          type="button"
+                          variant="destructive-tonal"
+                          disabled={busy}
+                          aria-label={`Cancel ${label}`}
+                          onClick={() => {
+                            setGuestCancelTarget({ guest, label });
+                            setConfirmCancel(true);
+                          }}
+                        >
+                          Cancel Guest
+                        </Button>
+                      ) : null}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {rsvp?.status === "confirmed" ? (
             <div className="bcq-rsvp__actions">
-              <Button type="submit" block disabled={busy}>
-                Going
-              </Button>
-              {!declined ? (
+              {maxGuests > 0 ? (
                 <Button
+                  type="button"
                   variant="tonal"
                   block
                   disabled={busy}
                   onClick={() => {
-                    void run(() => declineRsvp(event.id));
+                    setDraftNames(rsvp.guests.map((g) => g.name));
+                    setSheetError(null);
+                    setUpdateOpen(true);
                   }}
                 >
-                  Not Going
+                  Update Guests
                 </Button>
               ) : null}
+              <Button
+                type="button"
+                variant="destructive-tonal"
+                block
+                disabled={busy}
+                onClick={() => {
+                  setGuestCancelTarget(null);
+                  setConfirmCancel(true);
+                }}
+              >
+                {inFreeCancelWindow ? "Cancel Free" : "Late Cancel"}
+              </Button>
             </div>
-          </form>
-        )
-      ) : null}
+          ) : null}
+
+          {!active && frozenForNewJoin ? (
+            <div className="bcq-rsvp__callout">
+              <p className="bcq-rsvp__callout-text">
+                Late RSVPs are closed — contact {formatContactList(postClose?.contactNames)} if
+                you&apos;d like to join last-minute.
+              </p>
+            </div>
+          ) : !active && load === "ready" ? (
+            <form
+              className="bcq-rsvp__form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const action = canDirectJoin ? "join" : "waitlist_join";
+                startAction({
+                  kind: "late_put",
+                  execute: (key) => postClosePutCall({ guests: names, action, key }),
+                  successMessage: action === "join" ? "You’re confirmed!" : "Joined waitlist.",
+                });
+              }}
+            >
+              <p className="bcq-rsvp__hint">
+                {canDirectJoin
+                  ? `${String(postClose?.freeSpots ?? 0)} ${(postClose?.freeSpots ?? 0) === 1 ? "spot" : "spots"} free${
+                      coveredByPass
+                        ? " · Covered by season pass."
+                        : isPaid && unitFeeSek > 0
+                          ? ` · ${String(unitFeeSek)} kr drop-in.`
+                          : ""
+                    }`
+                  : "Event is full. You won’t be charged automatically — if a spot opens, you’ll need to claim it before start."}
+              </p>
+              {maxGuests > 0 ? (
+                <div className="bcq-rsvp__field">
+                  <span className="bcq-rsvp__label" aria-hidden="true">
+                    Guests (max {maxGuests})
+                  </span>
+                  <Stepper
+                    label="guests"
+                    value={names.length}
+                    min={0}
+                    max={maxGuests}
+                    onChange={(n) => {
+                      setNames((current) => resizeNames(current, n));
+                    }}
+                  />
+                  {names.map((name, i) => (
+                    <label key={i} className="bcq-rsvp__guest">
+                      <span>Guest {i + 1} name</span>
+                      <input
+                        type="text"
+                        value={name}
+                        maxLength={60}
+                        autoComplete="off"
+                        placeholder="Guest"
+                        onChange={(e) => {
+                          const value = e.target.value;
+                          setNames((current) => current.map((n, j) => (j === i ? value : n)));
+                        }}
+                      />
+                    </label>
+                  ))}
+                </div>
+              ) : null}
+              <Button type="submit" block disabled={busy}>
+                {canDirectJoin ? "Join" : "Join Waitlist"}
+              </Button>
+            </form>
+          ) : null}
+        </>
+      )}
 
       <BottomSheet
         open={updateOpen}
-        title="Update RSVP"
+        title={phase === "pre_close" ? "Update RSVP" : "Update Guests"}
         onClose={() => {
           if (!busy) setUpdateOpen(false);
         }}
@@ -357,14 +1224,26 @@ export function RsvpPanel({ event }: SlotProps) {
             e.preventDefault();
             setBusy(true);
             setSheetError(null);
-            void putRsvp(event.id, draftNames)
+            const saveCall =
+              phase === "pre_close"
+                ? putRsvp(event.id, draftNames, actionKeyRef.current, headingId)
+                : postClosePutCall({
+                    guests: draftNames,
+                    action: "guest_edit",
+                    key: actionKeyRef.current,
+                  });
+            void saveCall
               .then((saved) => {
-                apply(saved);
-                noteRsvpSaved();
+                actionKeyRef.current = newIdempotencyKey();
+                setRsvp(saved);
+                setNames(isActive(saved) ? saved.guests.map((g) => g.name) : []);
+                if (phase === "pre_close") noteRsvpSaved();
                 setUpdateOpen(false);
                 toast.show("RSVP updated", "success");
+                notifyRsvpUpdated(event.id, headingId);
               })
               .catch((err: unknown) => {
+                if (isFinalRefusal(err)) actionKeyRef.current = newIdempotencyKey();
                 setSheetError(errorText(err));
               })
               .finally(() => {
@@ -379,12 +1258,17 @@ export function RsvpPanel({ event }: SlotProps) {
             <Stepper
               label="guests"
               value={draftNames.length}
-              min={0}
+              min={minSheetGuests}
               max={maxGuests}
               onChange={(n) => {
-                setDraftNames((current) => resizeNames(current, n));
+                setDraftNames((current) => resizeNames(current, Math.max(n, minSheetGuests)));
               }}
             />
+            {isEditingExistingV2Guests && minSheetGuests > 0 ? (
+              <p className="bcq-rsvp__hint">
+                To remove an existing guest, use their Cancel Guest or Leave Waitlist button.
+              </p>
+            ) : null}
             {draftNames.map((name, i) => (
               <label key={i} className="bcq-rsvp__guest">
                 <span>Guest {i + 1} name</span>
@@ -427,17 +1311,52 @@ export function RsvpPanel({ event }: SlotProps) {
 
       <ConfirmDialog
         open={confirmCancel}
-        title="Cancel RSVP?"
-        description="Cancelling your RSVP will release your spot for this event."
-        cancelLabel="Keep RSVP"
+        title={
+          guestCancelTarget
+            ? `Cancel ${guestCancelTarget.label}?`
+            : phase === "pre_close"
+              ? isV2 && rsvp?.status === "requested"
+                ? "Cancel Request?"
+                : "Cancel RSVP?"
+              : inFreeCancelWindow
+                ? "Cancel Booking for Free?"
+                : "Late Cancel RSVP?"
+        }
+        description={cancelDialogDescription}
+        cancelLabel={guestCancelTarget ? "Keep Guest" : "Keep RSVP"}
         confirmLabel="Confirm Cancel"
-        destructive
+        destructive={!inFreeCancelWindow}
         onCancel={() => {
           setConfirmCancel(false);
+          setGuestCancelTarget(null);
         }}
         onConfirm={() => {
+          const targetGuest = guestCancelTarget;
           setConfirmCancel(false);
-          void run(() => cancelRsvp(event.id));
+          setGuestCancelTarget(null);
+          if (phase === "pre_close") {
+            startAction({
+              kind: "pre_cancel",
+              execute: (key) => cancelRsvp(event.id, key, headingId),
+              successMessage: "RSVP cancelled.",
+            });
+          } else {
+            startAction({
+              kind: "late_cancel",
+              execute: (key) =>
+                postCloseCancelCall({
+                  ...(targetGuest ? { guestId: targetGuest.guest.id } : {}),
+                  action: "late_cancel",
+                  expectedStatus: targetGuest ? targetGuest.guest.status : "confirmed",
+                  key,
+                }),
+              successMessage: targetGuest
+                ? `${targetGuest.label} cancelled.`
+                : inFreeCancelWindow
+                  ? "Booking cancelled free of charge."
+                  : "Booking marked Late Cancelled.",
+            });
+          }
         }}
       />
 

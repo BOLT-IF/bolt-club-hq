@@ -14,6 +14,7 @@ export interface MemberAttendanceGuest {
   readonly status: string;
   readonly tier: number;
   readonly requestedAt: string;
+  readonly firstLateCancelledAt: string | null;
   readonly refilled: boolean;
   readonly attendance: StoredAttendance;
   readonly effectiveAttendance: MarkableAttendance | null;
@@ -26,6 +27,7 @@ export interface MemberAttendanceRsvp {
   readonly requestedAt: string;
   readonly confirmedAt: string | null;
   readonly cancelledAt: string | null;
+  readonly firstLateCancelledAt: string | null;
   readonly refilled: boolean;
   readonly attendance: StoredAttendance;
   readonly effectiveAttendance: MarkableAttendance | null;
@@ -52,6 +54,8 @@ export interface MemberAttendanceItem {
   readonly eventStatus: "scheduled" | "closed" | "cancelled" | "completed";
   readonly adhocFee: number;
   readonly kind: "series" | "member_oneoff" | "admin_oneoff";
+  readonly bookingPolicy: "legacy" | "v2";
+  readonly isUpcoming: boolean;
   readonly rsvp: MemberAttendanceRsvp | null;
   readonly guests: readonly MemberAttendanceGuest[];
   readonly ledgerEntries: readonly MemberAttendanceLedgerEntry[];
@@ -59,14 +63,19 @@ export interface MemberAttendanceItem {
   readonly why: string;
 }
 
-function effectiveOf(status: string, attendance: StoredAttendance): MarkableAttendance | null {
-  if (status !== "confirmed") return null;
+function effectiveOf(
+  status: string,
+  attendance: StoredAttendance,
+  isUpcoming: boolean,
+): MarkableAttendance | null {
+  if (status !== "confirmed" || isUpcoming) return null;
   return attendance === "unknown" ? "attended" : attendance;
 }
 
 function explainEventWhy(input: {
   eventStatus: "scheduled" | "closed" | "cancelled" | "completed";
   eventKind: "series" | "member_oneoff" | "admin_oneoff";
+  bookingPolicy: "legacy" | "v2";
   adhocFee: number;
   adhocFeeMode: "per_person" | "total";
   settledShareSek: number | null;
@@ -77,6 +86,7 @@ function explainEventWhy(input: {
   const {
     eventStatus,
     eventKind,
+    bookingPolicy,
     adhocFee,
     adhocFeeMode,
     settledShareSek,
@@ -95,6 +105,15 @@ function explainEventWhy(input: {
       : "Ledger activity recorded.";
   }
   if (r.status === "confirmed") {
+    if (bookingPolicy === "v2" && r.firstLateCancelledAt !== null) {
+      if (r.tier === 1) {
+        return "Returned after late cancellation — covered by season pass (0 kr).";
+      }
+      if (netChargedSek > 0) {
+        return `Returned after late cancellation — original ${String(netChargedSek)} kr charge applied (no extra fee).`;
+      }
+      return "Returned after late cancellation — no charge.";
+    }
     if (r.tier === 1) {
       return r.attendance === "no_show"
         ? "Covered by season pass (marked no-show, no extra fee)."
@@ -111,11 +130,29 @@ function explainEventWhy(input: {
       }
       return "Confirmed spot — free event (0 kr).";
     }
+    if (bookingPolicy === "v2") {
+      const amount = netChargedSek > 0 ? netChargedSek : adhocFee;
+      return r.attendance === "no_show"
+        ? `Confirmed spot, marked no-show — ${String(amount)} kr charge stands.`
+        : `Confirmed spot — ${String(amount)} kr drop-in fee.`;
+    }
     return r.attendance === "no_show"
       ? `Confirmed spot, marked no-show — ${String(adhocFee)} kr charge stands.`
       : `Confirmed spot — ${String(adhocFee)} kr event fee.`;
   }
   if (r.status === "late_cancelled") {
+    if (bookingPolicy === "v2") {
+      if (netChargedSek > 0) {
+        return `Late cancelled — ${String(netChargedSek)} kr charge stands.`;
+      }
+      if (ledgerEntries.some((e) => e.kind === "reversal")) {
+        return "Late cancelled — charge reversed.";
+      }
+      if (r.tier === 1) {
+        return "Late cancelled — covered by season pass (0 kr).";
+      }
+      return "Late cancelled — free event (0 kr).";
+    }
     if (r.refilled) return "Late-cancelled, spot refilled — charge reversed.";
     if (adhocFee === 0 || eventKind === "member_oneoff") {
       return "Late-cancelled — free event (0 kr).";
@@ -136,6 +173,7 @@ function explainEventWhy(input: {
 export async function loadMemberAttendanceHistory(
   db: Db,
   memberId: string,
+  now: Date = new Date(),
 ): Promise<{ items: MemberAttendanceItem[] }> {
   const rsvps = await db.select().from(rsvp).where(eq(rsvp.memberId, memberId));
 
@@ -165,8 +203,18 @@ export async function loadMemberAttendanceHistory(
 
   const rsvpByEvent = new Map(rsvps.map((r) => [r.eventId, r]));
 
+  const eventById = new Map(events.map((ev) => [ev.id, ev]));
+  const isEventUpcoming = (ev: (typeof events)[number] | undefined) =>
+    ev !== undefined &&
+    ev.startsAt.getTime() > now.getTime() &&
+    ev.status !== "cancelled" &&
+    ev.status !== "completed";
+
   const guestsByRsvp = new Map<string, MemberAttendanceGuest[]>();
+  const rsvpEventById = new Map(rsvps.map((r) => [r.id, r.eventId]));
   for (const g of guestRows) {
+    const ev = eventById.get(rsvpEventById.get(g.rsvpId) ?? "");
+    const upcoming = isEventUpcoming(ev);
     const list = guestsByRsvp.get(g.rsvpId) ?? [];
     list.push({
       id: g.id,
@@ -174,9 +222,10 @@ export async function loadMemberAttendanceHistory(
       status: g.status,
       tier: g.tier,
       requestedAt: g.requestedAt.toISOString(),
+      firstLateCancelledAt: g.firstLateCancelledAt ? g.firstLateCancelledAt.toISOString() : null,
       refilled: g.refilled,
       attendance: g.attendance,
-      effectiveAttendance: effectiveOf(g.status, g.attendance),
+      effectiveAttendance: effectiveOf(g.status, g.attendance, upcoming),
     });
     guestsByRsvp.set(g.rsvpId, list);
   }
@@ -206,6 +255,7 @@ export async function loadMemberAttendanceHistory(
 
   const items: MemberAttendanceItem[] = events.map((ev) => {
     const r = rsvpByEvent.get(ev.id) ?? null;
+    const upcoming = isEventUpcoming(ev);
     const rsvpView: MemberAttendanceRsvp | null = r
       ? {
           id: r.id,
@@ -214,9 +264,12 @@ export async function loadMemberAttendanceHistory(
           requestedAt: r.requestedAt.toISOString(),
           confirmedAt: r.confirmedAt ? r.confirmedAt.toISOString() : null,
           cancelledAt: r.cancelledAt ? r.cancelledAt.toISOString() : null,
+          firstLateCancelledAt: r.firstLateCancelledAt
+            ? r.firstLateCancelledAt.toISOString()
+            : null,
           refilled: r.refilled,
           attendance: r.attendance,
-          effectiveAttendance: effectiveOf(r.status, r.attendance),
+          effectiveAttendance: effectiveOf(r.status, r.attendance, upcoming),
         }
       : null;
     const guests = r ? (guestsByRsvp.get(r.id) ?? []) : [];
@@ -234,6 +287,8 @@ export async function loadMemberAttendanceHistory(
       eventStatus: ev.status,
       adhocFee: ev.adhocFee,
       kind: ev.kind,
+      bookingPolicy: ev.bookingPolicy,
+      isUpcoming: upcoming,
       rsvp: rsvpView,
       guests,
       ledgerEntries: entries,
@@ -241,6 +296,7 @@ export async function loadMemberAttendanceHistory(
       why: explainEventWhy({
         eventStatus: ev.status,
         eventKind: ev.kind,
+        bookingPolicy: ev.bookingPolicy,
         adhocFee: effectiveFee,
         adhocFeeMode: ev.adhocFeeMode,
         settledShareSek: ev.settledShareSek,
@@ -268,6 +324,6 @@ export const meAttendanceRoutes = new Hono<AppEnv>()
     if (asked !== undefined && asked !== me) {
       return c.json({ error: "forbidden" }, 403);
     }
-    const data = await loadMemberAttendanceHistory(c.var.db, me);
+    const data = await loadMemberAttendanceHistory(c.var.db, me, c.var.clock.now());
     return c.json(data);
   });

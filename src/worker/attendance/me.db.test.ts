@@ -350,7 +350,7 @@ describe("member attendance & why history (S8.2)", () => {
       kind: "admin_oneoff",
       createdBy: admin.id,
       title: "Wednesday Doubles",
-      format: "Doubles",
+      format: "Mixed Doubles",
       startsAt: new Date("2027-04-02T09:00:00Z"),
       endsAt: new Date("2027-04-02T10:30:00Z"),
       location: "Hall B",

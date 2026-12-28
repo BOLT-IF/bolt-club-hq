@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { ApiError, apiFetch, newIdempotencyKey } from "../../api/client";
-import { registerSlot, type SlotProps } from "../../routes/events/slots";
+import type { SlotProps } from "../../routes/events/slots";
 import { Button, StatusChip, type StatusTone } from "../ui";
 import {
   isClosedAndEditable,
@@ -249,5 +249,3 @@ export function ClaimSpotPanel({ event }: SlotProps) {
     </section>
   );
 }
-
-registerSlot("RsvpSlot", ClaimSpotPanel);

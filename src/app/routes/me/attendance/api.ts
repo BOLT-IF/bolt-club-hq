@@ -9,6 +9,7 @@ export interface MemberAttendanceGuest {
   readonly status: string;
   readonly tier: number;
   readonly requestedAt: string;
+  readonly firstLateCancelledAt?: string | null;
   readonly refilled: boolean;
   readonly attendance: StoredAttendance;
   readonly effectiveAttendance: MarkableAttendance | null;
@@ -21,6 +22,7 @@ export interface MemberAttendanceRsvp {
   readonly requestedAt: string;
   readonly confirmedAt: string | null;
   readonly cancelledAt: string | null;
+  readonly firstLateCancelledAt?: string | null;
   readonly refilled: boolean;
   readonly attendance: StoredAttendance;
   readonly effectiveAttendance: MarkableAttendance | null;
@@ -47,6 +49,8 @@ export interface MemberAttendanceItem {
   readonly eventStatus: "scheduled" | "closed" | "cancelled" | "completed";
   readonly adhocFee: number;
   readonly kind: "series" | "member_oneoff" | "admin_oneoff";
+  readonly bookingPolicy?: "legacy" | "v2";
+  readonly isUpcoming?: boolean;
   readonly rsvp: MemberAttendanceRsvp | null;
   readonly guests: readonly MemberAttendanceGuest[];
   readonly ledgerEntries: readonly MemberAttendanceLedgerEntry[];

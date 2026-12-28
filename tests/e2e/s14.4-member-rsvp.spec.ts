@@ -41,7 +41,7 @@ async function expectTouchTargets(page: Page, label: string) {
         return style.display !== "none" && style.visibility !== "hidden";
       })
       .map((el) => ({
-        text: (el.textContent ?? "").trim().slice(0, 30),
+        text: el.textContent.trim().slice(0, 30),
         height: el.getBoundingClientRect().height,
       }))
       .filter((b) => b.height > 0 && b.height < 43.5);
@@ -322,7 +322,10 @@ test.describe("S14.4 Member RSVP, History & Shortcuts", () => {
     await expect(dialog.getByText(/Lina Lindholm will leave the waitlist/i)).toBeVisible();
     await expectCleanA11yAndNoOverflow(page, "cancel-sheet-320");
     if (isDesktopProject) {
-      await page.screenshot({ path: path.join(SHOT_DIR, "03-cancel-sheet-320.png"), fullPage: false });
+      await page.screenshot({
+        path: path.join(SHOT_DIR, "03-cancel-sheet-320.png"),
+        fullPage: false,
+      });
     }
 
     // Keyboard Escape closes sheet and returns focus to trigger
@@ -347,7 +350,10 @@ test.describe("S14.4 Member RSVP, History & Shortcuts", () => {
     if (isDesktopProject) {
       await page.setViewportSize({ width: 1280, height: 800 });
       await expectCleanA11yAndNoOverflow(page, "returning-1280");
-      await page.screenshot({ path: path.join(SHOT_DIR, "04-returning-1280.png"), fullPage: false });
+      await page.screenshot({
+        path: path.join(SHOT_DIR, "04-returning-1280.png"),
+        fullPage: false,
+      });
     }
 
     // 5. History view

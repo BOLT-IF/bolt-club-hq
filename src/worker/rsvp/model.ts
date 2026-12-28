@@ -492,7 +492,7 @@ export interface EventAttendeeView {
 export interface DeclinedMemberView {
   memberId: string;
   displayName: string;
-  status: "declined" | "cancelled";
+  status: "declined" | "cancelled" | "late_cancelled";
   respondedAt: string;
 }
 
@@ -505,12 +505,14 @@ export interface EventAttendeesView {
 
 /**
  * Member-visible roster: confirmed members, then offered/requested/waitlisted in queue order,
- * plus members who declined or cancelled ("Not going" / "Cancelled") newest-first.
+ * plus members who declined or cancelled newest-first.
+ * `late_cancelled` is exposed only to organizers (`includeGuestIds`) and the player themselves (`viewerMemberId`);
+ * ordinary attendees see `declined` ("Not Going") so cancellation context stays private (S14.4 / A12).
  */
 export async function getEventAttendees(
   db: Db,
   eventId: string,
-  options?: { includeGuestIds?: boolean },
+  options?: { includeGuestIds?: boolean; viewerMemberId?: string },
 ): Promise<EventAttendeesView | null> {
   return db.transaction(
     async (tx) => {
@@ -603,13 +605,25 @@ export async function getEventAttendees(
           ),
         );
 
+      const isOrganizer = options?.includeGuestIds === true;
       const declined: DeclinedMemberView[] = notGoingRows
-        .map((row): DeclinedMemberView => ({
-          memberId: row.memberId,
-          displayName: row.displayName,
-          status: row.status === "declined" ? "declined" : "cancelled",
-          respondedAt: (row.cancelledAt ?? row.requestedAt).toISOString(),
-        }))
+        .map((row): DeclinedMemberView => {
+          const canSeeLate = isOrganizer || row.memberId === options?.viewerMemberId;
+          const status: DeclinedMemberView["status"] =
+            row.status === "late_cancelled"
+              ? canSeeLate
+                ? "late_cancelled"
+                : "declined"
+              : row.status === "declined"
+                ? "declined"
+                : "cancelled";
+          return {
+            memberId: row.memberId,
+            displayName: row.displayName,
+            status,
+            respondedAt: (row.cancelledAt ?? row.requestedAt).toISOString(),
+          };
+        })
         .sort((a, b) => {
           const timeDiff = Date.parse(b.respondedAt) - Date.parse(a.respondedAt);
           if (timeDiff !== 0) return timeDiff;

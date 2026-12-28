@@ -845,16 +845,24 @@ export default new Hono<AppEnv>()
           hasStarted &&
           (row?.status === "offered" || activeGuests.some((g) => g.status === "offered"));
         const offerId = hasStarted || row?.status !== "offered" ? null : (row.offerId ?? null);
+        const seatFeeSek = isUnsettledTotalEvent(e) ? null : eventSeatFeeSek(e);
         return {
           rsvp: row ? toView(row, rowGuests, { hideExpiredOffers: hasStarted }) : null,
           freeSpots,
           waitlistCount,
           eligibleQueueCount,
           unitFeeSek: memberFee.feeSek,
-          guestUnitFeeSek: isUnsettledTotalEvent(e) ? null : eventSeatFeeSek(e),
+          guestUnitFeeSek: seatFeeSek,
+          seatFeeSek,
+          coveredByPass: memberFee.coveredByPass,
           hasRetainedCharge: memberFee.hasRetainedCharge,
+          inFreeCancelWindow: isInMaterialChangeWindow(e, now),
+          freeCancelUntil: e.materialChangeAt
+            ? new Date(e.materialChangeAt.getTime() + 24 * 60 * 60_000).toISOString()
+            : null,
           offerExpired,
           offerId,
+          serverNow: now.toISOString(),
         };
       },
       { isolationLevel: "repeatable read", accessMode: "read only" },

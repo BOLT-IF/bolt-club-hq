@@ -10,7 +10,13 @@ import {
   type InboxItem,
   type InboxPage,
 } from "../../api/notifications";
-import { declineRsvp, getMyRsvp, putRsvp, type RsvpStatus } from "../../components/rsvp/api";
+import {
+  declineRsvp,
+  getMyRsvp,
+  isPaidClubEvent,
+  putRsvp,
+  type RsvpStatus,
+} from "../../components/rsvp/api";
 import {
   Button,
   ChevronRightIcon,
@@ -336,6 +342,7 @@ function matchPendingJoinRequest(
 
 type EventActionMeta =
   | { readonly state: "open" }
+  | { readonly state: "open_paid" }
   | { readonly state: "passed" }
   | { readonly state: "unavailable" }
   | { readonly state: "responded"; readonly label: string };
@@ -438,6 +445,9 @@ function Inbox() {
                   if (rsvp && rsvp.status !== "cancelled" && rsvp.status !== "late_cancelled") {
                     const label = QUICK_STATUS_LABEL[rsvp.status] ?? "Responded";
                     return [slug, { state: "responded", label } satisfies EventActionMeta] as const;
+                  }
+                  if (isPaidClubEvent(ev)) {
+                    return [slug, { state: "open_paid" } satisfies EventActionMeta] as const;
                   }
                   return [slug, { state: "open" } satisfies EventActionMeta] as const;
                 }),

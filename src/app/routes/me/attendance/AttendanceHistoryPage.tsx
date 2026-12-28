@@ -41,6 +41,10 @@ const REASON_LABEL: Record<string, string> = {
   opening_balance: "Opening Balance",
 };
 
+function isUpcomingEvent(item: MemberAttendanceItem): boolean {
+  return item.isUpcoming === true;
+}
+
 function statusBadge(item: MemberAttendanceItem): { tone: StatusTone; text: string } {
   if (item.eventStatus === "cancelled") {
     return { tone: "neutral", text: "Event Cancelled" };
@@ -50,13 +54,16 @@ function statusBadge(item: MemberAttendanceItem): { tone: StatusTone; text: stri
     return { tone: "neutral", text: "Ledger Entry" };
   }
   if (r.status === "confirmed") {
+    if (isUpcomingEvent(item)) {
+      return { tone: "info", text: "Confirmed" };
+    }
     if (r.effectiveAttendance === "no_show") {
       return { tone: "danger", text: "No Show" };
     }
     return { tone: "success", text: "Attended" };
   }
   if (r.status === "late_cancelled") {
-    return r.refilled
+    return item.bookingPolicy !== "v2" && r.refilled
       ? { tone: "info", text: "Spot Refilled" }
       : { tone: "warning", text: "Late Cancelled" };
   }
@@ -73,18 +80,32 @@ function statusBadge(item: MemberAttendanceItem): { tone: StatusTone; text: stri
 
 function summarizeHistory(items: readonly MemberAttendanceItem[]): string {
   let attended = 0;
+  let lateCancelled = 0;
   let cancelled = 0;
   let noShow = 0;
+  let upcoming = 0;
   for (const item of items) {
     const label = statusBadge(item).text;
+    const hasLateFact =
+      item.rsvp !== null &&
+      ((item.rsvp.firstLateCancelledAt !== undefined && item.rsvp.firstLateCancelledAt !== null) ||
+        item.rsvp.status === "late_cancelled");
+    if (hasLateFact) lateCancelled += 1;
+
+    if (isUpcomingEvent(item)) {
+      upcoming += 1;
+      continue;
+    }
     if (label === "Attended") attended += 1;
     else if (label === "Event Cancelled" || label === "Cancelled") cancelled += 1;
     else if (label === "No Show") noShow += 1;
   }
   const parts: string[] = [];
   if (attended > 0) parts.push(`${String(attended)} Attended`);
+  if (lateCancelled > 0) parts.push(`${String(lateCancelled)} Late Cancelled`);
   if (cancelled > 0) parts.push(`${String(cancelled)} Cancelled`);
   if (noShow > 0) parts.push(`${String(noShow)} No Show`);
+  if (upcoming > 0) parts.push(`${String(upcoming)} Upcoming`);
   if (parts.length === 0) {
     parts.push(`${String(items.length)} ${items.length === 1 ? "Event" : "Events"}`);
   }
@@ -117,7 +138,12 @@ function HistoryCard({
             <a className="bcq-history__title" href={eventPath} onClick={spaLink(eventPath)}>
               {item.title}
             </a>
-            <StatusChip tone={badge.tone}>{badge.text}</StatusChip>
+            <div className="bcq-history__chips">
+              <StatusChip tone={badge.tone}>{badge.text}</StatusChip>
+              {item.rsvp?.firstLateCancelledAt && item.rsvp.status !== "late_cancelled" ? (
+                <StatusChip tone="warning">Late Cancelled</StatusChip>
+              ) : null}
+            </div>
           </div>
 
           <div className="bcq-history__meta">
@@ -143,11 +169,13 @@ function HistoryCard({
             <li key={g.id}>
               Guest: <strong>{g.name}</strong> —{" "}
               {g.status === "confirmed"
-                ? g.effectiveAttendance === "no_show"
-                  ? "No Show"
-                  : "Attended"
+                ? isUpcomingEvent(item)
+                  ? "Confirmed"
+                  : g.effectiveAttendance === "no_show"
+                    ? "No Show"
+                    : "Attended"
                 : g.status === "late_cancelled"
-                  ? g.refilled
+                  ? item.bookingPolicy !== "v2" && g.refilled
                     ? "Spot Refilled"
                     : "Late Cancelled"
                   : g.status}

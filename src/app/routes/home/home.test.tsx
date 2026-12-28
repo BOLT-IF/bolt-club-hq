@@ -142,7 +142,7 @@ describe("HomePage", () => {
     expect(eventLink.textContent).toContain("Hall X");
     expect(screen.queryByText("Closes Soon")).toBeNull();
     expect(screen.queryByText("RSVP Open")).toBeNull();
-    expect(screen.getByText(/0 kr/)).toBeTruthy();
+    expect(screen.getByText("0 kr · Settled")).toBeTruthy();
     expect(screen.getByText("No active pass")).toBeTruthy();
     expect(screen.getByRole("link", { name: /Pass Offers/i }).getAttribute("href")).toBe(
       "/money/passes",
@@ -162,6 +162,7 @@ describe("HomePage", () => {
         id: "e1",
         slug: "e1",
         title: "Session 1",
+        adhocFee: 0,
         location: "Sollentuna Rackethall",
         rsvpCloseAt: closingSoonAt,
         myRsvpStatus: null,
@@ -170,6 +171,7 @@ describe("HomePage", () => {
         id: "e2",
         slug: "e2",
         title: "Session 2",
+        adhocFee: 0,
         location: "Sollentuna Rackethall",
         rsvpCloseAt: "2027-03-20T18:00:00.000Z",
         myRsvpStatus: null,
@@ -178,6 +180,7 @@ describe("HomePage", () => {
         id: "e3",
         slug: "e3",
         title: "Session 3",
+        adhocFee: 0,
         location: "Sollentuna Rackethall",
         rsvpCloseAt: "2027-03-20T18:00:00.000Z",
         myRsvpStatus: null,
@@ -186,6 +189,7 @@ describe("HomePage", () => {
         id: "e4",
         slug: "e4",
         title: "Session 4",
+        adhocFee: 0,
         location: "Sollentuna Rackethall",
         rsvpCloseAt: "2027-03-20T18:00:00.000Z",
         myRsvpStatus: null,
@@ -408,7 +412,7 @@ describe("HomePage", () => {
           return Promise.resolve(
             new Response(
               JSON.stringify({
-                events: [sampleEvent({ myRsvpStatus: null })],
+                events: [sampleEvent({ adhocFee: 0, myRsvpStatus: null })],
                 myPassSeriesIds: [],
                 now: "2027-03-08T10:00:00.000Z",
               }),
@@ -502,6 +506,7 @@ describe("HomePage", () => {
               slug: "pass-tw",
               seriesId: "ser_pass",
               title: "My Pass This Week",
+              adhocFee: 0,
               startsAt: "2027-03-11T18:00:00.000Z",
               endsAt: "2027-03-11T19:30:00.000Z",
               myRsvpStatus: null,

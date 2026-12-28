@@ -91,7 +91,7 @@ describe("ClaimSpotPanel & CapacityPanel (S4.4b)", () => {
         <Slot name="RsvpSlot" event={closedEvent()} viewer={viewer} />
       </ToastProvider>,
     );
-    const btn = await screen.findByRole("button", { name: "Claim spot" });
+    const btn = await screen.findByRole("button", { name: "Claim Spot" });
     fireEvent.click(btn);
 
     await waitFor(() => {
@@ -193,16 +193,16 @@ describe("ClaimSpotPanel & CapacityPanel (S4.4b)", () => {
         <Slot name="RsvpSlot" event={closedEvent()} viewer={viewer} />
       </ToastProvider>,
     );
-    const claimBtn = await screen.findByRole("button", { name: "Claim spot" });
+    const claimBtn = await screen.findByRole("button", { name: "Claim Spot" });
 
-    // Only ClaimSpotPanel renders during offered state (no duplicate/conflicting Spot offered card).
+    // Only one authoritative RsvpPanel renders during offered state (no duplicate/conflicting card).
     expect(container.querySelectorAll(".bcq-rsvp")).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: "Leave waitlist" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Leave Waitlist" })).toBeTruthy();
 
     fireEvent.click(claimBtn);
     await waitFor(() => {
       expect(screen.getByText(/spot claimed/i)).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Late cancel" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Late Cancel" })).toBeTruthy();
     });
     expect(screen.queryByText("Spot offered")).toBeNull();
   });

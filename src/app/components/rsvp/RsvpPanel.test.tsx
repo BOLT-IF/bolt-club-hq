@@ -244,7 +244,7 @@ describe("RsvpPanel (S4.2)", () => {
     const calls = stub(null, () => ({
       body: { rsvp: view({ status: "declined", guests: [] }) },
     }));
-    render(<RsvpPanel event={event()} viewer={viewer} />);
+    render(<RsvpPanel event={event({ adhocFee: 0 })} viewer={viewer} />);
 
     expect(await screen.findByText("Not Going")).toBeTruthy();
     expect(window.location.search).toBe("");
@@ -426,7 +426,9 @@ describe("RsvpPanel — S14.4 authoritative v2 booking card", () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm Cancel" }));
 
     await waitFor(() => {
-      const post = calls.find((c) => c.method === "POST" && c.path === "/events/evt_1/rsvp/late-cancel");
+      const post = calls.find(
+        (c) => c.method === "POST" && c.path === "/events/evt_1/rsvp/late-cancel",
+      );
       expect(post?.body).toEqual({ action: "late_cancel", expectedStatus: "confirmed" });
       expect(post?.key).toBeTruthy();
     });
@@ -601,7 +603,7 @@ describe("RsvpPanel — S14.4 authoritative v2 booking card", () => {
     const keys: string[] = [];
     let attempt = 0;
     configureApiClient({
-      fetch: (input, init) => {
+      fetch: (_input, init) => {
         const headers = new Headers(init?.headers);
         if ((init?.method ?? "GET") === "GET") {
           return Promise.resolve(
@@ -625,9 +627,12 @@ describe("RsvpPanel — S14.4 authoritative v2 booking card", () => {
           return Promise.reject(new TypeError("Failed to fetch"));
         }
         return Promise.resolve(
-          new Response(JSON.stringify({ rsvp: view({ status: "confirmed", tier: 2 }), chargedSek: 85 }), {
-            status: 200,
-          }),
+          new Response(
+            JSON.stringify({ rsvp: view({ status: "confirmed", tier: 2 }), chargedSek: 85 }),
+            {
+              status: 200,
+            },
+          ),
         );
       },
     });
@@ -720,7 +725,12 @@ describe("RsvpPanel — S14.4 authoritative v2 booking card", () => {
                       status: "confirmed",
                       tier: 1,
                       guests: [
-                        { id: "g_off", name: "Ravi", status: "offered", offerId: "off_g1" } as RsvpView["guests"][number],
+                        {
+                          id: "g_off",
+                          name: "Ravi",
+                          status: "offered",
+                          offerId: "off_g1",
+                        },
                       ],
                     }),
                   },

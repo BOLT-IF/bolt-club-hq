@@ -3,6 +3,10 @@ import type { EventDetail } from "../../api/events";
 
 export const RSVP_UPDATED_EVENT = "bcq:rsvp-updated";
 
+export function isPaidClubEvent(e: Pick<EventDetail, "kind" | "adhocFee">): boolean {
+  return e.kind !== "member_oneoff" && e.adhocFee > 0;
+}
+
 export function isClosedAndEditable(e: EventDetail): boolean {
   if (
     e.readOnly ||
@@ -28,21 +32,72 @@ export type RsvpStatus =
   | "late_cancelled"
   | "declined";
 
+export interface RsvpGuestView {
+  readonly id: string;
+  readonly name: string;
+  readonly status: RsvpStatus;
+  readonly offerId?: string | null;
+}
+
 export interface RsvpView {
   readonly id: string;
   readonly status: RsvpStatus;
   readonly tier: number;
-  readonly guests: ReadonlyArray<{
-    readonly id: string;
-    readonly name: string;
-    readonly status: RsvpStatus;
-  }>;
+  readonly offerId?: string | null;
+  readonly firstLateCancelledAt?: string | null;
+  readonly guests: ReadonlyArray<RsvpGuestView>;
+}
+
+export interface PreCloseRsvpState {
+  readonly rsvp: RsvpView | null;
+  readonly coveredByPass: boolean;
+  readonly serverNow?: string;
+}
+
+export interface PostCloseRsvpState {
+  readonly rsvp: RsvpView | null;
+  readonly freeSpots: number;
+  readonly waitlistCount: number;
+  readonly eligibleQueueCount?: number;
+  readonly isPastCutoff: boolean;
+  readonly bookingPolicy?: "legacy" | "v2";
+  readonly unitFeeSek?: number | null;
+  readonly guestUnitFeeSek?: number | null;
+  readonly seatFeeSek?: number | null;
+  readonly coveredByPass?: boolean;
+  readonly hasRetainedCharge?: boolean;
+  readonly inFreeCancelWindow?: boolean;
+  readonly freeCancelUntil?: string | null;
+  readonly offerExpired?: boolean;
+  readonly offerId?: string | null;
+  readonly canDirectJoin?: boolean;
+  readonly contactNames?: readonly string[];
+  readonly serverNow?: string;
 }
 
 const path = (eventId: string) => `/events/${encodeURIComponent(eventId)}/rsvp`;
 
+export async function getMyRsvpState(
+  eventId: string,
+  signal?: AbortSignal,
+): Promise<PreCloseRsvpState> {
+  const res = await apiFetch<Partial<PreCloseRsvpState>>(path(eventId), signal ? { signal } : {});
+  return {
+    rsvp: res.rsvp ?? null,
+    coveredByPass: res.coveredByPass === true,
+    ...(res.serverNow ? { serverNow: res.serverNow } : {}),
+  };
+}
+
 export async function getMyRsvp(eventId: string, signal?: AbortSignal): Promise<RsvpView | null> {
-  return (await apiFetch<{ rsvp: RsvpView | null }>(path(eventId), signal ? { signal } : {})).rsvp;
+  return (await getMyRsvpState(eventId, signal)).rsvp;
+}
+
+export async function getPostCloseState(
+  eventId: string,
+  signal?: AbortSignal,
+): Promise<PostCloseRsvpState> {
+  return apiFetch<PostCloseRsvpState>(`${path(eventId)}/postclose`, signal ? { signal } : {});
 }
 
 export interface EventAttendeeView {
@@ -62,7 +117,7 @@ export interface EventAttendeeView {
 export interface DeclinedMemberView {
   readonly memberId: string;
   readonly displayName: string;
-  readonly status?: "declined" | "cancelled";
+  readonly status?: "declined" | "cancelled" | "late_cancelled";
   readonly respondedAt?: string;
 }
 
@@ -94,37 +149,40 @@ export async function putRsvp(
   eventId: string,
   guests: readonly string[],
   key: string = newIdempotencyKey(),
+  sourceId?: string,
 ): Promise<RsvpView> {
   const res = await apiFetch<{ rsvp: RsvpView }>(path(eventId), {
     method: "PUT",
     body: { guests },
     idempotencyKey: key,
   });
-  notifyRsvpUpdated(eventId);
+  notifyRsvpUpdated(eventId, sourceId);
   return res.rsvp;
 }
 
 export async function cancelRsvp(
   eventId: string,
   key: string = newIdempotencyKey(),
+  sourceId?: string,
 ): Promise<RsvpView> {
   const res = await apiFetch<{ rsvp: RsvpView }>(path(eventId), {
     method: "DELETE",
     idempotencyKey: key,
   });
-  notifyRsvpUpdated(eventId);
+  notifyRsvpUpdated(eventId, sourceId);
   return res.rsvp;
 }
 
 export async function declineRsvp(
   eventId: string,
   key: string = newIdempotencyKey(),
+  sourceId?: string,
 ): Promise<RsvpView> {
   const res = await apiFetch<{ rsvp: RsvpView }>(`${path(eventId)}/decline`, {
     method: "POST",
     idempotencyKey: key,
   });
-  notifyRsvpUpdated(eventId);
+  notifyRsvpUpdated(eventId, sourceId);
   return res.rsvp;
 }
 

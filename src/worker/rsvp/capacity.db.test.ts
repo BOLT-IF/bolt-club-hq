@@ -453,4 +453,127 @@ describe("event capacity changes (S4.4b)", () => {
     const w1Entries = await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.memberId, w1.id));
     expect(w1Entries.map((x) => x.amountSek)).toEqual([100]);
   });
+
+  it("v2 capacity preview & approval: enforces X-Booking-Contract, rejects stale expected, and keeps independent offers on partial cut", async () => {
+    const { admin, event: e } = await addEvent({ capacity: 3, bookingPolicy: "v2" });
+    const p1 = await makeMember(t.db, { displayName: "Player One" });
+    const w1 = await makeMember(t.db, { displayName: "Waiter One" });
+    const w2 = await makeMember(t.db, { displayName: "Waiter Two" });
+
+    await send("PUT", `/events/${e.id}/rsvp`, p1.clerkUserId, { body: { guests: [] } });
+    clock.set(at(25));
+    await closeEvent(t.db, clock, e.id);
+
+    clock.set(at(26));
+    const sendV2 = (
+      method: "POST" | "PATCH",
+      path: string,
+      clerkUserId: string,
+      body: unknown,
+      contract: string | null = "2",
+    ) => {
+      const headers: Record<string, string> = {
+        [TEST_IDENTITY_HEADER]: clerkUserId,
+        "Content-Type": "application/json",
+      };
+      if (contract !== null) headers["X-Booking-Contract"] = contract;
+      if (method === "PATCH") headers["Idempotency-Key"] = `cv2-${String(++keySeq)}`;
+      return app().request(path, { method, headers, body: JSON.stringify(body) }, testEnv);
+    };
+
+    // Waiters join and get offers (1/3 confirmed, 2 free spots).
+    for (const w of [w1, w2]) {
+      await sendV2("POST", `/events/${e.id}/rsvp/late`, w.clerkUserId, {});
+    }
+    await t.db.insert(rsvp).values([
+      {
+        id: "rsv_v2_w1",
+        eventId: e.id,
+        memberId: w1.id,
+        status: "offered",
+        tier: 2,
+        offerId: "off_w1",
+        requestedAt: at(26),
+      },
+      {
+        id: "rsv_v2_w2",
+        eventId: e.id,
+        memberId: w2.id,
+        status: "offered",
+        tier: 2,
+        offerId: "off_w2",
+        requestedAt: at(26),
+      },
+    ]);
+
+    // Stale PWA contract guard -> 409 refresh_required.
+    const noContract = await sendV2(
+      "PATCH",
+      `/events/${e.id}/capacity`,
+      admin.clerkUserId,
+      { capacity: 2 },
+      null,
+    );
+    expect(noContract.status).toBe(409);
+    expect(await noContract.json()).toEqual({ error: "refresh_required", minBookingContract: "2" });
+
+    // Missing expected -> 400 invalid_body.
+    const missingExp = await sendV2("PATCH", `/events/${e.id}/capacity`, admin.clerkUserId, {
+      capacity: 2,
+    });
+    expect(missingExp.status).toBe(400);
+
+    // Partial cut 3 -> 2 (1/2 confirmed, 1 free spot left): independent waiting offers STAY offered!
+    const prevRes = await sendV2("POST", `/events/${e.id}/capacity/preview`, admin.clerkUserId, {
+      capacity: 2,
+    });
+    expect(prevRes.status).toBe(200);
+    const { preview } = await prevRes.json<{
+      preview: {
+        currentCapacity: number;
+        finalCapacity: number;
+        bumpedSeatCount: number;
+        withdrawnOfferCount: number;
+        freeSpotsAfter: number;
+        expected: {
+          currentCapacity: number;
+          finalCapacity: number;
+          bumpedSeatCount: number;
+          withdrawnOfferCount: number;
+        };
+      };
+    }>();
+    expect(preview).toMatchObject({
+      currentCapacity: 3,
+      finalCapacity: 2,
+      bumpedSeatCount: 0,
+      withdrawnOfferCount: 0,
+      freeSpotsAfter: 1,
+    });
+
+    // Stale expected rejected with fresh preview.
+    const stale = await sendV2("PATCH", `/events/${e.id}/capacity`, admin.clerkUserId, {
+      capacity: 2,
+      expected: { ...preview.expected, withdrawnOfferCount: 2 },
+    });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({
+      error: "stale_action",
+      reason: "consequence_changed",
+      preview: { withdrawnOfferCount: 0 },
+    });
+
+    // Exact expected succeeds and keeps both offers active.
+    const ok = await sendV2("PATCH", `/events/${e.id}/capacity`, admin.clerkUserId, {
+      capacity: 2,
+      expected: preview.expected,
+    });
+    expect(ok.status).toBe(200);
+    expect((await t.db.select().from(rsvp).where(eq(rsvp.id, "rsv_v2_w1")))[0]?.status).toBe(
+      "offered",
+    );
+    expect((await t.db.select().from(rsvp).where(eq(rsvp.id, "rsv_v2_w2")))[0]?.status).toBe(
+      "offered",
+    );
+  });
 });

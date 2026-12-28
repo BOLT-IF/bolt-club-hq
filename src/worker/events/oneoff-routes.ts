@@ -2,10 +2,12 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 
 import { member, series, term } from "../../../db/schema";
+import { flagsFromEnv } from "../config/flags";
 import { idempotent } from "../core/idempotency";
 import { requireGuard } from "../core/permissions";
 import { createNotifyPort } from "../notifications/notify";
 import { scheduleEventWakeUp } from "../reminders/service";
+import { defaultBookingPolicyForNewEvent } from "../rsvp/policy";
 import type { AppEnv } from "../types";
 import { resolveEventAudience } from "./audience";
 import { eventsDeps } from "./deps";
@@ -90,6 +92,8 @@ const oneoffRoutes = new Hono<AppEnv>()
       }
     }
 
+    const bookingV2Enabled =
+      flagsFromEnv(c.env as unknown as Record<string, unknown>).booking_v2 === true;
     const row = await createEvent(
       {
         db: c.var.db,
@@ -99,7 +103,12 @@ const oneoffRoutes = new Hono<AppEnv>()
           c.var.logger.warn("og_publish_failed", { error: String(error) });
         },
       },
-      { ...plan.value, seriesId: null, createdBy: actor.id },
+      {
+        ...plan.value,
+        seriesId: null,
+        createdBy: actor.id,
+        bookingPolicy: defaultBookingPolicyForNewEvent(plan.value, { bookingV2Enabled }),
+      },
     );
 
     // Notify eligible active members (excluding the organizer who just created it).

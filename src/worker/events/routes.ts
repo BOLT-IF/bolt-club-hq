@@ -2,11 +2,17 @@ import { and, eq, inArray } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 
 import { pass, rsvp, series } from "../../../db/schema";
+import { flagsFromEnv } from "../config/flags";
 import { contextMiddleware } from "../core/context";
+import { idempotent } from "../core/idempotency";
 import { requireGuard } from "../core/permissions";
 import { closeDueEvents } from "../rsvp/close";
 import { updateEventDetails } from "../rsvp/eventchange";
-import { resolveEventBookingPolicy } from "../rsvp/policy";
+import {
+  activateBookingPolicyV2,
+  inventoryPaidEvents,
+  resolveEventBookingPolicy,
+} from "../rsvp/policy";
 import type { AppEnv } from "../types";
 import { canAccessEvent, filterAccessibleEvents } from "./audience";
 import { eventsDeps } from "./deps";
@@ -98,6 +104,7 @@ function parsePatch(body: unknown): EventPatch | null {
 export default new Hono<AppEnv>()
   .use("/events/*", contextMiddleware())
   .use("/series/*", contextMiddleware())
+  .use("/admin/booking-policy/*", contextMiddleware())
   .route("/", oneoffRoutes)
   .route("/", rosterLinkRoutes)
   .get("/events", requireGuard("member"), async (c) => {
@@ -182,4 +189,37 @@ export default new Hono<AppEnv>()
       return c.json({ error: result.error }, 409);
     }
     return detail(c, result.event);
-  });
+  })
+  .get("/admin/booking-policy/inventory", requireGuard("admin"), async (c) => {
+    const bookingV2Enabled =
+      flagsFromEnv(c.env as unknown as Record<string, unknown>).booking_v2 === true;
+    const inv = await inventoryPaidEvents(c.var.db, c.var.clock);
+    const summarize = (row: EventRow) => ({
+      id: row.id,
+      title: row.title,
+      startsAt: row.startsAt.toISOString(),
+      status: row.status,
+    });
+    return c.json({
+      bookingV2Enabled,
+      asOf: inv.asOf,
+      protected: inv.protected.map(summarize),
+      eligibleForV2: inv.eligibleForV2.map(summarize),
+    });
+  })
+  .post(
+    "/admin/booking-policy/activate-v2",
+    requireGuard("admin"),
+    idempotent("POST /api/v1/admin/booking-policy/activate-v2"),
+    async (c) => {
+      const actor = c.var.actor;
+      if (!actor) return c.json({ error: "forbidden" }, 403);
+      const bookingV2Enabled =
+        flagsFromEnv(c.env as unknown as Record<string, unknown>).booking_v2 === true;
+      if (!bookingV2Enabled) {
+        return c.json({ error: "booking_v2_disabled" }, 409);
+      }
+      const result = await activateBookingPolicyV2(c.var.db, c.var.clock, { actorId: actor.id });
+      return c.json(result, 200);
+    },
+  );

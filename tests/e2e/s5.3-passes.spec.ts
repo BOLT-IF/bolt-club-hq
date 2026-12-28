@@ -148,6 +148,19 @@ async function mockPassesApi(page: Page) {
   await page.route("**/api/v1/admin/passes", (route) =>
     route.fulfill(reply(200, revoked ? { passes: [] } : adminPassesResponse)),
   );
+  await page.route("**/api/v1/admin/passes/pas_rev/revoke-preview", (route) =>
+    route.fulfill(
+      reply(200, {
+        unpaidSek: 1200,
+        reverseAmountSek: 1200,
+        waiverCoverSek: 0,
+        overdueClosedCount: 0,
+        affectedOpenSessions: [],
+        retroChargedSessions: [],
+        totalRetroChargeSek: 0,
+      }),
+    ),
+  );
   await page.route("**/api/v1/admin/passes/pas_rev/revoke", (route) => {
     revoked = true;
     return route.fulfill(
@@ -193,6 +206,7 @@ test("admin filters pass holders and revokes an unpaid pass", async ({ page }) =
 
   await list.getByRole("button", { name: /revoke pass/i }).click();
   const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("1200 kr")).toBeVisible();
   await dialog.getByRole("button", { name: /confirm revocation/i }).click();
   await expect(page.getByText("No Active Pass Holders")).toBeVisible();
 });

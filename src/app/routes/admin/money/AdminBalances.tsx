@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { ApiError, apiFetch, newIdempotencyKey } from "../../../api/client";
+import { apiFetch } from "../../../api/client";
 import {
   Button,
   ChevronRightIcon,
   ClearIcon,
-  ConfirmDialog,
   EmptyState,
   ErrorState,
   ReceiptIcon,
@@ -17,13 +16,8 @@ import {
 import { useFeatureFlag, useFeatureFlagsLoaded } from "../../../lib/flags";
 import { navigate } from "../../../lib/navigate";
 import { AssignPassSheet } from "./AssignPassSheet";
-import {
-  balanceTone,
-  describeBalance,
-  describeError,
-  type AdminPassRow,
-  type BalanceRow,
-} from "./moneyApi";
+import { RevokePassDialog } from "./RevokePassDialog";
+import { balanceTone, describeBalance, type AdminPassRow, type BalanceRow } from "./moneyApi";
 import "../../members/members.css";
 import "./money.css";
 
@@ -169,8 +163,6 @@ export function AdminBalances() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [pendingRevoke, setPendingRevoke] = useState<AdminPassRow | null>(null);
-  const [revokeKey, setRevokeKey] = useState(newIdempotencyKey);
-  const [revoking, setRevoking] = useState(false);
   const [assignOpen, setAssignOpen] = useState(false);
 
   const load = useCallback(
@@ -261,33 +253,6 @@ export function AdminBalances() {
     : [];
   const totalOwed = state.rows.reduce((sum, r) => sum + r.owedSek, 0);
   const owesCount = state.rows.filter((r) => r.balanceSek > 0).length;
-
-  const handleConfirmRevoke = () => {
-    if (!pendingRevoke || revoking) return;
-    setRevoking(true);
-    apiFetch(`/admin/passes/${pendingRevoke.id}/revoke`, {
-      method: "POST",
-      body: {},
-      idempotencyKey: revokeKey,
-    })
-      .then(() => {
-        toast.show(`Revoked ${pendingRevoke.memberName}'s pass.`, "success");
-        setPendingRevoke(null);
-        setRevokeKey(newIdempotencyKey());
-        load();
-      })
-      .catch((error: unknown) => {
-        const code =
-          error instanceof ApiError ? (error.body as { error?: unknown } | null)?.error : undefined;
-        if (code !== "idempotency_key_in_progress") {
-          setRevokeKey(newIdempotencyKey());
-        }
-        toast.show(describeError(error), "danger");
-      })
-      .finally(() => {
-        setRevoking(false);
-      });
-  };
 
   return (
     <section className="bcq-page bcq-money-page" aria-labelledby="admin-balances-title">
@@ -503,7 +468,6 @@ export function AdminBalances() {
                       <Button
                         variant="destructive-tonal"
                         onClick={() => {
-                          setRevokeKey(newIdempotencyKey());
                           setPendingRevoke(p);
                         }}
                       >
@@ -560,20 +524,23 @@ export function AdminBalances() {
         </>
       )}
 
-      <ConfirmDialog
-        open={pendingRevoke !== null}
-        title="Revoke pass?"
-        description={
+      <RevokePassDialog
+        target={
           pendingRevoke
-            ? `Revoke ${pendingRevoke.memberName}'s ${pendingRevoke.seriesName} pass? This reverses the ${String(pendingRevoke.priceCharged)} kr charge, frees the seat, and downgrades their open RSVPs to tier 2.`
-            : ""
+            ? {
+                passId: pendingRevoke.id,
+                memberName: pendingRevoke.memberName,
+                seriesLabel: pendingRevoke.seriesName,
+              }
+            : null
         }
-        confirmLabel={revoking ? "Revoking..." : "Confirm revocation"}
-        destructive
-        onCancel={() => {
-          if (!revoking) setPendingRevoke(null);
+        onClose={() => {
+          setPendingRevoke(null);
         }}
-        onConfirm={handleConfirmRevoke}
+        onRevoked={() => {
+          setPendingRevoke(null);
+          load();
+        }}
       />
 
       {assignOpen ? (

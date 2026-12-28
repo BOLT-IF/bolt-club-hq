@@ -116,6 +116,19 @@ function stubApi(
       if (method === "GET" && path === "/admin/passes") {
         return Promise.resolve(json(200, { passes: [revocableAdminPass] }));
       }
+      if (method === "GET" && path.endsWith("/revoke-preview")) {
+        return Promise.resolve(
+          json(200, {
+            unpaidSek: 1200,
+            reverseAmountSek: 1200,
+            waiverCoverSek: 0,
+            overdueClosedCount: 0,
+            affectedOpenSessions: [],
+            retroChargedSessions: [],
+            totalRetroChargeSek: 0,
+          }),
+        );
+      }
       return Promise.resolve(postHandler(path, body));
     }),
   });
@@ -390,7 +403,11 @@ describe("admin balances revocable filter and pass revocation", () => {
 
     fireEvent.click(within(list).getByRole("button", { name: /revoke pass/i }));
     const dialog = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: /confirm revocation/i }));
+    const confirmBtn = within(dialog).getByRole("button", { name: /confirm revocation/i });
+    await waitFor(() => {
+      expect(confirmBtn.hasAttribute("disabled")).toBe(false);
+    });
+    fireEvent.click(confirmBtn);
 
     await waitFor(() => {
       expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);

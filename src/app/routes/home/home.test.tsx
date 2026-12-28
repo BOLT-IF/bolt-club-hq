@@ -549,4 +549,42 @@ describe("HomePage", () => {
     expect(screen.queryByText("My Pass Four Weeks Out")).toBeNull();
     expect(screen.queryByText(/More in Events/)).toBeNull();
   });
+
+  it("A02: routes paid unanswered events into the event without inline RSVP mutation buttons while keeping free shortcuts", async () => {
+    const calls = stubApi({
+      "/me": { body: { id: "mem_a02", role: "member", status: "active", seriesIds: [] } },
+      "/events": {
+        body: {
+          now: "2027-03-08T10:00:00.000Z",
+          myPassSeriesIds: [],
+          events: [
+            sampleEvent({
+              id: "e_paid",
+              slug: "paid-thu",
+              title: "Paid Competitive Doubles",
+              adhocFee: 85,
+              rsvpCloseAt: "2027-03-10T18:00:00.000Z",
+              myRsvpStatus: null,
+            }),
+          ],
+        },
+      },
+      "/me/ledger": { body: { balanceSek: 0, owedSek: 0, creditSek: 0, items: [] } },
+      "/me/payment-claims": { body: { claims: [] } },
+      "/passes/offers": { body: { offers: [], passes: [] } },
+      "/polls": { body: { polls: [] } },
+    });
+
+    renderHome();
+    expect(await screen.findByText("Paid Competitive Doubles")).toBeTruthy();
+    expect(screen.getByText(/85 kr drop-in/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Going to Paid Competitive Doubles/i })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Not Going to Paid Competitive Doubles/i }),
+    ).toBeNull();
+    expect(screen.getByRole("link", { name: /Open Event/i }).getAttribute("href")).toBe(
+      "/events/paid-thu",
+    );
+    expect(calls.some((c) => /\/events\/.+\/rsvp/.test(c))).toBe(false);
+  });
 });

@@ -188,6 +188,111 @@ describe("AttendanceHistoryPage (/history, S8.2)", () => {
     expect(highlighted?.textContent).toContain("Thursday XD");
   });
 
+  it("S14.4: keeps Late Cancelled distinct from No Show, counts once with return coexistence, hides Spot Refilled on v2, and excludes upcoming confirmations from attendance stats", async () => {
+    const v2History: MemberAttendanceHistory = {
+      items: [
+        {
+          eventId: "evt_fut",
+          title: "Next Week Doubles",
+          startsAt: "2099-05-01T18:00:00.000Z",
+          endsAt: "2099-05-01T19:30:00.000Z",
+          location: "Hall A",
+          shareSlug: "next-week",
+          eventStatus: "closed",
+          adhocFee: 85,
+          kind: "series",
+          bookingPolicy: "v2",
+          isUpcoming: true,
+          rsvp: {
+            id: "r_fut",
+            status: "confirmed",
+            tier: 2,
+            requestedAt: "2027-04-01T10:00:00.000Z",
+            confirmedAt: "2027-04-01T12:00:00.000Z",
+            cancelledAt: null,
+            firstLateCancelledAt: null,
+            refilled: false,
+            attendance: "unknown",
+            effectiveAttendance: null,
+          },
+          guests: [],
+          ledgerEntries: [],
+          netChargedSek: 85,
+          why: "Confirmed spot — 85 kr drop-in fee.",
+        },
+        {
+          eventId: "evt_ret",
+          title: "Returned Session",
+          startsAt: "2027-03-20T18:00:00.000Z",
+          endsAt: "2027-03-20T19:30:00.000Z",
+          location: "Hall B",
+          shareSlug: "returned-session",
+          eventStatus: "closed",
+          adhocFee: 85,
+          kind: "series",
+          bookingPolicy: "v2",
+          isUpcoming: false,
+          rsvp: {
+            id: "r_ret",
+            status: "confirmed",
+            tier: 2,
+            requestedAt: "2027-03-19T10:00:00.000Z",
+            confirmedAt: "2027-03-20T16:00:00.000Z",
+            cancelledAt: null,
+            firstLateCancelledAt: "2027-03-20T11:00:00.000Z",
+            refilled: true,
+            attendance: "attended",
+            effectiveAttendance: "attended",
+          },
+          guests: [],
+          ledgerEntries: [],
+          netChargedSek: 85,
+          why: "Returned after late cancellation — original 85 kr charge applied (no extra fee).",
+        },
+        {
+          eventId: "evt_ns",
+          title: "Missed Session",
+          startsAt: "2027-03-15T18:00:00.000Z",
+          endsAt: "2027-03-15T19:30:00.000Z",
+          location: "Hall C",
+          shareSlug: "missed-session",
+          eventStatus: "closed",
+          adhocFee: 85,
+          kind: "series",
+          bookingPolicy: "v2",
+          isUpcoming: false,
+          rsvp: {
+            id: "r_ns",
+            status: "confirmed",
+            tier: 2,
+            requestedAt: "2027-03-14T10:00:00.000Z",
+            confirmedAt: "2027-03-15T10:00:00.000Z",
+            cancelledAt: null,
+            firstLateCancelledAt: null,
+            refilled: false,
+            attendance: "no_show",
+            effectiveAttendance: "no_show",
+          },
+          guests: [],
+          ledgerEntries: [],
+          netChargedSek: 85,
+          why: "Confirmed spot, marked no-show — 85 kr charge stands.",
+        },
+      ],
+    };
+
+    configureApiClient({ fetch: vi.fn(() => Promise.resolve(json(v2History))) });
+    renderHistory();
+
+    await screen.findByText("Returned Session");
+    expect(screen.getByText("1 Attended · 1 Late Cancelled · 1 No Show · 1 Upcoming")).toBeTruthy();
+    expect(screen.queryByText("Spot Refilled")).toBeNull();
+    expect(screen.getByText("Confirmed")).toBeTruthy();
+    expect(screen.getByText("Attended")).toBeTruthy();
+    expect(screen.getByText("Late Cancelled")).toBeTruthy();
+    expect(screen.getByText("No Show")).toBeTruthy();
+  });
+
   it("shows empty state when there is no history and error state with retry on failure", async () => {
     let fail = true;
     configureApiClient({

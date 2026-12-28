@@ -969,4 +969,47 @@ describe("AttendeesPanel", () => {
       window.removeEventListener(RSVP_UPDATED_EVENT, onUpdated);
     }
   });
+
+  it("S14.4: displays Late Cancelled warning chip when API exposes late_cancelled (organizer/self) and Not Going for ordinary attendees", async () => {
+    configureApiClient({
+      fetch: vi.fn(() =>
+        Promise.resolve(
+          json(200, {
+            eventId: "evt_1",
+            capacity: 4,
+            attendees: [
+              {
+                memberId: "m_1",
+                displayName: "Ada Lovelace",
+                status: "confirmed",
+                guestCount: 0,
+                requestedAt: "2026-06-01T10:00:00Z",
+              },
+            ],
+            declined: [
+              {
+                memberId: "m_late",
+                displayName: "Erik Late",
+                status: "late_cancelled",
+                respondedAt: "2026-06-01T12:00:00Z",
+              },
+              {
+                memberId: "m_plain",
+                displayName: "Sara Ordinary",
+                status: "declined",
+                respondedAt: "2026-06-01T11:00:00Z",
+              },
+            ],
+          }),
+        ),
+      ),
+    });
+
+    render(<AttendeesPanel event={EVENT} viewer={{ canManage: true, canSeeAttendees: true }} />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Not Going (2)" }));
+    expect(screen.getByText("Erik Late")).toBeTruthy();
+    expect(screen.getByText("Late Cancelled")).toBeTruthy();
+    expect(screen.getByText("Sara Ordinary")).toBeTruthy();
+    expect(screen.getByText("Not Going")).toBeTruthy();
+  });
 });

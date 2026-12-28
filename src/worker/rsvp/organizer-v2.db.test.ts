@@ -8,6 +8,7 @@ import {
   clubSettings,
   event,
   guest,
+  idempotencyRecord,
   ledgerEntry,
   member,
   notification,
@@ -94,7 +95,10 @@ interface RemovePreviewBody {
     affectedSeats: Array<{ seatId: string; kind: "member" | "guest"; displayName: string }>;
     withdrawnOfferCount: number;
     expected: {
+      reason: string;
       reversedSek: number;
+      retainedSek: number;
+      reviewNeededCount: number;
       finalCapacity: number;
       affectedSeatIds: string[];
       withdrawnOfferCount: number;
@@ -310,7 +314,10 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
             memberId: target.id,
             reason: "player_cancelled",
             expected: {
+              reason: "player_cancelled",
               reversedSek: 0,
+              retainedSek: 0,
+              reviewNeededCount: 0,
               finalCapacity: 4,
               affectedSeatIds: [],
               withdrawnOfferCount: 0,
@@ -1035,5 +1042,183 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
         })
       ).status,
     ).toBe(200);
+  });
+
+  it("reduce_headcount on a host with a reused retained charge AND a confirmed guest preserves the host charge and reverses only the guest", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const host = await makeMember(t.db, { displayName: "Returning Host" });
+    const peer = await makeMember(t.db, { displayName: "Peer" });
+    const { ev } = await seedSeriesEvent(admin.id, { capacity: 3, maxGuestsPerMember: 1 });
+
+    await send("PUT", `/events/${ev.id}/rsvp`, host.clerkUserId, { body: { guests: [] } });
+    await send("PUT", `/events/${ev.id}/rsvp`, peer.clerkUserId, { body: { guests: [] } });
+    clock.set(new Date(T_CLOSE));
+    await closeEvent(t.db, clock, ev.id);
+
+    // Host late-cancels (retains 85 kr), rejoins (activeChargeReused = true), and adds + claims a confirmed guest (+85 kr).
+    clock.set(new Date(T_1000));
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host.clerkUserId, {
+      body: { action: "late_cancel" },
+    });
+    const retPrev = await previewAdd(ev.id, admin.clerkUserId, { memberId: host.id });
+    expect(retPrev.hasRetainedCharge).toBe(true);
+    expect(
+      (
+        await send("POST", `/events/${ev.id}/roster/add`, admin.clerkUserId, {
+          body: { memberId: host.id, expected: retPrev.expected },
+        })
+      ).status,
+    ).toBe(200);
+    expect((await rowOf(ev.id, host.id))?.activeChargeReused).toBe(true);
+
+    await send("PUT", `/events/${ev.id}/rsvp/late`, host.clerkUserId, {
+      body: { action: "guest_edit", guests: ["GuestOfRet"] },
+    });
+    const hostRow = await rowOf(ev.id, host.id);
+    const [gRow] = await t.db.select().from(guest).where(eq(guest.rsvpId, hostRow!.id));
+    expect(gRow?.status).toBe("offered");
+    expect(
+      (
+        await send("POST", `/events/${ev.id}/claim`, host.clerkUserId, {
+          body: { guestId: gRow!.id, offerId: gRow!.offerId, expectedFeeSek: FEE },
+        })
+      ).status,
+    ).toBe(200);
+    expect(await ledgerNet(ev.id, host.id)).toBe(2 * FEE);
+
+    // Reduce headcount removes host (reused 85 kr kept) + confirmed guest (85 kr reversed); capacity 3 -> 1.
+    const remPrev = await previewRemove(ev.id, admin.clerkUserId, {
+      memberId: host.id,
+      reason: "reduce_headcount",
+    });
+    expect(remPrev.hasReusedCharge).toBe(true);
+    expect(remPrev.reversedSek).toBe(FEE);
+    expect(remPrev.retainedSek).toBe(FEE);
+    expect(remPrev.capacityBefore).toBe(3);
+    expect(remPrev.capacityAfter).toBe(1);
+    expect(remPrev.affectedSeats.map((s) => s.displayName)).toContain(
+      "GuestOfRet (guest of Returning Host)",
+    );
+
+    const remRes = await send("POST", `/events/${ev.id}/roster/remove`, admin.clerkUserId, {
+      body: { memberId: host.id, reason: "reduce_headcount", expected: remPrev.expected },
+    });
+    expect(remRes.status).toBe(200);
+    expect(await ledgerNet(ev.id, host.id)).toBe(FEE);
+    const [evAfter] = await t.db.select().from(event).where(eq(event.id, ev.id));
+    expect(evAfter?.capacity).toBe(1);
+  });
+
+  it("replays /roster/add and /roster/remove from booking_action after idempotency deletion, after endsAt, and with stuck responseBody=null claim", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const p1 = await makeMember(t.db, { displayName: "Player One" });
+    const p2 = await makeMember(t.db, { displayName: "Player Two" });
+    const { ev } = await seedSeriesEvent(admin.id, { capacity: 3 });
+
+    await send("PUT", `/events/${ev.id}/rsvp`, p1.clerkUserId, { body: { guests: [] } });
+    clock.set(new Date(T_CLOSE));
+    await closeEvent(t.db, clock, ev.id);
+
+    clock.set(new Date(T_1000));
+    const addPrev = await previewAdd(ev.id, admin.clerkUserId, { memberId: p2.id });
+    const addBody = { memberId: p2.id, expected: addPrev.expected };
+    const addOk = await send("POST", `/events/${ev.id}/roster/add`, admin.clerkUserId, {
+      body: addBody,
+      key: "dur-add-1",
+    });
+    expect(addOk.status).toBe(200);
+
+    const remPrev = await previewRemove(ev.id, admin.clerkUserId, {
+      memberId: p1.id,
+      reason: "reduce_headcount",
+    });
+    const remBody = { memberId: p1.id, reason: "reduce_headcount", expected: remPrev.expected };
+    const remOk = await send("POST", `/events/${ev.id}/roster/remove`, admin.clerkUserId, {
+      body: remBody,
+      key: "dur-rem-1",
+    });
+    expect(remOk.status).toBe(200);
+
+    // Move clock past endsAt AND clear idempotency_record -> replay still recovers 200 (not 409 event_read_only).
+    clock.set(new Date("2027-04-01T21:00:00Z"));
+    await t.db.delete(idempotencyRecord);
+
+    const addReplayAfterEnd = await send("POST", `/events/${ev.id}/roster/add`, admin.clerkUserId, {
+      body: addBody,
+      key: "dur-add-1",
+    });
+    expect(addReplayAfterEnd.status).toBe(200);
+    expect(addReplayAfterEnd.headers.get("Idempotent-Replayed")).toBe("true");
+
+    const remReplayAfterEnd = await send(
+      "POST",
+      `/events/${ev.id}/roster/remove`,
+      admin.clerkUserId,
+      { body: remBody, key: "dur-rem-1" },
+    );
+    expect(remReplayAfterEnd.status).toBe(200);
+    expect(remReplayAfterEnd.headers.get("Idempotent-Replayed")).toBe("true");
+
+    // Simulate stuck idempotency_record with responseBody=null -> recovers committed booking_action.
+    const { sha256 } = await import("../core/idempotency");
+    const addHash = await sha256(`POST\n/events/${ev.id}/roster/add\n${JSON.stringify(addBody)}`);
+    const remHash = await sha256(
+      `POST\n/events/${ev.id}/roster/remove\n${JSON.stringify(remBody)}`,
+    );
+    await t.db.insert(idempotencyRecord).values([
+      {
+        key: "dur-add-1",
+        actorId: admin.id,
+        route: "POST /api/v1/events/:id/roster/add",
+        requestHash: addHash,
+        responseBody: null,
+        responseStatus: null,
+        createdAt: clock.now(),
+      },
+      {
+        key: "dur-rem-1",
+        actorId: admin.id,
+        route: "POST /api/v1/events/:id/roster/remove",
+        requestHash: remHash,
+        responseBody: null,
+        responseStatus: null,
+        createdAt: clock.now(),
+      },
+    ]);
+
+    const addRecovered = await send("POST", `/events/${ev.id}/roster/add`, admin.clerkUserId, {
+      body: addBody,
+      key: "dur-add-1",
+    });
+    expect(addRecovered.status).toBe(200);
+    expect(addRecovered.headers.get("Idempotent-Replayed")).toBe("true");
+
+    const remRecovered = await send("POST", `/events/${ev.id}/roster/remove`, admin.clerkUserId, {
+      body: remBody,
+      key: "dur-rem-1",
+    });
+    expect(remRecovered.status).toBe(200);
+    expect(remRecovered.headers.get("Idempotent-Replayed")).toBe("true");
+
+    // Uncommitted stuck claim with no booking_action row still returns 409 idempotency_key_in_progress.
+    const uncommittedBody = { memberId: p2.id, expected: addPrev.expected };
+    const uncommittedHash = await sha256(
+      `POST\n/events/${ev.id}/roster/add\n${JSON.stringify(uncommittedBody)}`,
+    );
+    await t.db.insert(idempotencyRecord).values({
+      key: "dur-add-uncommitted",
+      actorId: admin.id,
+      route: "POST /api/v1/events/:id/roster/add",
+      requestHash: uncommittedHash,
+      responseBody: null,
+      responseStatus: null,
+      createdAt: clock.now(),
+    });
+    const inProgress = await send("POST", `/events/${ev.id}/roster/add`, admin.clerkUserId, {
+      body: uncommittedBody,
+      key: "dur-add-uncommitted",
+    });
+    expect(inProgress.status).toBe(409);
+    expect(await inProgress.json()).toMatchObject({ error: "idempotency_key_in_progress" });
   });
 });

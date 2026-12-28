@@ -7,7 +7,7 @@ import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
 import type { Db, Tx } from "../core/db/client";
 import { publishEvent } from "../core/events";
-import { idempotent, SKIP_IDEMPOTENCY_STORE_HEADER } from "../core/idempotency";
+import { SKIP_IDEMPOTENCY_STORE_HEADER } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { CurrentMember, PrepaidPort } from "../core/ports";
 import { canAccessEvent } from "../events/audience";
@@ -31,6 +31,7 @@ import {
 import {
   buildBookingActionKey,
   checkBookingContract,
+  hydrateBookingActionResponse,
   lockBookingEvent,
   reconcilePaidOffers,
   replayBookingAction,
@@ -47,6 +48,7 @@ import {
   parseAddExpected,
   parseRemoveExpected,
   toStoredRemoveSnapshot,
+  withBookingActionRecovery,
   type AddMemberExpected,
   type AddMemberPreview,
   type RemoveMemberExpected,
@@ -215,19 +217,48 @@ export type OrganizerRosterResult =
       preview: AddMemberPreview | RemoveMemberPreview | null;
     };
 
-async function lockManageableEvent(
+async function lockEventForOrganizer(
   tx: Tx,
   eventId: string,
   actor: CurrentMember,
-  now: Date,
 ): Promise<{ ok: true; event: EventRow } | { ok: false; error: OrganizerRosterError }> {
   const e = await lockBookingEvent(tx, eventId);
   if (!e) return { ok: false, error: "not_found" };
   if (!canManageEvent(actor, e)) return { ok: false, error: "forbidden" };
+  return { ok: true, event: e };
+}
+
+function assertEventEditable(
+  e: EventRow,
+  now: Date,
+): { ok: true } | { ok: false; error: OrganizerRosterError } {
   if (isReadOnly(e, now) || e.status === "cancelled" || e.status === "completed") {
     return { ok: false, error: "event_read_only" };
   }
-  return { ok: true, event: e };
+  return { ok: true };
+}
+
+async function applyClosedRemovalCapacity(
+  tx: Tx,
+  clock: Clock,
+  e: EventRow,
+  reason: RemoveReason,
+  capacityAfter: number,
+): Promise<{ updatedEvent: EventRow; withdrawnOfferCount: number }> {
+  if (reason === "reduce_headcount") {
+    const [evRow] = await tx
+      .update(event)
+      .set({ capacity: capacityAfter })
+      .where(eq(event.id, e.id))
+      .returning();
+    if (!evRow) throw new Error("organizerRemoveMember: capacity update returned no row");
+    const reconciled = await reconcilePaidOffers(tx, clock, evRow, {
+      reason: "capacity_reduced",
+    });
+    return { updatedEvent: evRow, withdrawnOfferCount: reconciled.withdrawnCount };
+  }
+  const reconciled = await reconcilePaidOffers(tx, clock, e, { reason: "vacancy" });
+  return { updatedEvent: e, withdrawnOfferCount: reconciled.withdrawnCount };
 }
 
 export async function previewOrganizerAddMember(
@@ -237,10 +268,12 @@ export async function previewOrganizerAddMember(
   input: { eventId: string; actor: CurrentMember; memberId: string },
 ): Promise<{ ok: true; preview: AddMemberPreview } | { ok: false; error: OrganizerRosterError }> {
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
-  const now = clock.now();
   return db.transaction(async (tx) => {
-    const locked = await lockManageableEvent(tx, input.eventId, input.actor, now);
+    const locked = await lockEventForOrganizer(tx, input.eventId, input.actor);
     if (!locked.ok) return locked;
+    const now = clock.now();
+    const editable = assertEventEditable(locked.event, now);
+    if (!editable.ok) return editable;
     const e = locked.event;
     if (e.status === "closed" && isUnsettledTotalEvent(e)) {
       return { ok: false, error: "event_not_settled" } as const;
@@ -263,7 +296,7 @@ export async function previewOrganizerAddMember(
       .where(and(eq(rsvp.eventId, e.id), eq(rsvp.memberId, target.id)));
     return {
       ok: true,
-      preview: await computeAddPreview(tx, clock, prepaid, e, target, existing),
+      preview: await computeAddPreview(tx, clock, prepaid, e, target, existing, now),
     } as const;
   });
 }
@@ -282,10 +315,12 @@ export async function previewOrganizerRemoveMember(
   { ok: true; preview: RemoveMemberPreview } | { ok: false; error: OrganizerRosterError }
 > {
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
-  const now = clock.now();
   return db.transaction(async (tx) => {
-    const locked = await lockManageableEvent(tx, input.eventId, input.actor, now);
+    const locked = await lockEventForOrganizer(tx, input.eventId, input.actor);
     if (!locked.ok) return locked;
+    const now = clock.now();
+    const editable = assertEventEditable(locked.event, now);
+    if (!editable.ok) return editable;
     const e = locked.event;
     const [row] = await tx
       .select()
@@ -312,6 +347,7 @@ export async function previewOrganizerRemoveMember(
         currentGuests,
         targetGuest,
         input.reason,
+        now,
       ),
     } as const;
   });
@@ -336,17 +372,20 @@ export async function organizerAddMember(
   },
 ): Promise<OrganizerRosterResult> {
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
-  const now = clock.now();
 
   return db.transaction(async (tx) => {
-    const locked = await lockManageableEvent(tx, input.eventId, input.actor, now);
+    const locked = await lockEventForOrganizer(tx, input.eventId, input.actor);
     if (!locked.ok) return locked;
     const e = locked.event;
     const isV2 = resolveEventBookingPolicy(e) === "v2";
+    // Check durable replay before read-only check so lost responses recover after endsAt.
     if (isV2) {
       const replayed = await replayBookingAction(tx, input.bookingAction);
       if (replayed) return replayed;
     }
+    const now = clock.now();
+    const editable = assertEventEditable(e, now);
+    if (!editable.ok) return editable;
     if (e.status === "closed" && isUnsettledTotalEvent(e)) {
       return { ok: false, error: "event_not_settled" } as const;
     }
@@ -374,9 +413,10 @@ export async function organizerAddMember(
     let displacedOfferCount = 0;
     const overrideQueue = input.overrideQueue === true;
     const beforeStart = e.startsAt > now;
+    let addAuditReason = beforeStart ? "add" : "post_start_record";
 
     if (isV2 && e.status === "closed") {
-      const preview = await computeAddPreview(tx, clock, prepaid, e, target, existing);
+      const preview = await computeAddPreview(tx, clock, prepaid, e, target, existing, now);
       if (preview.requiresWaiterClaim) {
         return { ok: false, error: "waiter_must_claim" } as const;
       }
@@ -428,6 +468,11 @@ export async function organizerAddMember(
         } as const;
       }
       displacedOfferCount = preview.displacedOfferCount;
+      addAuditReason = preview.requiresOverride
+        ? "override_add"
+        : beforeStart
+          ? "add"
+          : "post_start_record";
     } else {
       if (existing?.status === "confirmed") {
         return {
@@ -515,7 +560,7 @@ export async function organizerAddMember(
           memberId: target.id,
           beneficiaryMemberId: target.id,
           selfBenefiting: input.actor.id === target.id,
-          reason: overrideQueue ? "override_add" : beforeStart ? "add" : "post_start_record",
+          reason: addAuditReason,
           status: nextStatus,
           capacityBefore: e.capacity,
           capacityAfter: e.capacity,
@@ -602,18 +647,21 @@ export async function organizerRemoveMember(
   },
 ): Promise<OrganizerRosterResult> {
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
-  const now = clock.now();
 
   return db.transaction(async (tx) => {
-    const locked = await lockManageableEvent(tx, input.eventId, input.actor, now);
+    const locked = await lockEventForOrganizer(tx, input.eventId, input.actor);
     if (!locked.ok) return locked;
     const e = locked.event;
     const isV2 = resolveEventBookingPolicy(e) === "v2";
 
+    // Check durable replay before read-only check so lost responses recover after endsAt.
     if (isV2) {
       const replayed = await replayRemoveAction(tx, input.bookingAction);
       if (replayed) return replayed;
     }
+    const now = clock.now();
+    const editable = assertEventEditable(e, now);
+    if (!editable.ok) return editable;
 
     const [row] = await tx
       .select()
@@ -676,6 +724,7 @@ export async function organizerRemoveMember(
         currentGuests,
         targetGuest,
         input.reason,
+        now,
       );
       if (requiresChoice && input.reason === "reduce_headcount" && preview.cannotReduceToZero) {
         return { ok: false, error: "cannot_reduce_to_zero" } as const;
@@ -728,24 +777,15 @@ export async function organizerRemoveMember(
         ) {
           await fillInstant(tx, clock, e, row.id);
         } else if (e.status === "closed" && targetGuest.status === "confirmed") {
-          if (reason === "reduce_headcount") {
-            const [evRow] = await tx
-              .update(event)
-              .set({ capacity: preview.capacityAfter })
-              .where(eq(event.id, e.id))
-              .returning();
-            if (!evRow) throw new Error("organizerRemoveMember: capacity update returned no row");
-            updatedEvent = evRow;
-            const reconciled = await reconcilePaidOffers(tx, clock, updatedEvent, {
-              reason: "capacity_reduced",
-            });
-            withdrawnOfferCount = reconciled.withdrawnCount;
-          } else {
-            const reconciled = await reconcilePaidOffers(tx, clock, updatedEvent, {
-              reason: "vacancy",
-            });
-            withdrawnOfferCount = reconciled.withdrawnCount;
-          }
+          const applied = await applyClosedRemovalCapacity(
+            tx,
+            clock,
+            updatedEvent,
+            reason,
+            preview.capacityAfter,
+          );
+          updatedEvent = applied.updatedEvent;
+          withdrawnOfferCount = applied.withdrawnOfferCount;
         }
 
         const updatedGuests = await guestsOf(tx, row.id);
@@ -868,24 +908,15 @@ export async function organizerRemoveMember(
         }
 
         if (row.status === "confirmed" || confirmedGuestIds.length > 0) {
-          if (reason === "reduce_headcount") {
-            const [evRow] = await tx
-              .update(event)
-              .set({ capacity: preview.capacityAfter })
-              .where(eq(event.id, e.id))
-              .returning();
-            if (!evRow) throw new Error("organizerRemoveMember: capacity update returned no row");
-            updatedEvent = evRow;
-            const reconciled = await reconcilePaidOffers(tx, clock, updatedEvent, {
-              reason: "capacity_reduced",
-            });
-            withdrawnOfferCount = reconciled.withdrawnCount;
-          } else {
-            const reconciled = await reconcilePaidOffers(tx, clock, updatedEvent, {
-              reason: "vacancy",
-            });
-            withdrawnOfferCount = reconciled.withdrawnCount;
-          }
+          const applied = await applyClosedRemovalCapacity(
+            tx,
+            clock,
+            updatedEvent,
+            reason,
+            preview.capacityAfter,
+          );
+          updatedEvent = applied.updatedEvent;
+          withdrawnOfferCount = applied.withdrawnOfferCount;
         }
       }
 
@@ -1185,7 +1216,11 @@ export default new Hono<AppEnv>()
   .post(
     ADD_PATH,
     requireGuard("member"),
-    idempotent("POST /api/v1/events/:id/roster/add", { cacheClientErrors: false }),
+    withBookingActionRecovery("POST /api/v1/events/:id/roster/add", {
+      parse: (body) => parseAddBody(body, true),
+      actionOf: () => "roster_add",
+      hydrate: hydrateBookingActionResponse,
+    }),
     async (c) => {
       const eventId = c.req.param("id");
       const err = await contractCheck(c, eventId);
@@ -1224,7 +1259,11 @@ export default new Hono<AppEnv>()
   .post(
     REMOVE_PATH,
     requireGuard("member"),
-    idempotent("POST /api/v1/events/:id/roster/remove", { cacheClientErrors: false }),
+    withBookingActionRecovery("POST /api/v1/events/:id/roster/remove", {
+      parse: (body) => parseRemoveBody(body, true),
+      actionOf: (parsed) => (parsed.reason === "admin_correction" ? "correction" : "roster_remove"),
+      hydrate: hydrateRemoveActionResponse,
+    }),
     async (c) => {
       const eventId = c.req.param("id");
       const err = await contractCheck(c, eventId);

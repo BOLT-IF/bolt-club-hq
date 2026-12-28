@@ -57,9 +57,11 @@ export function RosterRemoveSheet({
   const [staleNotice, setStaleNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const keyRef = useRef(newIdempotencyKey());
+  const seqRef = useRef(0);
 
   const loadPreview = async (nextReason?: RosterRemoveReason) => {
     if (!target) return;
+    const seq = ++seqRef.current;
     setLoading(true);
     setError(null);
     setStaleNotice(null);
@@ -69,25 +71,28 @@ export function RosterRemoveSheet({
         ...(target.guestId !== undefined ? { guestId: target.guestId } : {}),
         ...(nextReason !== undefined ? { reason: nextReason } : {}),
       });
+      if (seqRef.current !== seq) return;
       keyRef.current = newIdempotencyKey();
       setPreview(next);
       setReason(next.reason);
     } catch (err) {
+      if (seqRef.current !== seq) return;
       setError(errorText(err));
     } finally {
-      setLoading(false);
+      if (seqRef.current === seq) setLoading(false);
     }
   };
 
   useEffect(() => {
     if (!open || !target) return;
-    let active = true;
+    const ref = seqRef;
+    const seq = ++ref.current;
     previewRosterRemove(event.id, {
       memberId: target.memberId,
       ...(target.guestId !== undefined ? { guestId: target.guestId } : {}),
     })
       .then((next) => {
-        if (!active) return;
+        if (ref.current !== seq) return;
         keyRef.current = newIdempotencyKey();
         setPreview(next);
         setReason(next.reason);
@@ -96,12 +101,12 @@ export function RosterRemoveSheet({
         setLoading(false);
       })
       .catch((err: unknown) => {
-        if (!active) return;
+        if (ref.current !== seq) return;
         setError(errorText(err));
         setLoading(false);
       });
     return () => {
-      active = false;
+      ref.current++;
     };
   }, [open, event.id, target]);
 
@@ -172,9 +177,9 @@ export function RosterRemoveSheet({
     : preview?.isSimpleRemoval
       ? "Confirm Remove"
       : preview?.reason === "reduce_headcount"
-        ? "Reduce & Remove"
+        ? "Reduce"
         : isCorrection
-          ? "Apply Correction"
+          ? "Apply Fix"
           : "Confirm Remove";
 
   const footer = (
@@ -198,7 +203,7 @@ export function RosterRemoveSheet({
   return (
     <BottomSheet open={open} title={title} onClose={onClose} footer={footer}>
       <div className="bcq-roster-preview">
-        {target ? <p className="bcq-rsvp__hint">{target.label}</p> : null}
+        {target ? <p className="bcq-roster-target">{target.label}</p> : null}
 
         {staleNotice ? (
           <div className="bcq-roster-card bcq-roster-card--amber" role="alert">
@@ -281,6 +286,7 @@ export function RosterRemoveSheet({
                     {isCorrection ? (
                       <label className="bcq-roster-note">
                         <span className="bcq-roster-note__label">Correction Note</span>
+                        <span className="bcq-roster-meta-cue">Do not include names or emails.</span>
                         <textarea
                           className="bcq-roster-note__input"
                           placeholder="Describe the mistaken entry…"

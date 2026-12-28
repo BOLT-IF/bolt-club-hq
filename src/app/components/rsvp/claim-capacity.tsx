@@ -299,11 +299,7 @@ export function CapacityPanel({ event, viewer }: SlotProps) {
               disabled={busy || (preview.requiresOverride && !preview.canOverride)}
               onClick={() => void confirmV2()}
             >
-              {busy
-                ? "Saving…"
-                : preview.requiresOverride
-                  ? "Override & Lower"
-                  : "Confirm Capacity"}
+              {busy ? "Saving…" : preview.requiresOverride ? "Override" : "Confirm Capacity"}
             </Button>
           </div>
         </div>

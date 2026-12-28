@@ -8,7 +8,7 @@ import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
 import type { Db, Tx } from "../core/db/client";
 import { publishEvent } from "../core/events";
-import { idempotent, SKIP_IDEMPOTENCY_STORE_HEADER } from "../core/idempotency";
+import { SKIP_IDEMPOTENCY_STORE_HEADER } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { CurrentMember } from "../core/ports";
 import { canManageEvent, isReadOnly } from "../events/rules";
@@ -17,7 +17,7 @@ import type { AppEnv } from "../types";
 import { closeDueEvents } from "./close";
 import { findBookingAction, recordBookingAction, type BookingActionKey } from "./contracts";
 import { reverseMemberEventCharges } from "./eventchange";
-import type { EventRow, GuestRow, RsvpRow, RsvpStatus } from "./model";
+import type { EventRow, GuestRow, RsvpRow } from "./model";
 import {
   buildBookingActionKey,
   checkBookingContract,
@@ -27,7 +27,10 @@ import {
 import {
   computeCapacityPreview,
   expectedCapacityMatches,
+  isActiveStatus,
   parseCapacityExpected,
+  sortConfirmedForBump,
+  withBookingActionRecovery,
   type CapacityExpected,
   type CapacityPreview,
 } from "./organizer-preview";
@@ -38,8 +41,6 @@ import { loadRoster } from "./roster";
 const CAPACITY_PATH = "/events/:id/capacity";
 const CAPACITY_PREVIEW_PATH = "/events/:id/capacity/preview";
 const DEFAULT_CUTOFF_MIN = 180;
-const isActive = (status: RsvpStatus) =>
-  status !== "cancelled" && status !== "late_cancelled" && status !== "declined";
 
 const actorOf = requireActor;
 
@@ -114,7 +115,7 @@ async function applyPromoted(
       }
 
       const activeGuests = allGuests.filter(
-        (g) => g.rsvpId === row.id && isActive(g.status),
+        (g) => g.rsvpId === row.id && isActiveStatus(g.status),
       ).length;
       await publishEvent(tx, clock, {
         id: `evo_${crypto.randomUUID()}`,
@@ -211,15 +212,15 @@ export async function previewEventCapacityChange(
   | { ok: false; error: "not_found" | "forbidden" | "event_read_only" }
 > {
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
-  const now = clock.now();
   return db.transaction(async (tx) => {
     const e = await lockBookingEvent(tx, input.eventId);
     if (!e) return { ok: false, error: "not_found" } as const;
     if (!canManageEvent(input.actor, e)) return { ok: false, error: "forbidden" } as const;
+    const now = clock.now();
     if (isReadOnly(e, now)) return { ok: false, error: "event_read_only" } as const;
     return {
       ok: true,
-      preview: await computeCapacityPreview(tx, clock, e, input.actor, input.capacity),
+      preview: await computeCapacityPreview(tx, clock, e, input.actor, input.capacity, now),
     } as const;
   });
 }
@@ -243,33 +244,35 @@ export async function changeEventCapacity(
   },
 ): Promise<CapacityResult> {
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
-  const now = clock.now();
 
   return db.transaction(async (tx) => {
     const e = await lockBookingEvent(tx, input.eventId);
     if (!e) return { ok: false, error: "not_found" } as const;
     if (!canManageEvent(input.actor, e)) return { ok: false, error: "forbidden" } as const;
-    if (isReadOnly(e, now)) return { ok: false, error: "event_read_only" } as const;
 
     const isV2 = resolveEventBookingPolicy(e) === "v2";
+    // Check durable replay before read-only check so lost responses recover after endsAt.
+    if (isV2 && input.bookingAction) {
+      const found = await findBookingAction(tx, input.bookingAction);
+      if (found !== "miss") {
+        if (found.kind === "mismatch") {
+          return { ok: false, error: "idempotency_key_payload_mismatch" } as const;
+        }
+        return {
+          ok: true,
+          replayed: true,
+          statusCode: found.statusCode,
+          body: found.responseJson as Record<string, unknown>,
+        } as const;
+      }
+    }
+    const now = clock.now();
+    if (isReadOnly(e, now)) return { ok: false, error: "event_read_only" } as const;
+
     let v2Preview: CapacityPreview | null = null;
     if (isV2) {
-      if (input.bookingAction) {
-        const found = await findBookingAction(tx, input.bookingAction);
-        if (found !== "miss") {
-          if (found.kind === "mismatch") {
-            return { ok: false, error: "idempotency_key_payload_mismatch" } as const;
-          }
-          return {
-            ok: true,
-            replayed: true,
-            statusCode: found.statusCode,
-            body: found.responseJson as Record<string, unknown>,
-          } as const;
-        }
-      }
       if (!input.expected) return { ok: false, error: "invalid_body" } as const;
-      v2Preview = await computeCapacityPreview(tx, clock, e, input.actor, input.capacity);
+      v2Preview = await computeCapacityPreview(tx, clock, e, input.actor, input.capacity, now);
       if (input.capacity < v2Preview.confirmedCount) {
         if (!input.override) {
           return {
@@ -332,11 +335,7 @@ export async function changeEventCapacity(
           return { ok: false, error: "admin_required" } as const;
         }
 
-        const toBump = [...roster.confirmed].sort((a, b) => {
-          if (a.tier !== b.tier) return b.tier - a.tier;
-          if (a.requestedAt !== b.requestedAt) return b.requestedAt - a.requestedAt;
-          return a.id > b.id ? -1 : a.id < b.id ? 1 : 0;
-        });
+        const toBump = sortConfirmedForBump(roster.confirmed);
 
         const excess = confirmedCount - input.capacity;
         const notify = createNotifyPort({ db: tx, clock });
@@ -371,7 +370,7 @@ export async function changeEventCapacity(
             if (!updated) continue;
 
             const activeGuests = guests.filter(
-              (g) => g.rsvpId === row.id && isActive(g.status),
+              (g) => g.rsvpId === row.id && isActiveStatus(g.status),
             ).length;
             await publishEvent(tx, clock, {
               id: `evo_${crypto.randomUUID()}`,
@@ -674,7 +673,11 @@ export default new Hono<AppEnv>()
   .patch(
     CAPACITY_PATH,
     requireGuard("member"),
-    idempotent(`PATCH /api/v1${CAPACITY_PATH}`, { cacheClientErrors: false }),
+    withBookingActionRecovery(`PATCH /api/v1${CAPACITY_PATH}`, {
+      parse: (body) => parseCapacityBody(body, true),
+      actionOf: () => "capacity_change",
+      hydrate: (_tx, responseJson) => Promise.resolve(responseJson as Record<string, unknown>),
+    }),
     async (c) => {
       const eventId = c.req.param("id");
       const err = await contractCheck(c, eventId);

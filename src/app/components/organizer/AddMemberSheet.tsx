@@ -107,7 +107,10 @@ export function AddMemberSheet({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const keyRef = useRef(newIdempotencyKey());
 
-  const isV2Closed = event.bookingPolicy === "v2" && event.status === "closed";
+  const isV2Preview =
+    event.bookingPolicy === "v2" &&
+    (event.status === "closed" ||
+      (event.status === "scheduled" && new Date(event.rsvpCloseAt).getTime() <= nowMs));
   const beforeStart = new Date(event.startsAt).getTime() > nowMs;
 
   useEffect(() => {
@@ -164,7 +167,7 @@ export function AddMemberSheet({
     if (addingId || previewingId || isFull) return;
     setError(null);
     setStaleNotice(null);
-    if (!isV2Closed) {
+    if (!isV2Preview) {
       setAddingId(m.id);
       try {
         await apiFetch(`/events/${encodeURIComponent(event.id)}/roster/add`, {
@@ -259,9 +262,11 @@ export function AddMemberSheet({
       >
         {addingId
           ? "Adding…"
-          : preview.displacedOfferCount > 0 || preview.requiresOverride
+          : preview.displacedOfferCount > 0
             ? "Add & Displace"
-            : "Add Member"}
+            : preview.requiresOverride
+              ? "Add Ahead of Queue"
+              : "Add Member"}
       </Button>
     </div>
   ) : undefined;
@@ -331,7 +336,7 @@ export function AddMemberSheet({
 
             {preview.requiresOverride ? (
               <div className="bcq-roster-card bcq-roster-card--amber" role="status">
-                <p className="bcq-roster-card__title">Waitlist Override Warning</p>
+                <p className="bcq-roster-card__title">Waitlist Override</p>
                 {preview.displacedSeats.length > 0 ? (
                   <>
                     <p className="bcq-rsvp__hint">
@@ -403,7 +408,7 @@ export function AddMemberSheet({
                 {candidates.map((m) => {
                   const waitStatus = waitingStatusById.get(m.id);
                   const waiterBlocked =
-                    isV2Closed &&
+                    isV2Preview &&
                     beforeStart &&
                     (waitStatus === "waitlisted" || waitStatus === "offered");
                   const waitLabel =
@@ -435,9 +440,11 @@ export function AddMemberSheet({
                               {waitLabel}
                             </StatusChip>
                           ) : null}
-                          <span className="bcq-add-sheet__plus">
-                            {busyThis ? "Loading…" : <PlusIcon />}
-                          </span>
+                          {waiterBlocked ? null : (
+                            <span className="bcq-add-sheet__plus">
+                              {busyThis ? "Loading…" : <PlusIcon />}
+                            </span>
+                          )}
                         </span>
                       </button>
                     </li>

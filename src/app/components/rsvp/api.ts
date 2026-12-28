@@ -172,7 +172,10 @@ export interface AddMemberPreview {
 }
 
 export interface RemoveMemberExpected {
+  readonly reason: RosterRemoveReason;
   readonly reversedSek: number;
+  readonly retainedSek: number;
+  readonly reviewNeededCount: number;
   readonly finalCapacity: number;
   readonly affectedSeatIds: readonly string[];
   readonly withdrawnOfferCount: number;
@@ -207,6 +210,9 @@ export interface CapacityExpected {
   readonly currentCapacity: number;
   readonly finalCapacity: number;
   readonly bumpedSeatCount: number;
+  readonly bumpedSeatIds: readonly string[];
+  readonly reversedSek: number;
+  readonly reviewNeededCount: number;
   readonly withdrawnOfferCount: number;
 }
 

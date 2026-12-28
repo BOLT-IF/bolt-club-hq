@@ -1,12 +1,17 @@
 import { and, asc, eq, inArray, notExists } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import type { MiddlewareHandler } from "hono";
 
 import { guest, ledgerEntry, member, rsvp } from "../../../db/schema";
+import type { Candidate } from "../../domain/allocation";
 import { waiverCoverSek } from "../../domain/ledger";
 import type { Clock } from "../core/clock";
 import type { Tx } from "../core/db/client";
+import { idempotent } from "../core/idempotency";
 import type { CurrentMember, PrepaidPort } from "../core/ports";
 import { createLedgerService } from "../ledger/service";
+import type { AppEnv } from "../types";
+import { findBookingAction, type BookingActionKind } from "./contracts";
 import { isInMaterialChangeWindow } from "./eventchange";
 import {
   type EventRow,
@@ -15,7 +20,7 @@ import {
   type RsvpStatus,
   type RsvpView,
 } from "./model";
-import { computeSeatFeeSek, countEligibleQueue } from "./offers";
+import { buildBookingActionKey, computeSeatFeeSek, countEligibleQueue } from "./offers";
 import { resolveEventBookingPolicy } from "./policy";
 import { isUnsettledTotalEvent } from "./refill";
 import { loadRoster } from "./roster";
@@ -69,7 +74,10 @@ export interface AddMemberPreview {
 }
 
 export interface RemoveMemberExpected {
+  readonly reason: RemoveReason;
   readonly reversedSek: number;
+  readonly retainedSek: number;
+  readonly reviewNeededCount: number;
   readonly finalCapacity: number;
   readonly affectedSeatIds: readonly string[];
   readonly withdrawnOfferCount: number;
@@ -111,6 +119,9 @@ export interface CapacityExpected {
   readonly currentCapacity: number;
   readonly finalCapacity: number;
   readonly bumpedSeatCount: number;
+  readonly bumpedSeatIds: readonly string[];
+  readonly reversedSek: number;
+  readonly reviewNeededCount: number;
   readonly withdrawnOfferCount: number;
 }
 
@@ -135,6 +146,12 @@ export interface CapacityPreview {
 export const isActiveStatus = (status: RsvpStatus): boolean =>
   status !== "cancelled" && status !== "late_cancelled" && status !== "declined";
 
+const isRemoveReason = (v: unknown): v is RemoveReason =>
+  v === "simple" ||
+  v === "player_cancelled" ||
+  v === "reduce_headcount" ||
+  v === "admin_correction";
+
 const isSafeNonNegInt = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 
@@ -147,6 +164,60 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
   const sa = sortedIds(a);
   const sb = sortedIds(b);
   return sa.length === sb.length && sa.every((id, i) => id === sb[i]);
+}
+
+export const formatGuestPreviewLabel = (guestName: string, hostName: string): string =>
+  `${guestName} (guest of ${hostName})`;
+
+/** Reverse priority order for capacity bumps: guests -> non-prepaid -> prepaid, latest first. */
+export function sortConfirmedForBump(confirmed: readonly Candidate[]): Candidate[] {
+  return [...confirmed].sort((a, b) => {
+    if (a.tier !== b.tier) return b.tier - a.tier;
+    if (a.requestedAt !== b.requestedAt) return b.requestedAt - a.requestedAt;
+    return a.id > b.id ? -1 : a.id < b.id ? 1 : 0;
+  });
+}
+
+/**
+ * Recovers a committed `booking_action` row when an HTTP idempotency claim was left with
+ * `responseBody = null` (e.g. Worker terminated between commit and claim release under
+ * `SKIP_IDEMPOTENCY_STORE_HEADER`). Leaves `409 idempotency_key_in_progress` intact when no
+ * committed action exists yet.
+ */
+export function withBookingActionRecovery<P>(
+  route: string,
+  options: {
+    parse: (body: unknown) => P | null;
+    actionOf: (parsed: P) => BookingActionKind;
+    hydrate: (tx: Tx, responseJson: unknown) => Promise<Record<string, unknown>>;
+  },
+): MiddlewareHandler<AppEnv> {
+  const guard = idempotent(route, { cacheClientErrors: false });
+  return async (c, next) => {
+    const response = await guard(c, next);
+    if (!response || response.status !== 409) return response;
+    const conflict = await response.clone().json<{ error?: string }>();
+    if (conflict.error !== "idempotency_key_in_progress") return response;
+
+    const eventId = c.req.param("id");
+    if (!eventId) return response;
+    const raw: unknown = await c.req.json().catch(() => null);
+    const parsed = options.parse(raw);
+    if (!parsed) return response;
+    const key = await buildBookingActionKey(c, eventId, options.actionOf(parsed), parsed);
+    if (!key) return response;
+    const found = await c.var.db.transaction(async (tx) => {
+      const hit = await findBookingAction(tx, key);
+      if (hit === "miss" || hit.kind === "mismatch") return null;
+      return {
+        statusCode: hit.statusCode,
+        body: await options.hydrate(tx, hit.responseJson),
+      };
+    });
+    if (!found) return response;
+    c.header("Idempotent-Replayed", "true");
+    return c.json(found.body, found.statusCode as 200);
+  };
 }
 
 export function parseAddExpected(value: unknown): AddMemberExpected | null {
@@ -184,14 +255,20 @@ export function parseRemoveExpected(value: unknown): RemoveMemberExpected | null
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const obj = value as Record<string, unknown>;
   const allowed = new Set([
+    "reason",
     "reversedSek",
+    "retainedSek",
+    "reviewNeededCount",
     "finalCapacity",
     "affectedSeatIds",
     "withdrawnOfferCount",
   ]);
   if (Object.keys(obj).some((k) => !allowed.has(k))) return null;
   if (
+    !isRemoveReason(obj.reason) ||
     !isSafeNonNegInt(obj.reversedSek) ||
+    !isSafeNonNegInt(obj.retainedSek) ||
+    !isSafeNonNegInt(obj.reviewNeededCount) ||
     !isSafeNonNegInt(obj.finalCapacity) ||
     !isSafeNonNegInt(obj.withdrawnOfferCount) ||
     !isStringArray(obj.affectedSeatIds)
@@ -199,7 +276,10 @@ export function parseRemoveExpected(value: unknown): RemoveMemberExpected | null
     return null;
   }
   return {
+    reason: obj.reason,
     reversedSek: obj.reversedSek,
+    retainedSek: obj.retainedSek,
+    reviewNeededCount: obj.reviewNeededCount,
     finalCapacity: obj.finalCapacity,
     affectedSeatIds: sortedIds(obj.affectedSeatIds),
     withdrawnOfferCount: obj.withdrawnOfferCount,
@@ -213,6 +293,9 @@ export function parseCapacityExpected(value: unknown): CapacityExpected | null {
     "currentCapacity",
     "finalCapacity",
     "bumpedSeatCount",
+    "bumpedSeatIds",
+    "reversedSek",
+    "reviewNeededCount",
     "withdrawnOfferCount",
   ]);
   if (Object.keys(obj).some((k) => !allowed.has(k))) return null;
@@ -220,6 +303,9 @@ export function parseCapacityExpected(value: unknown): CapacityExpected | null {
     !isSafeNonNegInt(obj.currentCapacity) ||
     !isSafeNonNegInt(obj.finalCapacity) ||
     !isSafeNonNegInt(obj.bumpedSeatCount) ||
+    !isStringArray(obj.bumpedSeatIds) ||
+    !isSafeNonNegInt(obj.reversedSek) ||
+    !isSafeNonNegInt(obj.reviewNeededCount) ||
     !isSafeNonNegInt(obj.withdrawnOfferCount)
   ) {
     return null;
@@ -228,6 +314,9 @@ export function parseCapacityExpected(value: unknown): CapacityExpected | null {
     currentCapacity: obj.currentCapacity,
     finalCapacity: obj.finalCapacity,
     bumpedSeatCount: obj.bumpedSeatCount,
+    bumpedSeatIds: sortedIds(obj.bumpedSeatIds),
+    reversedSek: obj.reversedSek,
+    reviewNeededCount: obj.reviewNeededCount,
     withdrawnOfferCount: obj.withdrawnOfferCount,
   };
 }
@@ -263,7 +352,10 @@ export function expectedRemoveMatches(
   live: RemoveMemberExpected,
 ): boolean {
   return (
+    expected.reason === live.reason &&
     expected.reversedSek === live.reversedSek &&
+    expected.retainedSek === live.retainedSek &&
+    expected.reviewNeededCount === live.reviewNeededCount &&
     expected.finalCapacity === live.finalCapacity &&
     expected.withdrawnOfferCount === live.withdrawnOfferCount &&
     sameIds(expected.affectedSeatIds, live.affectedSeatIds)
@@ -278,7 +370,10 @@ export function expectedCapacityMatches(
     expected.currentCapacity === live.currentCapacity &&
     expected.finalCapacity === live.finalCapacity &&
     expected.bumpedSeatCount === live.bumpedSeatCount &&
-    expected.withdrawnOfferCount === live.withdrawnOfferCount
+    expected.reversedSek === live.reversedSek &&
+    expected.reviewNeededCount === live.reviewNeededCount &&
+    expected.withdrawnOfferCount === live.withdrawnOfferCount &&
+    sameIds(expected.bumpedSeatIds, live.bumpedSeatIds)
   );
 }
 
@@ -430,7 +525,7 @@ async function loadOutstandingOfferedSeats(
     .where(and(eq(rsvp.eventId, eventId), eq(rsvp.status, "offered")));
 
   const offeredGuests = await tx
-    .select({ seatId: guest.id, hostName: member.displayName })
+    .select({ seatId: guest.id, guestName: guest.name, hostName: member.displayName })
     .from(guest)
     .innerJoin(rsvp, eq(rsvp.id, guest.rsvpId))
     .innerJoin(member, eq(member.id, rsvp.memberId))
@@ -444,7 +539,11 @@ async function loadOutstandingOfferedSeats(
   }
   for (const g of offeredGuests) {
     if (!excludeSeatIds.has(g.seatId)) {
-      seats.push({ seatId: g.seatId, kind: "guest", displayName: `Guest of ${g.hostName}` });
+      seats.push({
+        seatId: g.seatId,
+        kind: "guest",
+        displayName: formatGuestPreviewLabel(g.guestName, g.hostName),
+      });
     }
   }
   return seats.sort((a, b) => (a.seatId < b.seatId ? -1 : a.seatId > b.seatId ? 1 : 0));
@@ -457,10 +556,11 @@ export async function computeAddPreview(
   e: EventRow,
   target: { id: string; displayName: string },
   existing: RsvpRow | undefined,
+  now: Date = clock.now(),
 ): Promise<AddMemberPreview> {
   const policy = resolveEventBookingPolicy(e);
   const isV2 = policy === "v2";
-  const beforeStart = e.startsAt > clock.now();
+  const beforeStart = e.startsAt > now;
   const alreadyConfirmed = existing?.status === "confirmed";
   const currentConfirmed = await countConfirmedSpots(tx, e.id);
   const isFull = !alreadyConfirmed && currentConfirmed >= e.capacity;
@@ -553,10 +653,10 @@ export async function computeRemovePreview(
   currentGuests: readonly GuestRow[],
   targetGuest: GuestRow | null,
   requestedReason?: RemoveReason,
+  now: Date = clock.now(),
 ): Promise<RemoveMemberPreview> {
   const policy = resolveEventBookingPolicy(e);
   const isV2 = policy === "v2";
-  const now = clock.now();
   const beforeStart = e.startsAt > now;
   const [hostMember] = await tx
     .select({ displayName: member.displayName })
@@ -574,12 +674,22 @@ export async function computeRemovePreview(
       : "player_cancelled";
 
   const affectedSeats: DisplacedSeat[] = targetGuest
-    ? [{ seatId: targetGuest.id, kind: "guest", displayName: targetGuest.name }]
+    ? [
+        {
+          seatId: targetGuest.id,
+          kind: "guest",
+          displayName: formatGuestPreviewLabel(targetGuest.name, hostName),
+        },
+      ]
     : [
         { seatId: row.id, kind: "member", displayName: hostName },
         ...currentGuests
           .filter((g) => isActiveStatus(g.status))
-          .map((g) => ({ seatId: g.id, kind: "guest" as const, displayName: g.name })),
+          .map((g) => ({
+            seatId: g.id,
+            kind: "guest" as const,
+            displayName: formatGuestPreviewLabel(g.name, hostName),
+          })),
       ];
   const affectedSeatIds = sortedIds(affectedSeats.map((s) => s.seatId));
 
@@ -656,7 +766,10 @@ export async function computeRemovePreview(
     affectedSeats,
     withdrawnOfferCount,
     expected: {
+      reason,
       reversedSek,
+      retainedSek,
+      reviewNeededCount,
       finalCapacity: capacityAfter,
       affectedSeatIds,
       withdrawnOfferCount,
@@ -670,10 +783,11 @@ export async function computeCapacityPreview(
   e: EventRow,
   actor: CurrentMember,
   nextCapacity: number,
+  now: Date = clock.now(),
 ): Promise<CapacityPreview> {
   const policy = resolveEventBookingPolicy(e);
   const isV2 = policy === "v2";
-  const beforeStart = e.startsAt > clock.now();
+  const beforeStart = e.startsAt > now;
   const { roster, memberById, guestById } = await loadRoster(tx, e);
   const confirmedCount = roster.confirmed.length;
   const requiresOverride = nextCapacity < confirmedCount;
@@ -684,11 +798,7 @@ export async function computeCapacityPreview(
   let reviewNeededCount = 0;
 
   if (requiresOverride) {
-    const sorted = [...roster.confirmed].sort((a, b) => {
-      if (a.tier !== b.tier) return b.tier - a.tier;
-      if (a.requestedAt !== b.requestedAt) return b.requestedAt - a.requestedAt;
-      return a.id > b.id ? -1 : a.id < b.id ? 1 : 0;
-    });
+    const sorted = sortConfirmedForBump(roster.confirmed);
     const excess = confirmedCount - nextCapacity;
     const memberIdsToLookup = new Set<string>();
     const chosen: Array<{
@@ -739,7 +849,8 @@ export async function computeCapacityPreview(
         seatId: c.seatId,
         kind: c.kind,
         memberId: c.memberId,
-        displayName: c.kind === "guest" ? (c.guestName ?? `Guest of ${hostName}`) : hostName,
+        displayName:
+          c.kind === "guest" ? formatGuestPreviewLabel(c.guestName ?? "Guest", hostName) : hostName,
       });
       const entry = byMember.get(c.memberId) ?? { includeMember: false, guestIds: [] };
       if (c.kind === "member") entry.includeMember = true;
@@ -787,6 +898,8 @@ export async function computeCapacityPreview(
     }
   }
 
+  const bumpedSeatIds = sortedIds(bumpedSeats.map((s) => s.seatId));
+
   return {
     policy,
     currentCapacity: e.capacity,
@@ -806,6 +919,9 @@ export async function computeCapacityPreview(
       currentCapacity: e.capacity,
       finalCapacity: nextCapacity,
       bumpedSeatCount: bumpedSeats.length,
+      bumpedSeatIds,
+      reversedSek,
+      reviewNeededCount,
       withdrawnOfferCount,
     },
   };

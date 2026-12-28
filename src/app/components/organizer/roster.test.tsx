@@ -276,7 +276,10 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
                   affectedSeats: [{ seatId: "r_w", kind: "member", displayName: "Bob" }],
                   withdrawnOfferCount: 0,
                   expected: {
+                    reason: "simple",
                     reversedSek: 0,
+                    retainedSek: 0,
+                    reviewNeededCount: 0,
                     finalCapacity: 2,
                     affectedSeatIds: ["r_w"],
                     withdrawnOfferCount: 0,
@@ -311,7 +314,10 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
                 affectedSeats: [{ seatId: "r_1", kind: "member", displayName: "Alice" }],
                 withdrawnOfferCount: 0,
                 expected: {
+                  reason,
                   reversedSek: reason === "admin_correction" ? 85 : 0,
+                  retainedSek: reason === "player_cancelled" ? 85 : 0,
+                  reviewNeededCount: 0,
                   finalCapacity: 2,
                   affectedSeatIds: ["r_1"],
                   withdrawnOfferCount: 0,
@@ -340,10 +346,11 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
     expect(reduceBtn.disabled).toBe(true);
     expect(screen.getByText(/last remaining confirmed seat/i)).toBeTruthy();
 
-    // Admin correction requires note.
+    // Admin correction requires note + shows zero-PII cue.
     fireEvent.click(screen.getByRole("button", { name: /Admin Correction/i }));
+    expect(await screen.findByText(/Do not include names or emails\./i)).toBeTruthy();
     const confirmBtn = await screen.findByRole<HTMLButtonElement>("button", {
-      name: /Apply Correction/i,
+      name: /Apply Fix/i,
     });
     expect(confirmBtn.disabled).toBe(true);
     fireEvent.change(screen.getByLabelText(/Correction Note/i), {
@@ -402,6 +409,9 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
                   currentCapacity: 4,
                   finalCapacity: 2,
                   bumpedSeatCount: 1,
+                  bumpedSeatIds: ["r_3"],
+                  reversedSek: 85,
+                  reviewNeededCount: 0,
                   withdrawnOfferCount: 1,
                 },
               },
@@ -423,7 +433,7 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
     // No nested BottomSheet dialog rendered.
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /Override & Lower/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Override$/i }));
     await waitFor(() => {
       const patch = calls.find((c) => c.path === "/events/evt_v2/capacity");
       expect(patch?.body).toEqual({
@@ -433,6 +443,9 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
           currentCapacity: 4,
           finalCapacity: 2,
           bumpedSeatCount: 1,
+          bumpedSeatIds: ["r_3"],
+          reversedSek: 85,
+          reviewNeededCount: 0,
           withdrawnOfferCount: 1,
         },
       });

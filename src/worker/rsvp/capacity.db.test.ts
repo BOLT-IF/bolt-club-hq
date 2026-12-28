@@ -6,6 +6,7 @@ import {
   clubSettings,
   event,
   guest,
+  idempotencyRecord,
   ledgerEntry,
   notification,
   rsvp,
@@ -452,5 +453,251 @@ describe("event capacity changes (S4.4b)", () => {
 
     const w1Entries = await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.memberId, w1.id));
     expect(w1Entries.map((x) => x.amountSek)).toEqual([100]);
+  });
+
+  it("v2 capacity preview & approval: enforces X-Booking-Contract, rejects stale expected, and keeps independent offers on partial cut", async () => {
+    const { admin, event: e } = await addEvent({ capacity: 3, bookingPolicy: "v2" });
+    const p1 = await makeMember(t.db, { displayName: "Player One" });
+    const w1 = await makeMember(t.db, { displayName: "Waiter One" });
+    const w2 = await makeMember(t.db, { displayName: "Waiter Two" });
+
+    const sendV2 = (
+      method: "PUT" | "POST" | "PATCH",
+      path: string,
+      clerkUserId: string,
+      body: unknown,
+      contract: string | null = "2",
+    ) => {
+      const headers: Record<string, string> = {
+        [TEST_IDENTITY_HEADER]: clerkUserId,
+        "Content-Type": "application/json",
+      };
+      if (contract !== null) headers["X-Booking-Contract"] = contract;
+      if (method !== "POST" || !path.endsWith("/preview")) {
+        headers["Idempotency-Key"] = `cv2-${String(++keySeq)}`;
+      }
+      return app().request(path, { method, headers, body: JSON.stringify(body) }, testEnv);
+    };
+
+    const p1Put = await sendV2("PUT", `/events/${e.id}/rsvp`, p1.clerkUserId, { guests: [] });
+    expect(p1Put.status).toBe(200);
+    clock.set(at(25));
+    await closeEvent(t.db, clock, e.id);
+
+    clock.set(at(26));
+
+    // Waiters are already offered (1/3 confirmed, 2 free spots).
+    await t.db.insert(rsvp).values([
+      {
+        id: "rsv_v2_w1",
+        eventId: e.id,
+        memberId: w1.id,
+        status: "offered",
+        tier: 2,
+        offerId: "off_w1",
+        requestedAt: at(26),
+      },
+      {
+        id: "rsv_v2_w2",
+        eventId: e.id,
+        memberId: w2.id,
+        status: "offered",
+        tier: 2,
+        offerId: "off_w2",
+        requestedAt: at(26),
+      },
+    ]);
+
+    // Stale PWA contract guard -> 409 refresh_required.
+    const noContract = await sendV2(
+      "PATCH",
+      `/events/${e.id}/capacity`,
+      admin.clerkUserId,
+      { capacity: 2 },
+      null,
+    );
+    expect(noContract.status).toBe(409);
+    expect(await noContract.json()).toEqual({ error: "refresh_required", minBookingContract: "2" });
+
+    // Missing expected -> 400 invalid_body.
+    const missingExp = await sendV2("PATCH", `/events/${e.id}/capacity`, admin.clerkUserId, {
+      capacity: 2,
+    });
+    expect(missingExp.status).toBe(400);
+
+    // Partial cut 3 -> 2 (1/2 confirmed, 1 free spot left): independent waiting offers STAY offered!
+    const prevRes = await sendV2("POST", `/events/${e.id}/capacity/preview`, admin.clerkUserId, {
+      capacity: 2,
+    });
+    expect(prevRes.status).toBe(200);
+    const { preview } = await prevRes.json<{
+      preview: {
+        currentCapacity: number;
+        finalCapacity: number;
+        bumpedSeatCount: number;
+        withdrawnOfferCount: number;
+        freeSpotsAfter: number;
+        expected: {
+          currentCapacity: number;
+          finalCapacity: number;
+          bumpedSeatCount: number;
+          bumpedSeatIds: string[];
+          reversedSek: number;
+          reviewNeededCount: number;
+          withdrawnOfferCount: number;
+        };
+      };
+    }>();
+    expect(preview).toMatchObject({
+      currentCapacity: 3,
+      finalCapacity: 2,
+      bumpedSeatCount: 0,
+      withdrawnOfferCount: 0,
+      freeSpotsAfter: 1,
+    });
+
+    // Stale expected rejected with fresh preview.
+    const stale = await sendV2("PATCH", `/events/${e.id}/capacity`, admin.clerkUserId, {
+      capacity: 2,
+      expected: { ...preview.expected, withdrawnOfferCount: 2 },
+    });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({
+      error: "stale_action",
+      reason: "consequence_changed",
+      preview: { withdrawnOfferCount: 0 },
+    });
+
+    // Exact expected succeeds and keeps both offers active.
+    const ok = await sendV2("PATCH", `/events/${e.id}/capacity`, admin.clerkUserId, {
+      capacity: 2,
+      expected: preview.expected,
+    });
+    expect(ok.status).toBe(200);
+    expect((await t.db.select().from(rsvp).where(eq(rsvp.id, "rsv_v2_w1")))[0]?.status).toBe(
+      "offered",
+    );
+    expect((await t.db.select().from(rsvp).where(eq(rsvp.id, "rsv_v2_w2")))[0]?.status).toBe(
+      "offered",
+    );
+  });
+
+  it("v2 capacity bump moves a confirmed guest to waitlist (leaving host confirmed & charged) and replays from booking_action after endsAt and stuck claim", async () => {
+    const { admin, event: e } = await addEvent({ capacity: 2, bookingPolicy: "v2" });
+    const host = await makeMember(t.db, { displayName: "Host Player" });
+    const sendV2 = (
+      method: "PUT" | "POST" | "PATCH",
+      path: string,
+      clerkUserId: string,
+      body: unknown,
+      key?: string,
+    ) => {
+      const headers: Record<string, string> = {
+        [TEST_IDENTITY_HEADER]: clerkUserId,
+        "Content-Type": "application/json",
+        "X-Booking-Contract": "2",
+      };
+      if (method !== "POST" || !path.endsWith("/preview")) {
+        headers["Idempotency-Key"] = key ?? `cv2g-${String(++keySeq)}`;
+      }
+      return app().request(path, { method, headers, body: JSON.stringify(body) }, testEnv);
+    };
+
+    const put = await sendV2("PUT", `/events/${e.id}/rsvp`, host.clerkUserId, {
+      guests: ["BumpedGuest"],
+    });
+    expect(put.status).toBe(200);
+    const guestId = (await put.json<{ rsvp: { guests: Array<{ id: string }> } }>()).rsvp.guests[0]!
+      .id;
+
+    clock.set(at(25));
+    await closeEvent(t.db, clock, e.id);
+
+    clock.set(at(26));
+    const prevRes = await sendV2("POST", `/events/${e.id}/capacity/preview`, admin.clerkUserId, {
+      capacity: 1,
+    });
+    expect(prevRes.status).toBe(200);
+    const { preview } = await prevRes.json<{
+      preview: {
+        bumpedSeats: Array<{ seatId: string; kind: string; displayName: string }>;
+        reversedSek: number;
+        expected: {
+          currentCapacity: number;
+          finalCapacity: number;
+          bumpedSeatCount: number;
+          bumpedSeatIds: string[];
+          reversedSek: number;
+          reviewNeededCount: number;
+          withdrawnOfferCount: number;
+        };
+      };
+    }>();
+    expect(preview.bumpedSeats).toEqual([
+      {
+        seatId: guestId,
+        kind: "guest",
+        memberId: host.id,
+        displayName: "BumpedGuest (guest of Host Player)",
+      },
+    ]);
+    expect(preview.reversedSek).toBe(120);
+    expect(preview.expected.bumpedSeatIds).toEqual([guestId]);
+
+    const capBody = { capacity: 1, override: true, expected: preview.expected };
+    const ok = await sendV2(
+      "PATCH",
+      `/events/${e.id}/capacity`,
+      admin.clerkUserId,
+      capBody,
+      "dur-cap-1",
+    );
+    expect(ok.status).toBe(200);
+
+    // Host stays confirmed & charged 120 kr; guest is waitlisted & reversed.
+    const [hostRow] = await t.db.select().from(rsvp).where(eq(rsvp.memberId, host.id));
+    const [guestRow] = await t.db.select().from(guest).where(eq(guest.id, guestId));
+    expect(hostRow?.status).toBe("confirmed");
+    expect(guestRow?.status).toBe("waitlisted");
+    const hostEntries = await t.db
+      .select()
+      .from(ledgerEntry)
+      .where(eq(ledgerEntry.memberId, host.id));
+    expect(hostEntries.reduce((s, r) => s + r.amountSek, 0)).toBe(120);
+
+    // Replay after endsAt with deleted idempotency_record recovers 200.
+    clock.set(at(60));
+    await t.db.delete(idempotencyRecord);
+    const replayAfterEnd = await sendV2(
+      "PATCH",
+      `/events/${e.id}/capacity`,
+      admin.clerkUserId,
+      capBody,
+      "dur-cap-1",
+    );
+    expect(replayAfterEnd.status).toBe(200);
+    expect(replayAfterEnd.headers.get("Idempotent-Replayed")).toBe("true");
+
+    // Simulate stuck responseBody=null idempotency claim -> recovers committed booking_action.
+    const { sha256 } = await import("../core/idempotency");
+    const hash = await sha256(`PATCH\n/events/${e.id}/capacity\n${JSON.stringify(capBody)}`);
+    await t.db.insert(idempotencyRecord).values({
+      key: "dur-cap-1",
+      actorId: admin.id,
+      route: "PATCH /api/v1/events/:id/capacity",
+      requestHash: hash,
+      responseBody: null,
+      responseStatus: null,
+      createdAt: clock.now(),
+    });
+    const recovered = await sendV2(
+      "PATCH",
+      `/events/${e.id}/capacity`,
+      admin.clerkUserId,
+      capBody,
+      "dur-cap-1",
+    );
+    expect(recovered.status).toBe(200);
+    expect(recovered.headers.get("Idempotent-Replayed")).toBe("true");
   });
 });

@@ -1,0 +1,361 @@
+import { useEffect, useRef, useState } from "react";
+
+import { ApiError, apiFetch, newIdempotencyKey } from "../../api/client";
+import type { EventDetail } from "../../api/events";
+import {
+  notifyRsvpUpdated,
+  previewRosterRemove,
+  type RemoveMemberPreview,
+  type RosterRemoveReason,
+} from "../rsvp/api";
+import { BottomSheet, Button } from "../ui";
+import "./roster.css";
+
+export interface RosterRemoveTarget {
+  readonly memberId: string;
+  readonly guestId?: string;
+  readonly label: string;
+  readonly status: "confirmed" | "requested" | "waitlisted" | "offered";
+}
+
+export interface RosterRemoveSheetProps {
+  readonly open: boolean;
+  readonly event: EventDetail;
+  readonly target: RosterRemoveTarget | null;
+  readonly onClose: () => void;
+  readonly onRemoved: (label: string) => void;
+}
+
+function errorText(err: unknown): string {
+  if (err instanceof ApiError) {
+    const code = (err.body as { error?: string } | null)?.error;
+    if (code === "refresh_required") {
+      return "Please refresh the app to load the latest booking rules.";
+    }
+    if (code === "admin_required") return "Only an admin can apply a correction.";
+    if (code === "note_required") return "Enter a correction note before applying.";
+    if (code === "cannot_reduce_to_zero") {
+      return "Cannot remove the last remaining confirmed seat.";
+    }
+    if (code === "event_read_only") return "This event can no longer be modified.";
+  }
+  return "Could not remove seat. Please try again.";
+}
+
+export function RosterRemoveSheet({
+  open,
+  event,
+  target,
+  onClose,
+  onRemoved,
+}: RosterRemoveSheetProps) {
+  const [reason, setReason] = useState<RosterRemoveReason>("player_cancelled");
+  const [note, setNote] = useState("");
+  const [preview, setPreview] = useState<RemoveMemberPreview | null>(null);
+  const [loading, setLoading] = useState(open && target !== null);
+  const [submitting, setSubmitting] = useState(false);
+  const [staleNotice, setStaleNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const keyRef = useRef(newIdempotencyKey());
+  const seqRef = useRef(0);
+
+  const loadPreview = async (nextReason?: RosterRemoveReason) => {
+    if (!target) return;
+    const seq = ++seqRef.current;
+    setLoading(true);
+    setError(null);
+    setStaleNotice(null);
+    try {
+      const next = await previewRosterRemove(event.id, {
+        memberId: target.memberId,
+        ...(target.guestId !== undefined ? { guestId: target.guestId } : {}),
+        ...(nextReason !== undefined ? { reason: nextReason } : {}),
+      });
+      if (seqRef.current !== seq) return;
+      keyRef.current = newIdempotencyKey();
+      setPreview(next);
+      setReason(next.reason);
+    } catch (err) {
+      if (seqRef.current !== seq) return;
+      setError(errorText(err));
+    } finally {
+      if (seqRef.current === seq) setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open || !target) return;
+    const ref = seqRef;
+    const seq = ++ref.current;
+    previewRosterRemove(event.id, {
+      memberId: target.memberId,
+      ...(target.guestId !== undefined ? { guestId: target.guestId } : {}),
+    })
+      .then((next) => {
+        if (ref.current !== seq) return;
+        keyRef.current = newIdempotencyKey();
+        setPreview(next);
+        setReason(next.reason);
+        setError(null);
+        setStaleNotice(null);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (ref.current !== seq) return;
+        setError(errorText(err));
+        setLoading(false);
+      });
+    return () => {
+      ref.current++;
+    };
+  }, [open, event.id, target]);
+
+  const selectReason = (next: RosterRemoveReason) => {
+    if (submitting || next === reason) return;
+    setReason(next);
+    void loadPreview(next);
+  };
+
+  const handleConfirm = async () => {
+    if (!target || !preview || submitting) return;
+    const isCorrection = preview.reason === "admin_correction";
+    if (isCorrection && note.trim() === "") {
+      setError("Enter a correction note before applying.");
+      return;
+    }
+    if (preview.reason === "reduce_headcount" && preview.cannotReduceToZero) return;
+
+    setSubmitting(true);
+    setError(null);
+    setStaleNotice(null);
+    try {
+      await apiFetch(`/events/${encodeURIComponent(event.id)}/roster/remove`, {
+        method: "POST",
+        body: {
+          memberId: target.memberId,
+          ...(target.guestId !== undefined ? { guestId: target.guestId } : {}),
+          reason: preview.reason,
+          ...(isCorrection ? { note: note.trim() } : {}),
+          expected: preview.expected,
+        },
+        idempotencyKey: keyRef.current,
+      });
+      keyRef.current = newIdempotencyKey();
+      notifyRsvpUpdated(event.id);
+      onRemoved(target.label);
+      onClose();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        const body = err.body as { error?: string; preview?: RemoveMemberPreview | null } | null;
+        if (body?.error === "stale_action") {
+          keyRef.current = newIdempotencyKey();
+          if (body.preview) {
+            setPreview(body.preview);
+            setReason(body.preview.reason);
+          }
+          setStaleNotice("The roster changed. Review the updated details before confirming.");
+          return;
+        }
+      }
+      setError(errorText(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const isCorrection = preview?.reason === "admin_correction";
+  const noteMissing = isCorrection && note.trim() === "";
+  const confirmDisabled =
+    !preview ||
+    loading ||
+    submitting ||
+    noteMissing ||
+    (preview.reason === "reduce_headcount" && preview.cannotReduceToZero);
+
+  const confirmLabel = submitting
+    ? "Saving…"
+    : preview?.isSimpleRemoval
+      ? "Confirm Remove"
+      : preview?.reason === "reduce_headcount"
+        ? "Reduce"
+        : isCorrection
+          ? "Apply Fix"
+          : "Confirm Remove";
+
+  const footer = (
+    <div className="bcq-roster-footer">
+      <Button variant="tonal" block disabled={submitting} onClick={onClose}>
+        Cancel
+      </Button>
+      <Button
+        variant="destructive-solid"
+        block
+        disabled={confirmDisabled}
+        onClick={() => void handleConfirm()}
+      >
+        {confirmLabel}
+      </Button>
+    </div>
+  );
+
+  const title = target?.guestId ? "Remove Guest" : "Remove Member";
+
+  return (
+    <BottomSheet open={open} title={title} onClose={onClose} footer={footer}>
+      <div className="bcq-roster-preview">
+        {target ? <p className="bcq-roster-target">{target.label}</p> : null}
+
+        {staleNotice ? (
+          <div className="bcq-roster-card bcq-roster-card--amber" role="alert">
+            <p className="bcq-roster-card__title">{staleNotice}</p>
+          </div>
+        ) : null}
+
+        {error ? (
+          <p role="alert" className="bcq-rsvp__error">
+            {error}
+          </p>
+        ) : null}
+
+        {loading && !preview ? <p className="bcq-rsvp__hint">Loading consequences…</p> : null}
+
+        {preview ? (
+          <>
+            {!preview.isSimpleRemoval ? (
+              <div className="bcq-roster-choices" role="group" aria-label="Removal Reason">
+                <button
+                  type="button"
+                  className={
+                    preview.reason === "player_cancelled"
+                      ? "bcq-roster-choice bcq-roster-choice--selected"
+                      : "bcq-roster-choice"
+                  }
+                  aria-pressed={preview.reason === "player_cancelled"}
+                  disabled={submitting}
+                  onClick={() => {
+                    selectReason("player_cancelled");
+                  }}
+                >
+                  <span className="bcq-roster-choice__title">Player Cancelled</span>
+                  <span className="bcq-roster-choice__sub">
+                    Applies normal cancellation rules and offers any pre-start vacancy.
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className={
+                    preview.reason === "reduce_headcount"
+                      ? "bcq-roster-choice bcq-roster-choice--selected"
+                      : "bcq-roster-choice"
+                  }
+                  aria-pressed={preview.reason === "reduce_headcount"}
+                  disabled={submitting || preview.cannotReduceToZero}
+                  onClick={() => {
+                    selectReason("reduce_headcount");
+                  }}
+                >
+                  <span className="bcq-roster-choice__title">Reduce Headcount</span>
+                  <span className="bcq-roster-choice__sub">
+                    {preview.cannotReduceToZero
+                      ? "Cannot remove the last remaining confirmed seat."
+                      : "Reverses applicable current charges and lowers capacity to remaining confirmed seats."}
+                  </span>
+                </button>
+
+                {preview.canAdminCorrect ? (
+                  <>
+                    <hr className="bcq-roster-divider" />
+                    <button
+                      type="button"
+                      className={
+                        isCorrection
+                          ? "bcq-roster-choice bcq-roster-choice--correction bcq-roster-choice--selected"
+                          : "bcq-roster-choice bcq-roster-choice--correction"
+                      }
+                      aria-pressed={isCorrection}
+                      disabled={submitting}
+                      onClick={() => {
+                        selectReason("admin_correction");
+                      }}
+                    >
+                      <span className="bcq-roster-choice__title">Admin Correction</span>
+                      <span className="bcq-roster-choice__sub">
+                        Reverses only a mistaken entry charge while preserving event capacity.
+                      </span>
+                    </button>
+                    {isCorrection ? (
+                      <label className="bcq-roster-note">
+                        <span className="bcq-roster-note__label">Correction Note</span>
+                        <span className="bcq-roster-meta-cue">Do not include names or emails.</span>
+                        <textarea
+                          className="bcq-roster-note__input"
+                          placeholder="Describe the mistaken entry…"
+                          maxLength={500}
+                          value={note}
+                          disabled={submitting}
+                          onChange={(e) => {
+                            setNote(e.target.value);
+                          }}
+                        />
+                      </label>
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="bcq-roster-card">
+              <p className="bcq-roster-card__title">Consequences</p>
+              <dl className="bcq-roster-kv">
+                <div className="bcq-roster-kv__row">
+                  <dt>Payer</dt>
+                  <dd>{preview.payerDisplayName}</dd>
+                </div>
+                <div className="bcq-roster-kv__row">
+                  <dt>Reversed</dt>
+                  <dd>{preview.reversedSek} kr</dd>
+                </div>
+                <div className="bcq-roster-kv__row">
+                  <dt>Retained</dt>
+                  <dd>{preview.retainedSek} kr</dd>
+                </div>
+                <div className="bcq-roster-kv__row">
+                  <dt>Capacity</dt>
+                  <dd>
+                    {preview.capacityBefore} → {preview.capacityAfter}
+                  </dd>
+                </div>
+              </dl>
+              {preview.affectedSeats.length > 0 ? (
+                <ul className="bcq-roster-list" aria-label="Affected Seats">
+                  {preview.affectedSeats.map((s) => (
+                    <li key={s.seatId}>{s.displayName}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+
+            {preview.hasReusedCharge ? (
+              <p className="bcq-rsvp__hint">Earlier retained late-cancellation fee stays intact.</p>
+            ) : null}
+            {preview.reviewNeededCount > 0 ? (
+              <div className="bcq-roster-card bcq-roster-card--amber" role="status">
+                <p className="bcq-roster-card__title">
+                  Partially waived charge requires admin review and will not be auto-reversed.
+                </p>
+              </div>
+            ) : null}
+            {preview.withdrawnOfferCount > 0 ? (
+              <div className="bcq-roster-card bcq-roster-card--amber" role="status">
+                <p className="bcq-roster-card__title">
+                  {preview.withdrawnOfferCount} open{" "}
+                  {preview.withdrawnOfferCount === 1 ? "offer" : "offers"} will be withdrawn.
+                </p>
+              </div>
+            ) : null}
+          </>
+        ) : null}
+      </div>
+    </BottomSheet>
+  );
+}

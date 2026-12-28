@@ -1,5 +1,5 @@
 import { and, eq, inArray } from "drizzle-orm";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 
 import { clubSettings, event, guest, rsvp } from "../../../db/schema";
 import { fillFromWaitlist, promote, type Candidate, type Roster } from "../../domain/allocation";
@@ -8,35 +8,65 @@ import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
 import type { Db, Tx } from "../core/db/client";
 import { publishEvent } from "../core/events";
-import { idempotent } from "../core/idempotency";
+import { SKIP_IDEMPOTENCY_STORE_HEADER } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { CurrentMember } from "../core/ports";
 import { canManageEvent, isReadOnly } from "../events/rules";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { closeDueEvents } from "./close";
+import { findBookingAction, recordBookingAction, type BookingActionKey } from "./contracts";
 import { reverseMemberEventCharges } from "./eventchange";
-import type { EventRow, GuestRow, RsvpRow, RsvpStatus } from "./model";
-import { reconcilePaidOffers } from "./offers";
+import type { EventRow, GuestRow, RsvpRow } from "./model";
+import {
+  buildBookingActionKey,
+  checkBookingContract,
+  lockBookingEvent,
+  reconcilePaidOffers,
+} from "./offers";
+import {
+  computeCapacityPreview,
+  expectedCapacityMatches,
+  isActiveStatus,
+  parseCapacityExpected,
+  sortConfirmedForBump,
+  withBookingActionRecovery,
+  type CapacityExpected,
+  type CapacityPreview,
+} from "./organizer-preview";
 import { resolveEventBookingPolicy } from "./policy";
 import { afterSeatsFilled, chargeConfirmedCandidate } from "./refill";
 import { loadRoster } from "./roster";
 
 const CAPACITY_PATH = "/events/:id/capacity";
+const CAPACITY_PREVIEW_PATH = "/events/:id/capacity/preview";
 const DEFAULT_CUTOFF_MIN = 180;
-const isActive = (status: RsvpStatus) =>
-  status !== "cancelled" && status !== "late_cancelled" && status !== "declined";
 
 const actorOf = requireActor;
 
-function parseCapacityBody(body: unknown): { capacity: number; override: boolean } | null {
+function parseCapacityBody(
+  body: unknown,
+  allowExpected: boolean,
+): { capacity: number; override: boolean; expected?: CapacityExpected } | null {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
-  const keys = Object.keys(body);
-  if (keys.some((k) => k !== "capacity" && k !== "override")) return null;
-  const { capacity, override } = body as { capacity?: unknown; override?: unknown };
+  const obj = body as Record<string, unknown>;
+  const allowed = allowExpected
+    ? new Set(["capacity", "override", "expected"])
+    : new Set(["capacity"]);
+  if (Object.keys(obj).some((k) => !allowed.has(k))) return null;
+  const { capacity, override } = obj;
   if (typeof capacity !== "number" || !Number.isSafeInteger(capacity) || capacity < 1) return null;
   if (override !== undefined && typeof override !== "boolean") return null;
-  return { capacity, override: override ?? false };
+  const out: { capacity: number; override: boolean; expected?: CapacityExpected } = {
+    capacity,
+    override: override ?? false,
+  };
+  if (allowExpected && obj.expected !== undefined) {
+    const exp = parseCapacityExpected(obj.expected);
+    if (!exp) return null;
+    out.expected = exp;
+  }
+  return out;
 }
 
 async function getCutoffMinutes(tx: Tx): Promise<number> {
@@ -85,7 +115,7 @@ async function applyPromoted(
       }
 
       const activeGuests = allGuests.filter(
-        (g) => g.rsvpId === row.id && isActive(g.status),
+        (g) => g.rsvpId === row.id && isActiveStatus(g.status),
       ).length;
       await publishEvent(tx, clock, {
         id: `evo_${crypto.randomUUID()}`,
@@ -145,43 +175,143 @@ async function applyPromoted(
 export type CapacityResult =
   | {
       ok: true;
+      isV2?: boolean;
       capacity: number;
       waitlistedCount: number;
       promotedCount: number;
       offeredCount: number;
+      reversedSek?: number;
+      retainedSek?: number;
+      withdrawnOfferCount?: number;
     }
-  | { ok: false; error: "not_found" | "forbidden" | "admin_required" | "event_read_only" }
-  | { ok: false; error: "capacity_below_confirmed"; confirmedCount: number; capacity: number };
+  | { ok: true; replayed: true; statusCode: number; body: Record<string, unknown> }
+  | {
+      ok: false;
+      error:
+        | "not_found"
+        | "forbidden"
+        | "admin_required"
+        | "event_read_only"
+        | "invalid_body"
+        | "idempotency_key_payload_mismatch";
+    }
+  | { ok: false; error: "capacity_below_confirmed"; confirmedCount: number; capacity: number }
+  | {
+      ok: false;
+      error: "stale_action";
+      reason: "consequence_changed";
+      preview: CapacityPreview;
+    };
+
+export async function previewEventCapacityChange(
+  db: Db,
+  clock: Clock,
+  input: { eventId: string; actor: CurrentMember; capacity: number },
+): Promise<
+  | { ok: true; preview: CapacityPreview }
+  | { ok: false; error: "not_found" | "forbidden" | "event_read_only" }
+> {
+  await closeDueEvents(db, clock, { targetEventId: input.eventId });
+  return db.transaction(async (tx) => {
+    const e = await lockBookingEvent(tx, input.eventId);
+    if (!e) return { ok: false, error: "not_found" } as const;
+    if (!canManageEvent(input.actor, e)) return { ok: false, error: "forbidden" } as const;
+    const now = clock.now();
+    if (isReadOnly(e, now)) return { ok: false, error: "event_read_only" } as const;
+    return {
+      ok: true,
+      preview: await computeCapacityPreview(tx, clock, e, input.actor, input.capacity, now),
+    } as const;
+  });
+}
 
 /**
  * Changes an event's capacity (PLAN §6.6).
+ * - On `v2`, requires matching `expected` consequences and records a PII-free `booking_action`.
  * - Lowering below confirmed count is blocked (409) without an admin override.
- * - With admin override, latest confirmed candidates (reverse tier order: guests, non-prepaid, prepaid)
- *   are moved to `waitlisted` and notified.
- * - Raising capacity promotes from the waitlist (auto-promote + refill before cutoff; offer from cutoff).
+ * - Raising capacity promotes from the waitlist (auto-promote + refill on legacy; offer on v2).
  */
 export async function changeEventCapacity(
   db: Db,
   clock: Clock,
-  input: { eventId: string; actor: CurrentMember; capacity: number; override: boolean },
+  input: {
+    eventId: string;
+    actor: CurrentMember;
+    capacity: number;
+    override: boolean;
+    expected?: CapacityExpected;
+    bookingAction?: BookingActionKey;
+  },
 ): Promise<CapacityResult> {
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
-  const now = clock.now();
 
   return db.transaction(async (tx) => {
-    const [e] = await tx.select().from(event).where(eq(event.id, input.eventId)).for("update");
+    const e = await lockBookingEvent(tx, input.eventId);
     if (!e) return { ok: false, error: "not_found" } as const;
     if (!canManageEvent(input.actor, e)) return { ok: false, error: "forbidden" } as const;
+
+    const isV2 = resolveEventBookingPolicy(e) === "v2";
+    // Check durable replay before read-only check so lost responses recover after endsAt.
+    if (isV2 && input.bookingAction) {
+      const found = await findBookingAction(tx, input.bookingAction);
+      if (found !== "miss") {
+        if (found.kind === "mismatch") {
+          return { ok: false, error: "idempotency_key_payload_mismatch" } as const;
+        }
+        return {
+          ok: true,
+          replayed: true,
+          statusCode: found.statusCode,
+          body: found.responseJson as Record<string, unknown>,
+        } as const;
+      }
+    }
+    const now = clock.now();
     if (isReadOnly(e, now)) return { ok: false, error: "event_read_only" } as const;
 
+    let v2Preview: CapacityPreview | null = null;
+    if (isV2) {
+      if (!input.expected) return { ok: false, error: "invalid_body" } as const;
+      v2Preview = await computeCapacityPreview(tx, clock, e, input.actor, input.capacity, now);
+      if (input.capacity < v2Preview.confirmedCount) {
+        if (!input.override) {
+          return {
+            ok: false,
+            error: "capacity_below_confirmed",
+            confirmedCount: v2Preview.confirmedCount,
+            capacity: input.capacity,
+          } as const;
+        }
+        if (input.actor.role !== "admin") {
+          return { ok: false, error: "admin_required" } as const;
+        }
+      }
+      if (!expectedCapacityMatches(input.expected, v2Preview.expected)) {
+        return {
+          ok: false,
+          error: "stale_action",
+          reason: "consequence_changed",
+          preview: v2Preview,
+        } as const;
+      }
+    }
+
     if (input.capacity === e.capacity) {
-      return {
-        ok: true,
+      const body = {
         capacity: e.capacity,
         waitlistedCount: 0,
         promotedCount: 0,
         offeredCount: 0,
-      } as const;
+        ...(isV2 ? { reversedSek: 0, retainedSek: 0, withdrawnOfferCount: 0 } : {}),
+      };
+      if (isV2 && input.bookingAction) {
+        await recordBookingAction(tx, clock, {
+          ...input.bookingAction,
+          statusCode: 200,
+          responseJson: body,
+        });
+      }
+      return { ok: true, ...(isV2 ? { isV2: true } : {}), ...body } as const;
     }
 
     const { roster, memberById, guestById, guests } = await loadRoster(tx, e);
@@ -190,6 +320,7 @@ export async function changeEventCapacity(
     if (input.capacity < e.capacity) {
       const confirmedCount = roster.confirmed.length;
       let waitlistedCount = 0;
+      const bumpedSeatIds: string[] = [];
 
       if (input.capacity < confirmedCount) {
         if (!input.override) {
@@ -204,13 +335,7 @@ export async function changeEventCapacity(
           return { ok: false, error: "admin_required" } as const;
         }
 
-        // Bump excess confirmed candidates in reverse priority order:
-        // tier 3 (guests) latest first -> tier 2 latest first -> tier 1 (prepaid) latest first.
-        const toBump = [...roster.confirmed].sort((a, b) => {
-          if (a.tier !== b.tier) return b.tier - a.tier;
-          if (a.requestedAt !== b.requestedAt) return b.requestedAt - a.requestedAt;
-          return a.id > b.id ? -1 : a.id < b.id ? 1 : 0;
-        });
+        const toBump = sortConfirmedForBump(roster.confirmed);
 
         const excess = confirmedCount - input.capacity;
         const notify = createNotifyPort({ db: tx, clock });
@@ -245,7 +370,7 @@ export async function changeEventCapacity(
             if (!updated) continue;
 
             const activeGuests = guests.filter(
-              (g) => g.rsvpId === row.id && isActive(g.status),
+              (g) => g.rsvpId === row.id && isActiveStatus(g.status),
             ).length;
             await publishEvent(tx, clock, {
               id: `evo_${crypto.randomUUID()}`,
@@ -269,6 +394,7 @@ export async function changeEventCapacity(
               link: `/events/${e.shareSlug}`,
               idempotencyKey: `capacity-waitlist:${e.id}:${row.id}:${String(now.getTime())}`,
             });
+            bumpedSeatIds.push(row.id);
             waitlistedCount++;
           } else {
             const g = guestById.get(target.id);
@@ -296,6 +422,7 @@ export async function changeEventCapacity(
               link: `/events/${e.shareSlug}`,
               idempotencyKey: `capacity-waitlist:${e.id}:guest:${g.id}:${String(now.getTime())}`,
             });
+            bumpedSeatIds.push(g.id);
             waitlistedCount++;
           }
         }
@@ -308,12 +435,15 @@ export async function changeEventCapacity(
         .returning();
       if (!updatedEvent) throw new Error("changeEventCapacity: update returned no row");
 
-      if (resolveEventBookingPolicy(updatedEvent) === "v2") {
+      let withdrawnOfferCount = 0;
+      if (isV2) {
         if (updatedEvent.status === "closed") {
-          await reconcilePaidOffers(tx, clock, updatedEvent, { reason: "capacity_reduced" });
+          const reconciled = await reconcilePaidOffers(tx, clock, updatedEvent, {
+            reason: "capacity_reduced",
+          });
+          withdrawnOfferCount = reconciled.withdrawnCount;
         }
       } else if (confirmedCount >= input.capacity) {
-        // No free spots remain: any pending "offered" spots can no longer be claimed.
         await tx
           .update(rsvp)
           .set({ status: "waitlisted" })
@@ -326,6 +456,7 @@ export async function changeEventCapacity(
             .where(and(inArray(guest.rsvpId, eventRsvpIds), eq(guest.status, "offered")));
         }
       }
+
       await audit(
         tx,
         clock,
@@ -335,18 +466,44 @@ export async function changeEventCapacity(
           entity: "event",
           entityId: e.id,
           before: { capacity: e.capacity },
-          after: { capacity: input.capacity, ...(input.override ? { override: true } : {}) },
+          after: isV2
+            ? {
+                capacity: input.capacity,
+                capacityBefore: e.capacity,
+                capacityAfter: input.capacity,
+                ...(input.override ? { override: true } : {}),
+                bumpedSeatIds,
+                reversedSek: v2Preview?.reversedSek ?? 0,
+                retainedSek: v2Preview?.retainedSek ?? 0,
+                reviewNeededCount: v2Preview?.reviewNeededCount ?? 0,
+                withdrawnOfferCount,
+              }
+            : { capacity: input.capacity, ...(input.override ? { override: true } : {}) },
         },
         `aud_${crypto.randomUUID()}`,
       );
 
-      return {
-        ok: true,
+      const resBody = {
         capacity: input.capacity,
         waitlistedCount,
         promotedCount: 0,
         offeredCount: 0,
-      } as const;
+        ...(isV2
+          ? {
+              reversedSek: v2Preview?.reversedSek ?? 0,
+              retainedSek: v2Preview?.retainedSek ?? 0,
+              withdrawnOfferCount,
+            }
+          : {}),
+      };
+      if (isV2 && input.bookingAction) {
+        await recordBookingAction(tx, clock, {
+          ...input.bookingAction,
+          statusCode: 200,
+          responseJson: resBody,
+        });
+      }
+      return { ok: true, ...(isV2 ? { isV2: true } : {}), ...resBody } as const;
     }
 
     // Raising capacity
@@ -362,7 +519,7 @@ export async function changeEventCapacity(
     let offeredCount = 0;
 
     if (e.status === "closed") {
-      if (resolveEventBookingPolicy(updatedEvent) === "v2") {
+      if (isV2) {
         const reconciled = await reconcilePaidOffers(tx, clock, updatedEvent, {
           reason: "vacancy",
         });
@@ -388,10 +545,6 @@ export async function changeEventCapacity(
             guests,
             true,
           );
-          // #197 (full-event refund rule): seats were filled by the raise. Refill
-          // eligibility is stamped — only cancels made at a LOWER capacity than the
-          // final one count (the seat was re-sold, not restored), and the engine's
-          // demand>supply bound keeps empty-seat raises free of refunds.
           await afterSeatsFilled(tx, clock, updatedEvent, promotedCount, {
             fromCapacityRaise: true,
           });
@@ -453,46 +606,121 @@ export async function changeEventCapacity(
         entity: "event",
         entityId: e.id,
         before: { capacity: e.capacity },
-        after: { capacity: input.capacity },
+        after: isV2
+          ? {
+              capacity: input.capacity,
+              capacityBefore: e.capacity,
+              capacityAfter: input.capacity,
+              offeredCount,
+              reversedSek: 0,
+              retainedSek: 0,
+              withdrawnOfferCount: 0,
+            }
+          : { capacity: input.capacity },
       },
       `aud_${crypto.randomUUID()}`,
     );
 
-    return {
-      ok: true,
+    const resBody = {
       capacity: input.capacity,
       waitlistedCount: 0,
       promotedCount,
       offeredCount,
-    } as const;
+      ...(isV2 ? { reversedSek: 0, retainedSek: 0, withdrawnOfferCount: 0 } : {}),
+    };
+    if (isV2 && input.bookingAction) {
+      await recordBookingAction(tx, clock, {
+        ...input.bookingAction,
+        statusCode: 200,
+        responseJson: resBody,
+      });
+    }
+    return { ok: true, ...(isV2 ? { isV2: true } : {}), ...resBody } as const;
   });
+}
+
+async function contractCheck(c: Context<AppEnv>, eventId: string): Promise<Response | null> {
+  const [e] = await c.var.db
+    .select({
+      kind: event.kind,
+      adhocFee: event.adhocFee,
+      bookingPolicy: event.bookingPolicy,
+    })
+    .from(event)
+    .where(eq(event.id, eventId));
+  return checkBookingContract(c, e);
 }
 
 export default new Hono<AppEnv>()
   .use(CAPACITY_PATH, contextMiddleware())
+  .use(CAPACITY_PREVIEW_PATH, contextMiddleware())
+  .post(CAPACITY_PREVIEW_PATH, requireGuard("member"), async (c) => {
+    const eventId = c.req.param("id");
+    const err = await contractCheck(c, eventId);
+    if (err) return err;
+    const parsed = parseCapacityBody(await c.req.json().catch(() => null), false);
+    if (!parsed) return c.json({ error: "invalid_body" }, 400);
+    const result = await previewEventCapacityChange(c.var.db, c.var.clock, {
+      eventId,
+      actor: actorOf(c),
+      capacity: parsed.capacity,
+    });
+    if (result.ok) return c.json({ preview: result.preview });
+    if (result.error === "not_found") return c.json({ error: "not_found" }, 404);
+    if (result.error === "forbidden") return c.json({ error: "forbidden" }, 403);
+    return c.json({ error: result.error }, 409);
+  })
   .patch(
     CAPACITY_PATH,
     requireGuard("member"),
-    idempotent(`PATCH /api/v1${CAPACITY_PATH}`),
+    withBookingActionRecovery(`PATCH /api/v1${CAPACITY_PATH}`, {
+      parse: (body) => parseCapacityBody(body, true),
+      actionOf: () => "capacity_change",
+      hydrate: (_tx, responseJson) => Promise.resolve(responseJson as Record<string, unknown>),
+    }),
     async (c) => {
-      const parsed = parseCapacityBody(await c.req.json().catch(() => null));
+      const eventId = c.req.param("id");
+      const err = await contractCheck(c, eventId);
+      if (err) return err;
+      const parsed = parseCapacityBody(await c.req.json().catch(() => null), true);
       if (!parsed) return c.json({ error: "invalid_body" }, 400);
+      const bookingAction = await buildBookingActionKey(c, eventId, "capacity_change", parsed);
 
       const result = await changeEventCapacity(c.var.db, c.var.clock, {
-        eventId: c.req.param("id"),
+        eventId,
         actor: actorOf(c),
         capacity: parsed.capacity,
         override: parsed.override,
+        ...(parsed.expected !== undefined ? { expected: parsed.expected } : {}),
+        ...(bookingAction ? { bookingAction } : {}),
       });
 
+      if (result.ok && "replayed" in result) {
+        c.header("Idempotent-Replayed", "true");
+        c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
+        return c.json(result.body, result.statusCode as 200);
+      }
       if (result.ok) {
+        if (result.isV2) c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
         return c.json({
           capacity: result.capacity,
           waitlistedCount: result.waitlistedCount,
           promotedCount: result.promotedCount,
           offeredCount: result.offeredCount,
+          ...(result.reversedSek !== undefined ? { reversedSek: result.reversedSek } : {}),
+          ...(result.retainedSek !== undefined ? { retainedSek: result.retainedSek } : {}),
+          ...(result.withdrawnOfferCount !== undefined
+            ? { withdrawnOfferCount: result.withdrawnOfferCount }
+            : {}),
         });
       }
+      if (result.error === "stale_action") {
+        return c.json(
+          { error: "stale_action", reason: result.reason, preview: result.preview },
+          409,
+        );
+      }
+      if (result.error === "invalid_body") return c.json({ error: "invalid_body" }, 400);
       if (result.error === "not_found") return c.json({ error: "not_found" }, 404);
       if (result.error === "forbidden" || result.error === "admin_required") {
         return c.json({ error: result.error }, 403);

@@ -4,6 +4,7 @@ import { ApiError, apiFetch, newIdempotencyKey } from "../../api/client";
 import { formatRsvpAt } from "../../routes/events/format";
 import type { SlotProps } from "../../routes/events/slots";
 import { AddMemberSheet } from "../organizer/AddMemberSheet";
+import { RosterRemoveSheet } from "../organizer/RosterRemoveSheet";
 import {
   Button,
   ConfirmDialog,
@@ -721,17 +722,51 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
               }}
             />
           ) : null}
-          <ConfirmDialog
-            open={removeTarget !== null}
-            title={removeTarget?.kind === "guest" ? "Remove guest" : "Remove member"}
-            description={removeTarget ? removeDescription(removeTarget, event.title) : ""}
-            confirmLabel="Confirm Remove"
-            destructive
-            onCancel={() => {
-              setRemoveTarget(null);
-            }}
-            onConfirm={() => void handleConfirmRemove()}
-          />
+          {event.bookingPolicy === "v2" ? (
+            removeTarget ? (
+              <RosterRemoveSheet
+                key={
+                  removeTarget.kind === "guest"
+                    ? `${removeTarget.host.memberId}:${removeTarget.guestId}`
+                    : removeTarget.member.memberId
+                }
+                open
+                event={event}
+                target={
+                  removeTarget.kind === "guest"
+                    ? {
+                        memberId: removeTarget.host.memberId,
+                        guestId: removeTarget.guestId,
+                        label: removeTarget.label,
+                        status: removeTarget.status,
+                      }
+                    : {
+                        memberId: removeTarget.member.memberId,
+                        label: removeTarget.member.displayName,
+                        status: removeTarget.member.status,
+                      }
+                }
+                onClose={() => {
+                  setRemoveTarget(null);
+                }}
+                onRemoved={(label) => {
+                  setRosterNotice(`Removed ${label}.`);
+                }}
+              />
+            ) : null
+          ) : (
+            <ConfirmDialog
+              open={removeTarget !== null}
+              title={removeTarget?.kind === "guest" ? "Remove guest" : "Remove member"}
+              description={removeTarget ? removeDescription(removeTarget, event.title) : ""}
+              confirmLabel="Confirm Remove"
+              destructive
+              onCancel={() => {
+                setRemoveTarget(null);
+              }}
+              onConfirm={() => void handleConfirmRemove()}
+            />
+          )}
         </>
       ) : null}
     </section>

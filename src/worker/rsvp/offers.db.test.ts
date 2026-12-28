@@ -637,12 +637,22 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     expect(oldOfferId).toMatch(/^off_/);
 
     // Capacity cut withdraws offer.
-    await send("PATCH", `/events/${ev.id}/capacity`, admin, { body: { capacity: 1 } });
+    const cutPrev = await (
+      await send("POST", `/events/${ev.id}/capacity/preview`, admin, { body: { capacity: 1 } })
+    ).json<{ preview: { expected: unknown } }>();
+    await send("PATCH", `/events/${ev.id}/capacity`, admin, {
+      body: { capacity: 1, expected: cutPrev.preview.expected },
+    });
     expect((await rowOf(ev.id, waiter.id))?.status).toBe("waitlisted");
     expect((await rowOf(ev.id, waiter.id))?.offerId).toBeNull();
 
     // Capacity raise reissues offer with a FRESH offerId at the same price.
-    await send("PATCH", `/events/${ev.id}/capacity`, admin, { body: { capacity: 2 } });
+    const raisePrev = await (
+      await send("POST", `/events/${ev.id}/capacity/preview`, admin, { body: { capacity: 2 } })
+    ).json<{ preview: { expected: unknown } }>();
+    await send("PATCH", `/events/${ev.id}/capacity`, admin, {
+      body: { capacity: 2, expected: raisePrev.preview.expected },
+    });
     const newOfferId = (await rowOf(ev.id, waiter.id))!.offerId!;
     expect(newOfferId).toMatch(/^off_/);
     expect(newOfferId).not.toBe(oldOfferId);
@@ -683,12 +693,17 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     });
     const offerId = (await rowOf(ev.id, waiter.id))!.offerId!;
 
+    const addPrev = await (
+      await send("POST", `/events/${ev.id}/roster/add/preview`, admin, {
+        body: { memberId: newcomer.id },
+      })
+    ).json<{ preview: { expected: unknown } }>();
     const [claimRes, addRes] = await Promise.all([
       send("POST", `/events/${ev.id}/claim`, waiter, {
         body: { offerId, expectedFeeSek: FEE },
       }),
       send("POST", `/events/${ev.id}/roster/add`, admin, {
-        body: { memberId: newcomer.id },
+        body: { memberId: newcomer.id, overrideQueue: true, expected: addPrev.preview.expected },
       }),
     ]);
 
@@ -889,7 +904,12 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
       expect(await chargesFor(ev.id, w2.id)).toHaveLength(0);
 
       // 2) Capacity increase -> still offered, zero auto-promotion.
-      await send("PATCH", `/events/${ev.id}/capacity`, admin, { body: { capacity: 4 } });
+      const capPrev = await (
+        await send("POST", `/events/${ev.id}/capacity/preview`, admin, { body: { capacity: 4 } })
+      ).json<{ preview: { expected: unknown } }>();
+      await send("PATCH", `/events/${ev.id}/capacity`, admin, {
+        body: { capacity: 4, expected: capPrev.preview.expected },
+      });
       expect((await rowOf(ev.id, w1.id))?.status, `${label} cap raise w1`).toBe("offered");
       expect((await rowOf(ev.id, w2.id))?.status, `${label} cap raise w2`).toBe("offered");
       expect(await chargesFor(ev.id, w1.id)).toHaveLength(0);
@@ -920,7 +940,18 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
             idempotencyKey: `exit-${label}`,
           });
         } else {
-          await send("POST", `/events/${e2.id}/roster/remove`, admin, { body: { memberId: p.id } });
+          const remPrev = await (
+            await send("POST", `/events/${e2.id}/roster/remove/preview`, admin, {
+              body: { memberId: p.id, reason: "player_cancelled" },
+            })
+          ).json<{ preview: { expected: unknown } }>();
+          await send("POST", `/events/${e2.id}/roster/remove`, admin, {
+            body: {
+              memberId: p.id,
+              reason: "player_cancelled",
+              expected: remPrev.preview.expected,
+            },
+          });
         }
 
         const wr = await rowOf(e2.id, w.id);
@@ -1109,7 +1140,12 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     await send("POST", `/events/${ev2.id}/rsvp/late-cancel`, p2, {
       body: { action: "late_cancel" },
     });
-    await send("PATCH", `/events/${ev2.id}/capacity`, admin, { body: { capacity: 1 } });
+    const cutPrev2 = await (
+      await send("POST", `/events/${ev2.id}/capacity/preview`, admin, { body: { capacity: 1 } })
+    ).json<{ preview: { expected: unknown } }>();
+    await send("PATCH", `/events/${ev2.id}/capacity`, admin, {
+      body: { capacity: 1, expected: cutPrev2.preview.expected },
+    });
 
     const cutNotifs = await t.db.select().from(notification).where(eq(notification.memberId, w.id));
     expect(
@@ -1117,7 +1153,12 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     ).toBe(true);
 
     // Raising capacity reissues a fresh offer and sends exactly 1 new offer notification.
-    await send("PATCH", `/events/${ev2.id}/capacity`, admin, { body: { capacity: 2 } });
+    const raisePrev2 = await (
+      await send("POST", `/events/${ev2.id}/capacity/preview`, admin, { body: { capacity: 2 } })
+    ).json<{ preview: { expected: unknown } }>();
+    await send("PATCH", `/events/${ev2.id}/capacity`, admin, {
+      body: { capacity: 2, expected: raisePrev2.preview.expected },
+    });
     const reissuedNotifs = (
       await t.db.select().from(notification).where(eq(notification.memberId, w.id))
     ).filter((n) => n.title === "Spot available");

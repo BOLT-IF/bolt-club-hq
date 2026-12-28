@@ -330,8 +330,13 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
       await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, {
         body: { action: "late_cancel" },
       });
+      const addPrev = await (
+        await send("POST", `/events/${ev.id}/roster/add/preview`, admin.clerkUserId, {
+          body: { memberId: johan.id },
+        })
+      ).json<{ preview: { expected: unknown } }>();
       const add = await send("POST", `/events/${ev.id}/roster/add`, admin.clerkUserId, {
-        body: { memberId: johan.id },
+        body: { memberId: johan.id, expected: addPrev.preview.expected },
       });
       expect(add.status).toBe(200);
 
@@ -365,8 +370,13 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
         body: { action: "late_cancel" },
       });
       clock.set(at(27));
+      const raisePrev = await (
+        await send("POST", `/events/${ev.id}/capacity/preview`, admin.clerkUserId, {
+          body: { capacity: 2 },
+        })
+      ).json<{ preview: { expected: unknown } }>();
       const raise = await send("PATCH", `/events/${ev.id}/capacity`, admin.clerkUserId, {
-        body: { capacity: 2 },
+        body: { capacity: 2, expected: raisePrev.preview.expected },
       });
       expect(raise.status).toBe(200);
 
@@ -538,10 +548,20 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     expect(returnedRow?.activeChargeEntryId).not.toBeNull();
     expect(returnedRow?.activeChargeReused).toBe(true);
 
-    // Scenario 8: captain removes Anders' return as a correction -> retained 85 kr stays intact!
+    // Scenario 8: admin corrects Anders' return -> retained 85 kr stays intact!
     clock.set(at(47));
+    const remPrev = await (
+      await send("POST", `/events/${ev.id}/roster/remove/preview`, admin.clerkUserId, {
+        body: { memberId: anders.id, reason: "admin_correction" },
+      })
+    ).json<{ preview: { expected: unknown } }>();
     const rem = await send("POST", `/events/${ev.id}/roster/remove`, admin.clerkUserId, {
-      body: { memberId: anders.id },
+      body: {
+        memberId: anders.id,
+        reason: "admin_correction",
+        note: "Mistaken return entry",
+        expected: remPrev.preview.expected,
+      },
     });
     expect(rem.status).toBe(200);
 
@@ -773,8 +793,13 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
 
     // Admin overrides capacity 2 -> 1: bumps returning (reused charge kept!).
     clock.set(at(28));
+    const cutPrev = await (
+      await send("POST", `/events/${ev.id}/capacity/preview`, admin.clerkUserId, {
+        body: { capacity: 1 },
+      })
+    ).json<{ preview: { expected: unknown } }>();
     const cut = await send("PATCH", `/events/${ev.id}/capacity`, admin.clerkUserId, {
-      body: { capacity: 1, override: true },
+      body: { capacity: 1, override: true, expected: cutPrev.preview.expected },
     });
     expect(cut.status).toBe(200);
 
@@ -821,8 +846,13 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
       .from(ledgerEntry)
       .where(and(eq(ledgerEntry.eventId, ev2.id), eq(ledgerEntry.memberId, waived.id)));
 
+    const cut2Prev = await (
+      await send("POST", `/events/${ev2.id}/capacity/preview`, admin.clerkUserId, {
+        body: { capacity: 1 },
+      })
+    ).json<{ preview: { expected: unknown } }>();
     const cut2 = await send("PATCH", `/events/${ev2.id}/capacity`, admin.clerkUserId, {
-      body: { capacity: 1, override: true },
+      body: { capacity: 1, override: true, expected: cut2Prev.preview.expected },
     });
     expect(cut2.status).toBe(200);
     expect(await ledger.balance(waived.id)).toBe(55);
@@ -938,8 +968,13 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     expect(await ledger.balance(alice.id)).toBe(170);
 
     // Override capacity 3 -> 1 bumps Alice (later requestedAt than Carol). Only Alice's own 85 kr reverses.
+    const cutPrevFinal = await (
+      await send("POST", `/events/${ev.id}/capacity/preview`, admin.clerkUserId, {
+        body: { capacity: 1 },
+      })
+    ).json<{ preview: { expected: unknown } }>();
     const cut = await send("PATCH", `/events/${ev.id}/capacity`, admin.clerkUserId, {
-      body: { capacity: 1, override: true },
+      body: { capacity: 1, override: true, expected: cutPrevFinal.preview.expected },
     });
     expect(cut.status).toBe(200);
     expect(await ledger.balance(alice.id)).toBe(85);

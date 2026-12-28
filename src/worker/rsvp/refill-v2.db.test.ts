@@ -235,7 +235,7 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
 
     clock.set(at(25));
     const lc = await send("POST", `/events/${lateEv.id}/rsvp/late-cancel`, anders.clerkUserId, {
-      body: {},
+      body: { action: "late_cancel" },
     });
     expect(lc.status).toBe(200);
 
@@ -266,7 +266,9 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
 
       // Inside cutoff (48h - 2h = 46h) -> Johan is offered, not auto-promoted.
       clock.set(at(46));
-      await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, { body: {} });
+      await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, {
+        body: { action: "late_cancel" },
+      });
       const [johanOffer] = await t.db
         .select()
         .from(rsvp)
@@ -297,7 +299,9 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
       await closeEvent(t.db, clock, ev.id);
 
       clock.set(at(26));
-      await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, { body: {} });
+      await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, {
+        body: { action: "late_cancel" },
+      });
       clock.set(at(27));
       const join = await send("PUT", `/events/${ev.id}/rsvp/late`, johan.clerkUserId, {
         body: { action: "join", guests: [], expectedFeeSek: 85 },
@@ -323,7 +327,9 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
       await closeEvent(t.db, clock, ev.id);
 
       clock.set(at(46));
-      await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, { body: {} });
+      await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, {
+        body: { action: "late_cancel" },
+      });
       const add = await send("POST", `/events/${ev.id}/roster/add`, admin.clerkUserId, {
         body: { memberId: johan.id },
       });
@@ -355,7 +361,9 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
 
       // Late-cancel stamps cancelledAtCapacity=1; on v2, raising to 2 keeps w1 & johan offered (NOT auto-promoted).
       clock.set(at(26));
-      await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, { body: {} });
+      await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, {
+        body: { action: "late_cancel" },
+      });
       clock.set(at(27));
       const raise = await send("PATCH", `/events/${ev.id}/capacity`, admin.clerkUserId, {
         body: { capacity: 2 },
@@ -424,9 +432,13 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
         clock.set(at(26));
         const first = order === "erik-first" ? erik : anders;
         const second = order === "erik-first" ? anders : erik;
-        await send("POST", `/events/${ev.id}/rsvp/late-cancel`, first.clerkUserId, { body: {} });
+        await send("POST", `/events/${ev.id}/rsvp/late-cancel`, first.clerkUserId, {
+          body: { action: "late_cancel" },
+        });
         clock.advance(1_000);
-        await send("POST", `/events/${ev.id}/rsvp/late-cancel`, second.clerkUserId, { body: {} });
+        await send("POST", `/events/${ev.id}/rsvp/late-cancel`, second.clerkUserId, {
+          body: { action: "late_cancel" },
+        });
 
         // Return both so roster returns to 7/8 or 8/8 -> original obligations unchanged.
         const newcomers = await Promise.all([makeMember(t.db), makeMember(t.db)]);
@@ -474,7 +486,9 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     // Late cancel at T+26 -> stamps firstLateCancelledAt, retains 85 kr.
     const firstLateAt = at(26);
     clock.set(firstLateAt);
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, {
+      body: { action: "late_cancel" },
+    });
 
     // Johan takes the spot -> event full (1/1).
     clock.set(at(27));
@@ -492,7 +506,9 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
       ).status,
     ).toBe(200);
     clock.set(at(29));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, {
+      body: { action: "leave" },
+    });
     clock.set(at(30));
     await send("PUT", `/events/${ev.id}/rsvp/late`, anders.clerkUserId, {
       body: { action: "waitlist_join", guests: [] },
@@ -500,7 +516,9 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
 
     // Inside cutoff (46h): Johan cancels -> Anders offered -> Anders claims!
     clock.set(at(46));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, johan.clerkUserId, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, johan.clerkUserId, {
+      body: { action: "late_cancel" },
+    });
     const [andersOffer] = await t.db
       .select()
       .from(rsvp)
@@ -547,7 +565,9 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     clock.set(at(25));
     await closeEvent(t.db, clock, ev9.id);
     clock.set(at(26));
-    await send("POST", `/events/${ev9.id}/rsvp/late-cancel`, host9.clerkUserId, { body: {} });
+    await send("POST", `/events/${ev9.id}/rsvp/late-cancel`, host9.clerkUserId, {
+      body: { action: "late_cancel" },
+    });
     // Covered host = 0 kr, guest fee = 85 kr.
     await assertEventReconciled(t.db, ev9.id, { [host9.id]: 85 });
 
@@ -578,7 +598,7 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
       `/events/${ev10.id}/rsvp/late-cancel`,
       host10.clerkUserId,
       {
-        body: { guestId: ravi.id },
+        body: { action: "late_cancel", guestId: ravi.id },
       },
     );
     expect(raviCancel.status).toBe(200);
@@ -596,8 +616,11 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
 
     clock.set(at(71));
     expect(
-      (await send("POST", `/events/${ev10.id}/rsvp/late-cancel`, host10.clerkUserId, { body: {} }))
-        .status,
+      (
+        await send("POST", `/events/${ev10.id}/rsvp/late-cancel`, host10.clerkUserId, {
+          body: { action: "late_cancel" },
+        })
+      ).status,
     ).toBe(200);
 
     // Ravi's 85 kr fee must STILL stand (zero reversal), and Lina has zero charge/reversal!
@@ -659,7 +682,9 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     await closeEvent(t.db, clock, ev.id);
 
     clock.set(at(26));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, m1.clerkUserId, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, m1.clerkUserId, {
+      body: {},
+    });
     clock.set(at(27));
     await send("PUT", `/events/${ev.id}/rsvp/late`, m2.clerkUserId, { body: { guests: [] } });
 
@@ -729,7 +754,9 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
 
     // returning late-cancels (retaining 85 kr) then re-enters (activeChargeReused = true, newer requestedAt).
     clock.set(at(26));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, returning.clerkUserId, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, returning.clerkUserId, {
+      body: { action: "late_cancel" },
+    });
     clock.set(at(27));
     expect(
       (
@@ -826,7 +853,9 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
 
     // Late cancel retains 85 kr; re-joining marks activeChargeReused = true.
     clock.set(at(26));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, {
+      body: { action: "late_cancel" },
+    });
     clock.set(at(27));
     expect(
       (
@@ -852,8 +881,11 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     ).toBe(200);
     clock.set(at(29));
     expect(
-      (await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, { body: {} }))
-        .status,
+      (
+        await send("POST", `/events/${ev.id}/rsvp/late-cancel`, anders.clerkUserId, {
+          body: { action: "late_cancel" },
+        })
+      ).status,
     ).toBe(200);
 
     await assertEventReconciled(t.db, ev.id, { [anders.id]: 85 });

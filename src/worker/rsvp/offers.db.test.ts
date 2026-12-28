@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -17,6 +17,7 @@ import {
   series,
   term,
 } from "../../../db/schema";
+import type { Tx } from "../core/db/client";
 import { FixedClock } from "../core/clock";
 import { configureRequestDeps } from "../core/context";
 import { TEST_IDENTITY_HEADER } from "../core/test-identity";
@@ -220,6 +221,119 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     await t.close();
   });
 
+  it("rejects ambiguous cancellations and guest edits that remove a confirmed seat", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const host = await makeMember(t.db);
+    const ev = await seedSeriesEvent(admin.id);
+    await send("PUT", `/events/${ev.id}/rsvp`, host, { body: { guests: ["Ravi"] } });
+    clock.set(new Date(T_CLOSE));
+    await closeEvent(t.db, clock, ev.id);
+    const path = `/events/${ev.id}/rsvp`;
+    const edit = await send("PUT", path + "/late", host, {
+      body: { action: "guest_edit", guests: [] },
+    });
+    expect.soft(edit.status).toBe(409);
+    expect.soft((await send("POST", path + "/late-cancel", host, { body: {} })).status).toBe(400);
+    expect((await rowOf(ev.id, host.id))?.status).toBe("confirmed");
+    expect((await t.db.select().from(guest))[0]?.status).toBe("confirmed");
+  });
+
+  it("charges a direct rejoin after a free cancellation in the same millisecond", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const player = await makeMember(t.db);
+    const ev = await seedSeriesEvent(admin.id);
+    clock.set(new Date(T_CLOSE));
+    await closeEvent(t.db, clock, ev.id);
+    await t.db.update(event).set({ materialChangeAt: clock.now() }).where(eq(event.id, ev.id));
+    const path = `/events/${ev.id}/rsvp`;
+    const join = () =>
+      send("PUT", path + "/late", player, { body: { action: "join", expectedFeeSek: FEE } });
+    expect((await join()).status).toBe(200);
+    expect(
+      (await send("POST", path + "/late-cancel", player, { body: { action: "late_cancel" } }))
+        .status,
+    ).toBe(200);
+    expect((await join()).status).toBe(200);
+    expect(await chargesFor(ev.id, player.id)).toHaveLength(2);
+  });
+
+  async function waitForBlockedClaim(tx: Tx) {
+    for (let i = 0; i < 100; i++) {
+      const blocked = await tx.execute(
+        sql`select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`,
+      );
+      if (blocked.rows.length) {
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    throw new Error("claim never waited on the held lock");
+  }
+
+  it("serializes a covered claim with an in-flight pass revocation", async () => {
+    configureRsvpDeps({});
+    const admin = await makeMember(t.db, { role: "admin" });
+    const player = await makeMember(t.db);
+    const ev = await seedSeriesEvent(admin.id);
+    await t.db
+      .insert(pass)
+      .values({
+        id: "pas_race",
+        memberId: player.id,
+        seriesId: "ser_1",
+        priceCharged: 1000,
+        eventsCovered: 5,
+        status: "active",
+        purchasedAt: new Date(T_SETUP),
+      });
+    clock.set(new Date(T_CLOSE));
+    await closeEvent(t.db, clock, ev.id);
+    await send("PUT", `/events/${ev.id}/rsvp/late`, player, { body: { action: "waitlist_join" } });
+    const offerId = (await rowOf(ev.id, player.id))!.offerId!;
+    let pending!: Promise<Response>;
+    await t.db.transaction(async (tx) => {
+      await tx.select().from(series).where(eq(series.id, "ser_1")).for("update");
+      await tx
+        .update(pass)
+        .set({ status: "revoked", revokedAt: clock.now() })
+        .where(eq(pass.id, "pas_race"));
+      pending = send("POST", `/events/${ev.id}/claim`, player, {
+        body: { offerId, expectedFeeSek: 0 },
+      });
+      await waitForBlockedClaim(tx);
+    });
+    expect(await (await pending).json()).toMatchObject({
+      error: "stale_action",
+      reason: "price_changed",
+      actualFeeSek: FEE,
+    });
+    expect((await rowOf(ev.id, player.id))?.status).toBe("offered");
+    expect(await chargesFor(ev.id, player.id)).toHaveLength(0);
+  });
+
+  it("rejects a claim that waits on the event lock across start", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const player = await makeMember(t.db);
+    const ev = await seedSeriesEvent(admin.id);
+    clock.set(new Date(T_CLOSE));
+    await closeEvent(t.db, clock, ev.id);
+    clock.set(new Date(T_1759));
+    await send("PUT", `/events/${ev.id}/rsvp/late`, player, { body: { action: "waitlist_join" } });
+    const offerId = (await rowOf(ev.id, player.id))!.offerId!;
+    expect(offerId).toBeTruthy();
+    let pending!: Promise<Response>;
+    await t.db.transaction(async (tx) => {
+      await tx.select().from(event).where(eq(event.id, ev.id)).for("update");
+      pending = send("POST", `/events/${ev.id}/claim`, player, {
+        body: { offerId, expectedFeeSek: FEE },
+      });
+      await waitForBlockedClaim(tx);
+      clock.set(new Date(T_1800));
+    });
+    expect(await (await pending).json()).toEqual({ error: "event_ended" });
+    expect(await chargesFor(ev.id, player.id)).toHaveLength(0);
+  });
+
   it("Race 1: three claimants race for one vacancy -> 1 winner, 1 charge, 2 losers waitlisted with withdrawal notices", async () => {
     const admin = await makeMember(t.db, { role: "admin" });
     const host = await makeMember(t.db, { displayName: "Host" });
@@ -241,7 +355,11 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
 
     clock.set(new Date(T_1000));
     expect(
-      (await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} })).status,
+      (
+        await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, {
+          body: { action: "late_cancel" },
+        })
+      ).status,
     ).toBe(200);
 
     const offers = await Promise.all([c1, c2, c3].map((m) => rowOf(ev.id, m.id)));
@@ -303,8 +421,12 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     await closeEvent(t.db, clock, ev.id);
 
     clock.set(new Date(T_1000));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h1, { body: {} });
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h2, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h1, {
+      body: { action: "late_cancel" },
+    });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h2, {
+      body: { action: "late_cancel" },
+    });
 
     const offers = await Promise.all([c1, c2, c3].map((m) => rowOf(ev.id, m.id)));
     const results = await Promise.all(
@@ -346,7 +468,7 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
 
     clock.set(new Date(T_1000));
     const [cancelRes, joinRes] = await Promise.all([
-      send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} }),
+      send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: { action: "late_cancel" } }),
       send("PUT", `/events/${ev.id}/rsvp/late`, newcomer, {
         body: { action: "waitlist_join", guests: [] },
       }),
@@ -377,7 +499,9 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     await closeEvent(t.db, clock, ev.id);
 
     clock.set(new Date(T_1000));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, {
+      body: { action: "late_cancel" },
+    });
     const offered = await rowOf(ev.id, player.id);
 
     const claimRes = await send("POST", `/events/${ev.id}/claim`, player, {
@@ -408,7 +532,11 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
 
     clock.set(new Date(T_1000));
     expect(
-      (await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} })).status,
+      (
+        await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, {
+          body: { action: "late_cancel" },
+        })
+      ).status,
     ).toBe(200);
 
     const editRes = await send("PUT", `/events/${ev.id}/rsvp/late`, host, {
@@ -445,7 +573,9 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     await closeEvent(t.db, clock, ev.id);
 
     clock.set(new Date(T_1000));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, {
+      body: { action: "late_cancel" },
+    });
 
     // Direction 1: covered player loses pass (0 -> 85 kr).
     const cRow = await rowOf(ev.id, covered.id);
@@ -502,7 +632,9 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
 
     // First offer.
     clock.set(new Date(T_1000));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h1, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h1, {
+      body: { action: "late_cancel" },
+    });
     const oldOfferId = (await rowOf(ev.id, waiter.id))!.offerId!;
     expect(oldOfferId).toMatch(/^off_/);
 
@@ -548,7 +680,9 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     await closeEvent(t.db, clock, ev.id);
 
     clock.set(new Date(T_1000));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, {
+      body: { action: "late_cancel" },
+    });
     const offerId = (await rowOf(ev.id, waiter.id))!.offerId!;
 
     const [claimRes, addRes] = await Promise.all([
@@ -594,8 +728,12 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
 
     // Free both seats so h1 & h2 cancel -> player offered -> player claims -> guest offered -> guest claims at 17:59.
     clock.set(new Date(T_1759));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h1, { body: {} });
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h2, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h1, {
+      body: { action: "late_cancel" },
+    });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h2, {
+      body: { action: "late_cancel" },
+    });
     const pRow = (await rowOf(ev.id, player.id))!;
     expect(pRow.status).toBe("offered");
     const playerClaim = await send("POST", `/events/${ev.id}/claim`, player, {
@@ -665,7 +803,9 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
 
     // Issue an offer at 17:59, then advance clock to 18:00 (un-withdrawn offer seen at start).
     clock.set(new Date(T_1759));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, {
+      body: { action: "late_cancel" },
+    });
     const offerId = (await rowOf(ev.id, waiter.id))!.offerId!;
 
     clock.set(new Date(T_1800));
@@ -728,7 +868,9 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
       const [g1] = await t.db.select().from(guest).where(eq(guest.rsvpId, hostRow!.id));
 
       // 1) Guest cancel -> w1 & w2 offered, none charged.
-      await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: { guestId: g1!.id } });
+      await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, {
+        body: { action: "late_cancel", guestId: g1!.id },
+      });
       expect((await rowOf(ev.id, w1.id))?.status, `${label} guest cancel w1`).toBe("offered");
       expect((await rowOf(ev.id, w2.id))?.status, `${label} guest cancel w2`).toBe("offered");
       expect(await chargesFor(ev.id, w1.id)).toHaveLength(0);
@@ -754,7 +896,9 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
 
         clock.set(new Date(vacancyTime));
         if (path === "member_cancel") {
-          await send("POST", `/events/${e2.id}/rsvp/late-cancel`, p, { body: {} });
+          await send("POST", `/events/${e2.id}/rsvp/late-cancel`, p, {
+            body: { action: "late_cancel" },
+          });
         } else if (path === "member_exit") {
           await realRsvpCancel.cancelFutureRsvps({
             db: t.db,
@@ -792,8 +936,12 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
 
     // Two vacancies open: host offered, guest MUST remain waitlisted (not offered).
     clock.set(new Date(T_1000));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h1, { body: {} });
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h2, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h1, {
+      body: { action: "late_cancel" },
+    });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h2, {
+      body: { action: "late_cancel" },
+    });
     const wRow = (await rowOf(ev.id, waiter.id))!;
     const [gBefore] = await t.db.select().from(guest).where(eq(guest.rsvpId, wRow.id));
     expect(wRow.status).toBe("offered");
@@ -833,7 +981,9 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     await closeEvent(t.db, clock, ev.id);
 
     clock.set(new Date(T_1759));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, {
+      body: { action: "late_cancel" },
+    });
 
     // Eligible waiter exists -> direct join rejected with queue_exists.
     const statusQueued = await (
@@ -904,7 +1054,9 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     await closeEvent(t.db, clock, ev.id);
 
     clock.set(new Date(T_1000));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, {
+      body: { action: "late_cancel" },
+    });
     const firstOfferId = (await rowOf(ev.id, waiter.id))!.offerId!;
 
     // Push suppressed by mute preference, yet offer is visible in GET postclose!
@@ -942,7 +1094,9 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     clock.set(new Date(T_CLOSE));
     await closeEvent(t.db, clock, ev2.id);
     clock.set(new Date(T_1000));
-    await send("POST", `/events/${ev2.id}/rsvp/late-cancel`, p2, { body: {} });
+    await send("POST", `/events/${ev2.id}/rsvp/late-cancel`, p2, {
+      body: { action: "late_cancel" },
+    });
     await send("PATCH", `/events/${ev2.id}/capacity`, admin, { body: { capacity: 1 } });
 
     const cutNotifs = await t.db.select().from(notification).where(eq(notification.memberId, w.id));
@@ -970,7 +1124,10 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
         send("DELETE", `/events/${v2Ev.id}/rsvp`, player, { contract }),
         send("POST", `/events/${v2Ev.id}/rsvp/decline`, player, { contract }),
         send("PUT", `/events/${v2Ev.id}/rsvp/late`, player, { body: { guests: [] }, contract }),
-        send("POST", `/events/${v2Ev.id}/rsvp/late-cancel`, player, { body: {}, contract }),
+        send("POST", `/events/${v2Ev.id}/rsvp/late-cancel`, player, {
+          body: { action: "late_cancel" },
+          contract,
+        }),
         send("POST", `/events/${v2Ev.id}/claim`, player, { body: {}, contract }),
       ];
       const responses = await Promise.all(checks);
@@ -1003,7 +1160,9 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     await closeEvent(t.db, clock, ev.id);
 
     clock.set(new Date(T_1000));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, {
+      body: { action: "late_cancel" },
+    });
     const offerId = (await rowOf(ev.id, waiter.id))!.offerId!;
 
     expect((await send("POST", `/events/${ev.id}/claim`, waiter, { body: {} })).status).toBe(400);
@@ -1045,7 +1204,9 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
       .update(event)
       .set({ materialChangeAt: new Date(T_1000) })
       .where(eq(event.id, ev.id));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, host, {
+      body: { action: "late_cancel" },
+    });
 
     const offer1 = (await rowOf(ev.id, waiter.id))!.offerId!;
     const c1 = await send("POST", `/events/${ev.id}/claim`, waiter, {
@@ -1056,7 +1217,11 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     const firstChargeEntryId = (await rowOf(ev.id, waiter.id))!.activeChargeEntryId!;
 
     expect(
-      (await send("POST", `/events/${ev.id}/rsvp/late-cancel`, waiter, { body: {} })).status,
+      (
+        await send("POST", `/events/${ev.id}/rsvp/late-cancel`, waiter, {
+          body: { action: "late_cancel" },
+        })
+      ).status,
     ).toBe(200);
     expect(
       (
@@ -1273,7 +1438,9 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
 
     // At T_1000, h1 cancels -> exactBuyer and passHost's guest are both offered!
     clock.set(new Date(T_1000));
-    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h1, { body: {} });
+    await send("POST", `/events/${ev.id}/rsvp/late-cancel`, h1, {
+      body: { action: "late_cancel" },
+    });
 
     const exactStatus = await (
       await send("GET", `/events/${ev.id}/rsvp/postclose`, exactBuyer)

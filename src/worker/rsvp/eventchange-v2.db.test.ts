@@ -508,8 +508,11 @@ describe("S14.1 commitment-safe edits (event + recurrence) & partially waived re
     });
     clock.set(at(26));
     expect(
-      (await send("POST", `/events/${ev2.id}/rsvp/late-cancel`, carol.clerkUserId, { body: {} }))
-        .status,
+      (
+        await send("POST", `/events/${ev2.id}/rsvp/late-cancel`, carol.clerkUserId, {
+          body: { action: "late_cancel" },
+        })
+      ).status,
     ).toBe(200);
     expect(
       (

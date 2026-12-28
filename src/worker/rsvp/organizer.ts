@@ -11,6 +11,7 @@ import { SKIP_IDEMPOTENCY_STORE_HEADER } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { CurrentMember, PrepaidPort } from "../core/ports";
 import { canAccessEvent } from "../events/audience";
+import { isEventInDraftTerm } from "../events/model";
 import { canManageEvent, isReadOnly } from "../events/rules";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
@@ -699,12 +700,23 @@ export async function organizerRemoveMember(
       const targetStatus = targetGuest ? targetGuest.status : row.status;
       const requiresChoice = e.status === "closed" && targetStatus === "confirmed";
       if (requiresChoice) {
-        if (
-          input.reason !== "player_cancelled" &&
-          input.reason !== "reduce_headcount" &&
-          input.reason !== "admin_correction"
-        ) {
-          return { ok: false, error: "invalid_body" } as const;
+        if (input.reason === undefined || input.reason === "simple") {
+          const preview = await computeRemovePreview(
+            tx,
+            clock,
+            e,
+            input.actor,
+            row,
+            currentGuests,
+            targetGuest,
+            "player_cancelled",
+          );
+          return {
+            ok: false,
+            error: "stale_action",
+            reason: "consequence_changed",
+            preview,
+          } as const;
         }
         if (input.reason === "admin_correction") {
           if (input.actor.role !== "admin") return { ok: false, error: "admin_required" } as const;
@@ -1182,14 +1194,13 @@ function reply(c: Context<AppEnv>, result: OrganizerRosterResult) {
 }
 
 async function contractCheck(c: Context<AppEnv>, eventId: string): Promise<Response | null> {
-  const [e] = await c.var.db
-    .select({
-      kind: event.kind,
-      adhocFee: event.adhocFee,
-      bookingPolicy: event.bookingPolicy,
-    })
-    .from(event)
-    .where(eq(event.id, eventId));
+  const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
+  if (!e || (await isEventInDraftTerm(c.var.db, e))) {
+    return c.json({ error: "not_found" }, 404);
+  }
+  if (!canManageEvent(actorOf(c), e)) {
+    return c.json({ error: "forbidden" }, 403);
+  }
   return checkBookingContract(c, e);
 }
 

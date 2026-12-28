@@ -1221,4 +1221,80 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
     expect(inProgress.status).toBe(409);
     expect(await inProgress.json()).toMatchObject({ error: "idempotency_key_in_progress" });
   });
+
+  it("final polish: enforces 403 before 409 refresh_required, rejects displacedOfferCount without displacedSeatIds, and returns 409 stale_action on waitlisted->confirmed remove without reason", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const outsider = await makeMember(t.db);
+    const p1 = await makeMember(t.db);
+    const { ev } = await seedSeriesEvent(admin.id, {
+      seriesId: "ser_fp_org",
+      slug: "ser-fp-org",
+      bookingPolicy: "v2",
+      capacity: 4,
+    });
+
+    // 1. Unauthorized caller omitting X-Booking-Contract gets 403, not 409 refresh_required oracle.
+    const unauthAdd = await send("POST", `/events/${ev.id}/roster/add`, outsider.clerkUserId, {
+      body: { memberId: p1.id },
+      contract: null,
+    });
+    expect(unauthAdd.status).toBe(403);
+    const unauthRem = await send("POST", `/events/${ev.id}/roster/remove`, outsider.clerkUserId, {
+      body: { memberId: p1.id },
+      contract: null,
+    });
+    expect(unauthRem.status).toBe(403);
+
+    // 2. displacedOfferCount > 0 without displacedSeatIds rejected with 400 invalid_body.
+    const missingIds = await send("POST", `/events/${ev.id}/roster/add`, admin.clerkUserId, {
+      body: {
+        memberId: p1.id,
+        overrideQueue: true,
+        expected: { chargeSek: 120, finalCapacity: 4, displacedOfferCount: 1 },
+      },
+    });
+    expect(missingIds.status).toBe(400);
+
+    // 3. Stale remove (no reason) on a confirmed post-close seat returns 409 stale_action with live preview.
+    await t.db
+      .update(event)
+      .set({ status: "closed", closedProcessedAt: new Date(T_CLOSE) })
+      .where(eq(event.id, ev.id));
+    clock.set(T_1000);
+    await t.db.insert(rsvp).values({
+      id: "rsv_fp_conf",
+      eventId: ev.id,
+      memberId: p1.id,
+      status: "confirmed",
+      tier: 2,
+      requestedAt: clock.now(),
+      confirmedAt: clock.now(),
+    });
+    const staleRem = await send("POST", `/events/${ev.id}/roster/remove`, admin.clerkUserId, {
+      body: { memberId: p1.id },
+    });
+    expect(staleRem.status).toBe(409);
+    const staleBody = await staleRem.json<{
+      error: string;
+      reason: string;
+      preview: { reason: string } | null;
+    }>();
+    expect(staleBody.error).toBe("stale_action");
+    expect(staleBody.reason).toBe("consequence_changed");
+    expect(staleBody.preview?.reason).toBe("player_cancelled");
+
+    // Also covers the UI race where RosterRemoveSheet sends reason: "simple" for a waitlisted->confirmed seat.
+    const staleSimple = await send("POST", `/events/${ev.id}/roster/remove`, admin.clerkUserId, {
+      body: { memberId: p1.id, reason: "simple" },
+    });
+    expect(staleSimple.status).toBe(409);
+    const staleSimpleBody = await staleSimple.json<{
+      error: string;
+      reason: string;
+      preview: { reason: string } | null;
+    }>();
+    expect(staleSimpleBody.error).toBe("stale_action");
+    expect(staleSimpleBody.reason).toBe("consequence_changed");
+    expect(staleSimpleBody.preview?.reason).toBe("player_cancelled");
+  });
 });

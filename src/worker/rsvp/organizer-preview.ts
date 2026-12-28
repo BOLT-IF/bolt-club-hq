@@ -1,17 +1,13 @@
 import { and, asc, eq, inArray, notExists } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import type { MiddlewareHandler } from "hono";
 
 import { guest, ledgerEntry, member, rsvp } from "../../../db/schema";
 import type { Candidate } from "../../domain/allocation";
 import { waiverCoverSek } from "../../domain/ledger";
 import type { Clock } from "../core/clock";
 import type { Tx } from "../core/db/client";
-import { idempotent } from "../core/idempotency";
 import type { CurrentMember, PrepaidPort } from "../core/ports";
 import { createLedgerService } from "../ledger/service";
-import type { AppEnv } from "../types";
-import { findBookingAction, type BookingActionKind } from "./contracts";
 import { isInMaterialChangeWindow } from "./eventchange";
 import {
   type EventRow,
@@ -20,10 +16,17 @@ import {
   type RsvpStatus,
   type RsvpView,
 } from "./model";
-import { buildBookingActionKey, computeSeatFeeSek, countEligibleQueue } from "./offers";
+import {
+  computeSeatFeeSek,
+  countEligibleQueue,
+  hydrateStoredRsvpView,
+  withBookingActionRecovery,
+} from "./offers";
 import { resolveEventBookingPolicy } from "./policy";
 import { isUnsettledTotalEvent } from "./refill";
 import { loadRoster } from "./roster";
+
+export { withBookingActionRecovery };
 
 export type RemoveReason = "simple" | "player_cancelled" | "reduce_headcount" | "admin_correction";
 
@@ -178,48 +181,6 @@ export function sortConfirmedForBump(confirmed: readonly Candidate[]): Candidate
   });
 }
 
-/**
- * Recovers a committed `booking_action` row when an HTTP idempotency claim was left with
- * `responseBody = null` (e.g. Worker terminated between commit and claim release under
- * `SKIP_IDEMPOTENCY_STORE_HEADER`). Leaves `409 idempotency_key_in_progress` intact when no
- * committed action exists yet.
- */
-export function withBookingActionRecovery<P>(
-  route: string,
-  options: {
-    parse: (body: unknown) => P | null;
-    actionOf: (parsed: P) => BookingActionKind;
-    hydrate: (tx: Tx, responseJson: unknown) => Promise<Record<string, unknown>>;
-  },
-): MiddlewareHandler<AppEnv> {
-  const guard = idempotent(route, { cacheClientErrors: false });
-  return async (c, next) => {
-    const response = await guard(c, next);
-    if (!response || response.status !== 409) return response;
-    const conflict = await response.clone().json<{ error?: string }>();
-    if (conflict.error !== "idempotency_key_in_progress") return response;
-
-    const eventId = c.req.param("id");
-    if (!eventId) return response;
-    const raw: unknown = await c.req.json().catch(() => null);
-    const parsed = options.parse(raw);
-    if (!parsed) return response;
-    const key = await buildBookingActionKey(c, eventId, options.actionOf(parsed), parsed);
-    if (!key) return response;
-    const found = await c.var.db.transaction(async (tx) => {
-      const hit = await findBookingAction(tx, key);
-      if (hit === "miss" || hit.kind === "mismatch") return null;
-      return {
-        statusCode: hit.statusCode,
-        body: await options.hydrate(tx, hit.responseJson),
-      };
-    });
-    if (!found) return response;
-    c.header("Idempotent-Replayed", "true");
-    return c.json(found.body, found.statusCode as 200);
-  };
-}
-
 export function parseAddExpected(value: unknown): AddMemberExpected | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const obj = value as Record<string, unknown>;
@@ -239,6 +200,7 @@ export function parseAddExpected(value: unknown): AddMemberExpected | null {
     return null;
   }
   if (obj.displacedSeatIds !== undefined && !isStringArray(obj.displacedSeatIds)) return null;
+  if (obj.displacedOfferCount > 0 && !isStringArray(obj.displacedSeatIds)) return null;
   if (obj.currentConfirmed !== undefined && !isSafeNonNegInt(obj.currentConfirmed)) return null;
   return {
     chargeSek: obj.chargeSek,
@@ -339,8 +301,9 @@ export function expectedAddMatches(
     return false;
   }
   if (
-    expected.displacedSeatIds !== undefined &&
-    !sameIds(expected.displacedSeatIds, live.displacedSeatIds)
+    (live.displacedOfferCount > 0 && !expected.displacedSeatIds) ||
+    (expected.displacedSeatIds !== undefined &&
+      !sameIds(expected.displacedSeatIds, live.displacedSeatIds))
   ) {
     return false;
   }
@@ -973,30 +936,7 @@ export async function hydrateRemoveActionResponse(
   responseJson: unknown,
 ): Promise<Record<string, unknown>> {
   const snap = responseJson as StoredRemoveSnapshot;
-  const guestIds = snap.rsvp.guests.map((g) => g.id);
-  const nameById = new Map<string, string>();
-  if (guestIds.length > 0) {
-    const rows = await tx
-      .select({ id: guest.id, name: guest.name })
-      .from(guest)
-      .where(inArray(guest.id, guestIds));
-    for (const row of rows) nameById.set(row.id, row.name);
-  }
-  const view: RsvpView = {
-    id: snap.rsvp.id,
-    status: snap.rsvp.status,
-    tier: snap.rsvp.tier,
-    ...(snap.rsvp.offerId ? { offerId: snap.rsvp.offerId } : {}),
-    ...(snap.rsvp.firstLateCancelledAt
-      ? { firstLateCancelledAt: snap.rsvp.firstLateCancelledAt }
-      : {}),
-    guests: snap.rsvp.guests.map((g) => ({
-      id: g.id,
-      name: nameById.get(g.id) ?? "Guest",
-      status: g.status,
-      ...(g.offerId ? { offerId: g.offerId } : {}),
-    })),
-  };
+  const view = await hydrateStoredRsvpView(tx, snap.rsvp);
   return {
     rsvp: view,
     capacityBefore: snap.capacityBefore,

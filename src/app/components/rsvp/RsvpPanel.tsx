@@ -266,6 +266,7 @@ export function RsvpPanel({ event }: SlotProps) {
   const [busy, setBusy] = useState(false);
   const [updateOpen, setUpdateOpen] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [openedFreeCancel, setOpenedFreeCancel] = useState(false);
   const [guestCancelTarget, setGuestCancelTarget] = useState<{
     readonly guest: RsvpGuestView;
     readonly label: string;
@@ -418,6 +419,19 @@ export function RsvpPanel({ event }: SlotProps) {
     };
   }, [applyPostClose, applyPreClose, event, headingId, phase]);
 
+  const refreshAuthoritativeSafe = useCallback(
+    async (targetPhase: Phase = phase) => {
+      try {
+        await refreshAuthoritative(targetPhase);
+      } catch (err: unknown) {
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          setLoad("hidden");
+        }
+      }
+    },
+    [phase, refreshAuthoritative],
+  );
+
   // Refresh when returning to foreground, regaining focus/network, or when another panel updates.
   useEffect(() => {
     const onUpdated = (e: Event) => {
@@ -502,7 +516,7 @@ export function RsvpPanel({ event }: SlotProps) {
       }
       notifyRsvpUpdated(event.id, headingId);
       if (phase !== "pre_close") {
-        await refreshAuthoritative(phase).catch(() => {});
+        await refreshAuthoritativeSafe(phase);
       }
     } catch (err: unknown) {
       if (isUncertainError(err)) {
@@ -522,7 +536,7 @@ export function RsvpPanel({ event }: SlotProps) {
           : null;
 
       if (code === "stale_action" || code === "no_seat" || code === "not_offered") {
-        await refreshAuthoritative(phase).catch(() => {});
+        await refreshAuthoritativeSafe(phase);
         if (
           pending.isClaim &&
           (code === "no_seat" ||
@@ -569,7 +583,7 @@ export function RsvpPanel({ event }: SlotProps) {
 
       setError(errorText(err));
       if (phase !== "pre_close") {
-        await refreshAuthoritative(phase).catch(() => {});
+        await refreshAuthoritativeSafe(phase);
       }
     } finally {
       busyRef.current = false;
@@ -617,10 +631,12 @@ export function RsvpPanel({ event }: SlotProps) {
   const inFreeCancelWindow =
     postClose?.inFreeCancelWindow === true &&
     (!Number.isFinite(freeCancelUntilMs) || nowMs < freeCancelUntilMs);
+  const isLateCancelled = rsvp?.status === "late_cancelled";
   const showReturnedNote =
     isV2 &&
     hasRetainedCharge &&
     rsvp !== null &&
+    !isLateCancelled &&
     Boolean(rsvp.firstLateCancelledAt) &&
     seatFeeSek > 0;
 
@@ -1120,6 +1136,7 @@ export function RsvpPanel({ event }: SlotProps) {
                           aria-label={`Cancel ${label}`}
                           onClick={() => {
                             setGuestCancelTarget({ guest, label });
+                            setOpenedFreeCancel(inFreeCancelWindow);
                             setConfirmCancel(true);
                           }}
                         >
@@ -1156,6 +1173,7 @@ export function RsvpPanel({ event }: SlotProps) {
                 disabled={busy}
                 onClick={() => {
                   setGuestCancelTarget(null);
+                  setOpenedFreeCancel(inFreeCancelWindow);
                   setConfirmCancel(true);
                 }}
               >
@@ -1197,7 +1215,12 @@ export function RsvpPanel({ event }: SlotProps) {
                           ? ` · ${String(unitFeeSek)} kr drop-in.`
                           : ""
                     }`
-                  : "Event is full. You won’t be charged automatically — if a spot opens, you’ll need to claim it before start."}
+                  : (postClose?.freeSpots ?? 0) > 0
+                    ? "Others are waiting ahead of you. You won’t be charged automatically — if a spot opens, you’ll need to claim it before start."
+                    : "Event is full. You won’t be charged automatically — if a spot opens, you’ll need to claim it before start."}
+                {isV2 && hasRetainedCharge && isLateCancelled && seatFeeSek > 0
+                  ? ` Your original ${String(seatFeeSek)} kr charge still applies — rejoining won’t add a new charge.`
+                  : ""}
               </p>
               {maxGuests > 0 ? (
                 <div className="bcq-rsvp__field">
@@ -1363,11 +1386,14 @@ export function RsvpPanel({ event }: SlotProps) {
         destructive={!inFreeCancelWindow}
         onCancel={() => {
           setConfirmCancel(false);
+          setOpenedFreeCancel(false);
           setGuestCancelTarget(null);
         }}
         onConfirm={() => {
           const targetGuest = guestCancelTarget;
+          const expectedFreeCancel = openedFreeCancel;
           setConfirmCancel(false);
+          setOpenedFreeCancel(false);
           setGuestCancelTarget(null);
           if (phase === "pre_close") {
             startAction({
@@ -1378,18 +1404,18 @@ export function RsvpPanel({ event }: SlotProps) {
           } else {
             startAction({
               kind: "late_cancel",
-              expectedFreeCancel: inFreeCancelWindow,
+              expectedFreeCancel,
               execute: (key) =>
                 postCloseCancelCall({
                   ...(targetGuest ? { guestId: targetGuest.guest.id } : {}),
                   action: "late_cancel",
                   expectedStatus: targetGuest ? targetGuest.guest.status : "confirmed",
-                  expectedFreeCancel: inFreeCancelWindow,
+                  expectedFreeCancel,
                   key,
                 }),
               successMessage: targetGuest
                 ? `${targetGuest.label} cancelled.`
-                : inFreeCancelWindow
+                : expectedFreeCancel
                   ? "Booking cancelled free of charge."
                   : "Booking marked Late Cancelled.",
             });

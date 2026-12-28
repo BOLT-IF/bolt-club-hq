@@ -322,4 +322,54 @@ describe("ShareEventPage (S7.1)", () => {
     });
     expect(calls.some((c) => c.method === "PUT")).toBe(false);
   });
+
+  it("shows settledShareSek per seat for settled total-mode events", async () => {
+    window.history.replaceState(null, "", "/e/settled-split");
+    configureApiClient({
+      fetch: (url) => {
+        if (url.endsWith("/events/by-slug/settled-split")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                event: {
+                  id: "evt_split",
+                  slug: "settled-split",
+                  seriesId: null,
+                  kind: "admin_oneoff",
+                  title: "Settled Split Doubles",
+                  format: "Mixed Doubles",
+                  startsAt: "2027-03-11T18:00:00.000Z",
+                  endsAt: "2027-03-11T19:30:00.000Z",
+                  location: "Hall X",
+                  capacity: 12,
+                  adhocFee: 200,
+                  adhocFeeMode: "total",
+                  settledShareSek: 14,
+                  maxGuestsPerMember: 0,
+                  rsvpCloseAt: "2027-03-11T12:00:00.000Z",
+                  allocationMode: "tiered",
+                  bookingPolicy: "v2",
+                  status: "closed",
+                  readOnly: false,
+                },
+                viewer: { canManage: false, canSeeAttendees: true },
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ error: "forbidden" }), { status: 403 }),
+        );
+      },
+    });
+
+    render(
+      <ToastProvider>
+        <ShareEventPage />
+      </ToastProvider>,
+    );
+    expect(await screen.findByText(/14 kr per seat \(settled share\)/i)).toBeTruthy();
+    expect(screen.queryByText(/200 kr total/i)).toBeNull();
+  });
 });

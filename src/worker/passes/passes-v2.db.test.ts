@@ -313,4 +313,120 @@ describe("S14.1 pass coverage boundaries, revoke-preview, overdue close-first re
     const rev2Note = notes.find((n) => n.idempotencyKey === "pass-revoke:pas_second_overlap");
     expect(rev2Note?.body.toLowerCase()).not.toContain("cancel before");
   });
+
+  it("retro-charges late_cancelled tier-1 sessions on v2 and unrefilled legacy, skipping refilled legacy", async () => {
+    const buyer = await makeMember(t.db);
+    await t.db.insert(term).values({
+      id: "trm_lc_rev",
+      name: "Spring 2027 LC",
+      startsOn: "2027-01-01",
+      endsOn: "2027-06-30",
+      status: "active",
+    });
+    await t.db.insert(series).values({
+      id: "ser_lc_rev",
+      termId: "trm_lc_rev",
+      name: "Tuesday LC",
+      format: "Mixed Doubles",
+      weekday: 2,
+      startTime: "18:00",
+      durationMin: 90,
+      capacity: 12,
+      passPrice: 600,
+      adhocFee: 100,
+      maxGuestsDefault: 1,
+      shareSlug: "tue-lc-rev",
+      passCap: 6,
+    });
+    const issued = await call(buyer, "POST", "/passes", {
+      body: { seriesId: "ser_lc_rev" },
+    });
+    expect(issued.status).toBe(201);
+    const passId = (issued.body as { pass: { id: string } }).pass.id;
+
+    const base = {
+      seriesId: "ser_lc_rev",
+      kind: "series" as const,
+      createdBy: admin.id,
+      format: "Mixed Doubles" as const,
+      capacity: 12,
+      adhocFee: 100,
+      maxGuestsPerMember: 1,
+      allocationMode: "tiered" as const,
+      status: "closed" as const,
+      rsvpCloseAt: new Date("2027-03-05T12:00:00Z"),
+      closedProcessedAt: new Date("2027-03-05T12:00:00Z"),
+      startsAt: new Date("2027-03-06T18:00:00Z"),
+      endsAt: new Date("2027-03-06T19:30:00Z"),
+    };
+    await t.db.insert(event).values([
+      { ...base, id: "evt_lc_v2", title: "LC V2", bookingPolicy: "v2", shareSlug: "lc-v2" },
+      {
+        ...base,
+        id: "evt_lc_leg_un",
+        title: "LC Leg Unref",
+        bookingPolicy: "legacy",
+        shareSlug: "lc-leg-un",
+      },
+      {
+        ...base,
+        id: "evt_lc_leg_ref",
+        title: "LC Leg Ref",
+        bookingPolicy: "legacy",
+        shareSlug: "lc-leg-ref",
+      },
+    ]);
+    await t.db.insert(rsvp).values([
+      {
+        id: "rsv_lc_v2",
+        eventId: "evt_lc_v2",
+        memberId: buyer.id,
+        status: "late_cancelled",
+        tier: 1,
+        requestedAt: new Date("2027-03-02T10:00:00Z"),
+        confirmedAt: new Date("2027-03-05T12:00:00Z"),
+        cancelledAt: new Date("2027-03-05T14:00:00Z"),
+        refilled: true,
+      },
+      {
+        id: "rsv_lc_leg_un",
+        eventId: "evt_lc_leg_un",
+        memberId: buyer.id,
+        status: "late_cancelled",
+        tier: 1,
+        requestedAt: new Date("2027-03-02T10:00:00Z"),
+        confirmedAt: new Date("2027-03-05T12:00:00Z"),
+        cancelledAt: new Date("2027-03-05T14:00:00Z"),
+        refilled: false,
+      },
+      {
+        id: "rsv_lc_leg_ref",
+        eventId: "evt_lc_leg_ref",
+        memberId: buyer.id,
+        status: "late_cancelled",
+        tier: 1,
+        requestedAt: new Date("2027-03-02T10:00:00Z"),
+        confirmedAt: new Date("2027-03-05T12:00:00Z"),
+        cancelledAt: new Date("2027-03-05T14:00:00Z"),
+        refilled: true,
+      },
+    ]);
+
+    const prev = await call(admin, "GET", `/admin/passes/${passId}/revoke-preview`);
+    expect(prev.status).toBe(200);
+    const prevBody = prev.body as {
+      retroChargedSessions: Array<{ eventId: string }>;
+      totalRetroChargeSek: number;
+    };
+    expect(prevBody.retroChargedSessions.map((s) => s.eventId).sort()).toEqual([
+      "evt_lc_leg_un",
+      "evt_lc_v2",
+    ]);
+    expect(prevBody.totalRetroChargeSek).toBe(200);
+
+    const rev = await call(admin, "POST", `/admin/passes/${passId}/revoke`, { body: {} });
+    expect(rev.status).toBe(200);
+    expect(rev.body?.retroChargedRsvps).toBe(2);
+    expect(rev.body?.retroChargedSek).toBe(200);
+  });
 });

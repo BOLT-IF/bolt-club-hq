@@ -700,4 +700,59 @@ describe("event capacity changes (S4.4b)", () => {
     expect(recovered.status).toBe(200);
     expect(recovered.headers.get("Idempotent-Replayed")).toBe("true");
   });
+
+  it("returns 403 before 409 refresh_required for unauthorized callers omitting X-Booking-Contract on v2 capacity routes", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const outsider = await makeMember(t.db);
+    const [e] = await t.db
+      .insert(event)
+      .values({
+        id: "evt_cap_auth",
+        kind: "admin_oneoff",
+        createdBy: admin.id,
+        title: "Cap Auth Check",
+        format: "Mixed Doubles",
+        startsAt: at(48),
+        endsAt: at(49.5),
+        rsvpCloseAt: at(24),
+        capacity: 8,
+        adhocFee: 85,
+        maxGuestsPerMember: 1,
+        allocationMode: "tiered",
+        bookingPolicy: "v2",
+        status: "closed",
+        shareSlug: "cap-auth-check",
+        closedProcessedAt: at(24),
+      })
+      .returning();
+
+    const previewRes = await app().request(
+      `/events/${e!.id}/capacity/preview`,
+      {
+        method: "POST",
+        headers: {
+          [TEST_IDENTITY_HEADER]: outsider.clerkUserId,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ capacity: 10 }),
+      },
+      testEnv,
+    );
+    expect(previewRes.status).toBe(403);
+
+    const patchRes = await app().request(
+      `/events/${e!.id}/capacity`,
+      {
+        method: "PATCH",
+        headers: {
+          [TEST_IDENTITY_HEADER]: outsider.clerkUserId,
+          "Content-Type": "application/json",
+          "Idempotency-Key": "cap-unauth-1",
+        },
+        body: JSON.stringify({ capacity: 10 }),
+      },
+      testEnv,
+    );
+    expect(patchRes.status).toBe(403);
+  });
 });

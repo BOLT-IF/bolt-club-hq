@@ -11,6 +11,7 @@ import { publishEvent } from "../core/events";
 import { SKIP_IDEMPOTENCY_STORE_HEADER } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { CurrentMember } from "../core/ports";
+import { isEventInDraftTerm } from "../events/model";
 import { canManageEvent, isReadOnly } from "../events/rules";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
@@ -640,14 +641,13 @@ export async function changeEventCapacity(
 }
 
 async function contractCheck(c: Context<AppEnv>, eventId: string): Promise<Response | null> {
-  const [e] = await c.var.db
-    .select({
-      kind: event.kind,
-      adhocFee: event.adhocFee,
-      bookingPolicy: event.bookingPolicy,
-    })
-    .from(event)
-    .where(eq(event.id, eventId));
+  const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
+  if (!e || (await isEventInDraftTerm(c.var.db, e))) {
+    return c.json({ error: "not_found" }, 404);
+  }
+  if (!canManageEvent(actorOf(c), e)) {
+    return c.json({ error: "forbidden" }, 403);
+  }
   return checkBookingContract(c, e);
 }
 

@@ -87,6 +87,47 @@ describe("apiFetch", () => {
     expect(isClientOutdated()).toBe(true);
   });
 
+  it("sends X-Booking-Contract: 2 on every request", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(jsonResponse(200, { ok: true })));
+    configureApiClient({ fetch: fetchMock });
+
+    await apiFetch("/events");
+
+    const call = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(new Headers(call[1].headers).get("X-Booking-Contract")).toBe("2");
+  });
+
+  it("marks client outdated on 409 refresh_required while throwing ApiError, and not on other 409s", async () => {
+    configureApiClient({
+      fetch: vi.fn(() => Promise.resolve(jsonResponse(409, { error: "stale_action" }))),
+    });
+    await expect(apiFetch("/events/e1/claim", { method: "POST" })).rejects.toMatchObject({
+      status: 409,
+      body: { error: "stale_action" },
+    });
+    expect(isClientOutdated()).toBe(false);
+
+    configureApiClient({
+      fetch: vi.fn(() => Promise.resolve(new Response("conflict", { status: 409 }))),
+    });
+    await expect(apiFetch("/events/e1/claim", { method: "POST" })).rejects.toMatchObject({
+      status: 409,
+      body: "conflict",
+    });
+    expect(isClientOutdated()).toBe(false);
+
+    configureApiClient({
+      fetch: vi.fn(() =>
+        Promise.resolve(jsonResponse(409, { error: "refresh_required", minBookingContract: "2" })),
+      ),
+    });
+    await expect(apiFetch("/events/e1/claim", { method: "POST" })).rejects.toMatchObject({
+      status: 409,
+      body: { error: "refresh_required", minBookingContract: "2" },
+    });
+    expect(isClientOutdated()).toBe(true);
+  });
+
   it("hands the raw Response to onResponse once, before the body is read", async () => {
     const response = new Response(JSON.stringify({ ok: true }), {
       status: 201,

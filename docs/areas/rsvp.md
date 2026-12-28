@@ -40,6 +40,37 @@ Errors: 400 `invalid_body` / `guest_limit` (`max`), 403 `not_eligible` (audience
 - **Organizer roster management (`organizer.ts`)**:
   - `POST /events/:id/roster/add` (`Idempotency-Key`, `canManageEvent`, `{ memberId }`) adds/confirms a member into an open spot (charging `adhocFee` / settled share on closed paid events).
   - `POST /events/:id/roster/remove` (`Idempotency-Key`, `canManageEvent`, `{ memberId, guestId? }`) cancels the member's RSVP (and guests), or—when `guestId` is given—cancels only that active guest (`404 guest_not_found` if missing/inactive), reverses only that guest's charge on closed events, promotes/refills if a confirmed spot was freed, audits `event.roster_remove_guest`, and notifies the host.
+- **Booking v2 policy & contracts foundation (`policy.ts`, `contracts.ts`, `0016_booking_v2_contracts.sql`, S14.0 / A01)**:
+  - Rollout flag `FLAG_BOOKING_V2` in `wrangler.jsonc` defaults to `"off"` in prod and preview.
+  - Additive columns: `event.booking_policy` (`'legacy' | 'v2'`, default `'legacy'`), `rsvp` / `guest` `first_late_cancelled_at`, `offer_id`, `active_charge_entry_id` (FK to `ledger_entry.id`), `rsvp.active_charge_reused` (default `false`), plus `booking_action` table (unique `(idempotency_key, actor_id, event_id)`, index `booking_action_event_created_idx`; stores IDs/statuses/amounts only, never PII; erased on member deletion in `src/worker/privacy/erasure.ts`).
+  - `resolveEventBookingPolicy` reads only the stored `event.booking_policy` column for paid club events (`kind !== "member_oneoff" && adhocFee > 0`), never dates or RSVP counts. `inventoryPaidEvents` and `activateBookingPolicyV2` filter to `booking_policy = 'legacy'`, lock non-cancelled/non-completed rows `ORDER BY id ASC FOR UPDATE`, and classify protected (`status = 'closed' && starts_at <= now`, any `rsvp`, or any `ledger_entry`) vs `eligibleForV2` (empty `closed` future paid club one-offs are safe to promote). `activateBookingPolicyV2` audits `booking_policy.activate_v2` only when at least one row is promoted.
+  - `contracts.ts` defines `X-Booking-Contract: "2"`, `requireBookingContractVersion` (exact trimmed match; `409 refresh_required` on `'v2'` events for missing/mismatched headers; allows `'legacy'`), `hashBookingPayload` (canonical SHA-256 via `sha256` from `src/worker/core/idempotency.ts`, handling `Date`), `findBookingAction`, and `recordBookingAction` (verifies `action` + `requestHash` on conflict). **Hard gate:** `S14.1`–`S14.3` must wire `requireBookingContractVersion` into mutation routes before flipping `FLAG_BOOKING_V2` or running `activateBookingPolicyV2`.
+  - `src/app/api/client.ts` sends `X-Booking-Contract: 2` and triggers `markClientOutdated()` on `409 refresh_required`. `GET /events*` exposes `bookingPolicy: resolveEventBookingPolicy(row)`.
+
+### Booking mutation ownership (S14.0 DoD #1)
+
+| Path / internal operation | Owner | Responsibility |
+| --- | --- | --- |
+| `PUT /api/v1/events/:id/rsvp` | `S14.2` | Pre-close RSVP and guest edits |
+| `DELETE /api/v1/events/:id/rsvp` | `S14.1` | Pre-close free cancellation |
+| `POST /api/v1/events/:id/rsvp/decline` | `S14.2` | Pre-close decline |
+| `PUT /api/v1/events/:id/rsvp/late` | `S14.2` | Post-close direct join, waitlist join, and guest edits |
+| `POST /api/v1/events/:id/rsvp/late-cancel` | `S14.1` | Late cancellation, retained fee, and first-late history |
+| `POST /api/v1/events/:id/claim` | `S14.2` | Member and linked guest offer claims |
+| `PATCH /api/v1/events/:id/capacity` | `S14.3` | Capacity changes and offer reconciliation |
+| `POST /api/v1/events/:id/roster/add` | `S14.3` | Organizer roster addition and override |
+| `POST /api/v1/events/:id/roster/remove` | `S14.3` | Player cancelled, reduce headcount, and admin correction |
+| `POST /api/v1/events/:id/cancel` | `S14.1` | Whole-event cancellation and reversals |
+| `PATCH /api/v1/events/:id` | `S14.1` | Event title/location update & material change |
+| `PATCH /api/v1/events/:id/details` | `S14.1` | Event edit commitment protections and material change |
+| `PATCH /api/v1/series/:id/occurrences/:eventId` | `S14.1` | Recurrence edit commitment protections |
+| `POST /api/v1/passes` | `S14.1` | Pass purchase and live coverage boundary |
+| `POST /api/v1/admin/passes` | `S14.1` | Admin pass grant |
+| `POST /api/v1/admin/passes/:id/revoke` | `S14.1` | Pass revocation, overdue close sequencing, and disclosure |
+| `internal:closeDueEvents` | `S14.1` | Single close allocation, split-share freeze, and initial charging |
+| `internal:refill` | `S14.1` | Disable replacement reversal on v2 paid confirmations |
+| `internal:cancelMemberRsvps` / `realRsvpCancel` (`src/worker/rsvp/cancel.ts`) | `S14.1` | Member exit cancellation and applicable reversals |
+| `internal:reconcileOffers` | `S14.2` | Post-close vacancy offer reconciliation |
 
 ## Frontend (`src/app/components/rsvp/`)
 

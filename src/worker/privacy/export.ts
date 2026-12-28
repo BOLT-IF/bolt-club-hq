@@ -129,6 +129,10 @@ export async function exportMemberData(db: Db, clock: Clock, memberId: string) {
         cancelledAtCapacity: rsvp.cancelledAtCapacity,
         refilled: rsvp.refilled,
         attendance: rsvp.attendance,
+        firstLateCancelledAt: rsvp.firstLateCancelledAt,
+        offerId: rsvp.offerId,
+        activeChargeEntryId: rsvp.activeChargeEntryId,
+        activeChargeReused: rsvp.activeChargeReused,
       })
       .from(rsvp)
       .where(eq(rsvp.memberId, memberId))
@@ -145,6 +149,9 @@ export async function exportMemberData(db: Db, clock: Clock, memberId: string) {
         cancelledAt: guest.cancelledAt,
         refilled: guest.refilled,
         attendance: guest.attendance,
+        firstLateCancelledAt: guest.firstLateCancelledAt,
+        offerId: guest.offerId,
+        activeChargeEntryId: guest.activeChargeEntryId,
       })
       .from(guest)
       .innerJoin(rsvp, eq(guest.rsvpId, rsvp.id))

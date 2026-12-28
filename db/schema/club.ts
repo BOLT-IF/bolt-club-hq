@@ -3,6 +3,7 @@ import {
   boolean,
   check,
   date,
+  index,
   integer,
   pgEnum,
   pgTable,
@@ -10,10 +11,13 @@ import {
   text,
   timestamp,
   jsonb,
+  unique,
   uniqueIndex,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
 import { member } from "./identity";
+import { ledgerEntry } from "./money";
 
 export const termStatus = pgEnum("term_status", ["draft", "open_for_passes", "active", "closed"]);
 export const termSeason = pgEnum("term_season", ["fall", "spring"]);
@@ -121,6 +125,8 @@ export const eventStatus = pgEnum("event_status", [
 export const allocationMode = pgEnum("allocation_mode", ["tiered", "instant"]);
 export const ADHOC_FEE_MODES = ["per_person", "total"] as const;
 export type AdhocFeeMode = (typeof ADHOC_FEE_MODES)[number];
+export const BOOKING_POLICIES = ["legacy", "v2"] as const;
+export type BookingPolicy = (typeof BOOKING_POLICIES)[number];
 
 export const event = pgTable(
   "event",
@@ -149,8 +155,12 @@ export const event = pgTable(
     shareSlug: text("share_slug").notNull().unique(),
     closedProcessedAt: timestamp("closed_processed_at", { withTimezone: true }),
     materialChangeAt: timestamp("material_change_at", { withTimezone: true }),
+    bookingPolicy: text("booking_policy").$type<BookingPolicy>().notNull().default("legacy"),
   },
-  (t) => [check("event_adhoc_fee_mode_check", sql`${t.adhocFeeMode} in ('per_person', 'total')`)],
+  (t) => [
+    check("event_adhoc_fee_mode_check", sql`${t.adhocFeeMode} in ('per_person', 'total')`),
+    check("event_booking_policy_check", sql`${t.bookingPolicy} in ('legacy', 'v2')`),
+  ],
 );
 
 export const eventEligibleMember = pgTable(
@@ -214,6 +224,12 @@ export const rsvp = pgTable(
     /** Capacity in effect when this RSVP was late-cancelled (#197): a later capacity raise refunds the canceller only when final capacity EXCEEDS this — the seat was genuinely re-sold, not restored from an earlier reduction. */
     cancelledAtCapacity: integer("cancelled_at_capacity"),
     attendance: attendance("attendance").notNull().default("unknown"),
+    firstLateCancelledAt: timestamp("first_late_cancelled_at", { withTimezone: true }),
+    offerId: text("offer_id"),
+    activeChargeEntryId: text("active_charge_entry_id").references(
+      (): AnyPgColumn => ledgerEntry.id,
+    ),
+    activeChargeReused: boolean("active_charge_reused").notNull().default(false),
   },
   (t) => [uniqueIndex("rsvp_event_member_unique").on(t.eventId, t.memberId)],
 );
@@ -230,4 +246,31 @@ export const guest = pgTable("guest", {
   cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
   refilled: boolean("refilled").notNull().default(false),
   attendance: attendance("attendance").notNull().default("unknown"),
+  firstLateCancelledAt: timestamp("first_late_cancelled_at", { withTimezone: true }),
+  offerId: text("offer_id"),
+  activeChargeEntryId: text("active_charge_entry_id").references((): AnyPgColumn => ledgerEntry.id),
 });
+
+/** Durable booking action log for retry recovery independent of HTTP idempotency cache (S14.0). Store IDs/statuses/amounts only — never PII. */
+export const bookingAction = pgTable(
+  "booking_action",
+  {
+    id: text("id").primaryKey(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    actorId: text("actor_id")
+      .notNull()
+      .references(() => member.id),
+    eventId: text("event_id")
+      .notNull()
+      .references(() => event.id),
+    action: text("action").notNull(),
+    requestHash: text("request_hash").notNull(),
+    statusCode: integer("status_code").notNull(),
+    responseJson: jsonb("response_json").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    unique("booking_action_unique_key").on(t.idempotencyKey, t.actorId, t.eventId),
+    index("booking_action_event_created_idx").on(t.eventId, t.createdAt),
+  ],
+);

@@ -56,6 +56,8 @@
     "FLAG_PRIVACY": "off",
     // Receipts (E12). Requires FLAG_MONEY as well.
     "FLAG_RECEIPTS": "on",
+    // Booking v2 paid club booking rules (E14). Keep off until Gate A.
+    "FLAG_BOOKING_V2": "off",
     // Optional. Sentry DSN for Worker error reports. Set the real value as a secret
     // (`wrangler secret put SENTRY_DSN`); unset means no reporting (see docs/DECISIONS.md, S0.7).
     // "SENTRY_DSN": "",
@@ -71,6 +73,7 @@
       "FLAG_POLLS": "off",
       "FLAG_PRIVACY": "off",
       "FLAG_RECEIPTS": "off",
+      "FLAG_BOOKING_V2": "off",
     },
     "kv_namespaces": [{ "binding": "KV", "id": "5ee394e1f7344bb2a60af20b848ba2a8" }],
     "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "bolt-club-hq-media-dev" }],

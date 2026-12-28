@@ -1,6 +1,7 @@
 import { apiFetch } from "./client";
 
 export type AdhocFeeMode = "per_person" | "total";
+export type BookingPolicy = "legacy" | "v2";
 
 export type MyRsvpStatus =
   | "requested"
@@ -26,6 +27,7 @@ export interface EventDetail {
   readonly adhocFee: number;
   readonly adhocFeeMode?: AdhocFeeMode;
   readonly settledShareSek?: number | null;
+  readonly bookingPolicy?: BookingPolicy;
   readonly maxGuestsPerMember: number;
   readonly rsvpCloseAt: string;
   readonly allocationMode: "tiered" | "instant";

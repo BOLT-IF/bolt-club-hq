@@ -10,7 +10,7 @@ Each row below is a release condition with its own ID. Replace ☐ with the issu
 
 | ID | Release condition and example | Owner area · evidence |
 | --- | --- | --- |
-| A01 | Inventory paid dates and existing commitments. An old cached page promising a reversal cannot submit under new terms. A clean launch and one previously booked date both have a defined result. | Rollout ☐ |
+| A01 | Inventory paid dates and existing commitments. An old cached page promising a reversal cannot submit under new terms. A clean launch and one previously booked date both have a defined result. | Rollout ☐ · S14.0 foundation in `0016_booking_v2_contracts.sql`, `policy.ts`, `contracts.ts`, `FLAG_BOOKING_V2="off"`, `X-Booking-Contract: 2` / `409 refresh_required` (Gate A checks full release activation) |
 | A02 | Paid Home, Inbox, push, share and join shortcuts open the event with price and deadline. Signing in preserves an existing guest list. A free shortcut still works. | App ☐ |
 | A03 | Vacancies before close fill in instant order. Tiered allocation resolves once at close. Race close-on-read with a delayed job, price edit and cancellation. The same confirmation is charged once. | Allocation ☐ |
 | A04 | At 10:00 and 17:59 for an 18:00 start, cancel a player or guest, increase capacity or process a member exit. All eligible waiters are offered, none are charged or silently promoted. An eligible host can claim separately for a guest. | Waitlist ☐ |

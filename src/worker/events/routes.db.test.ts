@@ -383,6 +383,39 @@ describe("events routes (S3.0)", () => {
       });
     });
 
+    it("exposes bookingPolicy on list, detail by id, and detail by slug", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const viewer = await makeMember(t.db);
+      const legacyEvent = await addEvent(admin.id);
+      const v2Event = await addEvent(admin.id, {
+        kind: "admin_oneoff",
+        seriesId: null,
+        adhocFee: 85,
+        bookingPolicy: "v2",
+      });
+
+      const listRes = await get("/events", viewer.clerkUserId);
+      expect(listRes.status).toBe(200);
+      const listBody = await listRes.json<{
+        events: Array<{ id: string; bookingPolicy: string }>;
+      }>();
+      const byEventId = new Map(listBody.events.map((e) => [e.id, e.bookingPolicy]));
+      expect(byEventId.get(legacyEvent.id)).toBe("legacy");
+      expect(byEventId.get(v2Event.id)).toBe("v2");
+
+      const idRes = await get(`/events/${v2Event.id}`, viewer.clerkUserId);
+      expect(idRes.status).toBe(200);
+      expect(await idRes.json<{ event: unknown }>()).toMatchObject({
+        event: { id: v2Event.id, bookingPolicy: "v2" },
+      });
+
+      const slugRes = await get(`/events/by-slug/${legacyEvent.shareSlug}`, viewer.clerkUserId);
+      expect(slugRes.status).toBe(200);
+      expect(await slugRes.json<{ event: unknown }>()).toMatchObject({
+        event: { id: legacyEvent.id, bookingPolicy: "legacy" },
+      });
+    });
+
     it("answers 404 for an unknown slug", async () => {
       const viewer = await makeMember(t.db);
       expect((await get("/events/by-slug/nope", viewer.clerkUserId)).status).toBe(404);

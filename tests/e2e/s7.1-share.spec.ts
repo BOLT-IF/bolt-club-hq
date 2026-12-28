@@ -13,7 +13,8 @@ const EVENT_DTO = {
   endsAt: "2027-03-11T19:30:00.000Z",
   location: "Hall X",
   capacity: 16,
-  adhocFee: 50,
+  // A02: post-sign-in auto-RSVP applies only to free events; paid events route into the event without mutating.
+  adhocFee: 0,
   maxGuestsPerMember: 1,
   rsvpCloseAt: "2027-03-11T17:00:00.000Z",
   allocationMode: "tiered",

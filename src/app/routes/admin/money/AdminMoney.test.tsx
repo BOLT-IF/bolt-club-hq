@@ -456,6 +456,19 @@ describe("balances page", () => {
             }),
           );
         }
+        if (path === "/admin/passes/pas_unpaid/revoke-preview") {
+          return Promise.resolve(
+            json(200, {
+              unpaidSek: 900,
+              reverseAmountSek: 900,
+              waiverCoverSek: 0,
+              overdueClosedCount: 0,
+              affectedOpenSessions: [],
+              retroChargedSessions: [],
+              totalRetroChargeSek: 0,
+            }),
+          );
+        }
         return Promise.resolve(json(200, { pass: { id: "pas_unpaid", status: "revoked" } }));
       }),
     });
@@ -467,9 +480,18 @@ describe("balances page", () => {
     const list = await screen.findByRole("list", { name: "Pass Holders" });
     fireEvent.click(within(list).getByRole("button", { name: "Revoke Pass" }));
     const dialog = await screen.findByRole("dialog", { name: /revoke pass\?/i });
-    fireEvent.click(within(dialog).getByRole("button", { name: /confirm revocation/i }));
+    const confirmBtn = within(dialog).getByRole("button", { name: /confirm revocation/i });
+    await waitFor(() => {
+      expect(confirmBtn.hasAttribute("disabled")).toBe(false);
+    });
+    fireEvent.click(confirmBtn);
 
     await waitFor(() => {
+      expect(
+        calls.some(
+          (c) => c.method === "GET" && c.path === "/admin/passes/pas_unpaid/revoke-preview",
+        ),
+      ).toBe(true);
       const revokeCall = calls.find(
         (c) => c.method === "POST" && c.path === "/admin/passes/pas_unpaid/revoke",
       );
@@ -690,6 +712,19 @@ describe("member ledger page", () => {
             }),
           );
         }
+        if (method === "GET" && path === "/admin/passes/pas_1/revoke-preview") {
+          return Promise.resolve(
+            json(200, {
+              unpaidSek: 900,
+              reverseAmountSek: 900,
+              waiverCoverSek: 0,
+              overdueClosedCount: 0,
+              affectedOpenSessions: [],
+              retroChargedSessions: [],
+              totalRetroChargeSek: 0,
+            }),
+          );
+        }
         return Promise.resolve(json(200, { pass: { id: "pas_1", status: "revoked" } }));
       }),
     });
@@ -698,8 +733,17 @@ describe("member ledger page", () => {
     expect(screen.queryByRole("button", { name: /reverse/i })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /revoke pass/i }));
     const revokeConfirm = await screen.findByRole("dialog", { name: "Revoke Pass?" });
-    fireEvent.click(within(revokeConfirm).getByRole("button", { name: "Confirm Revocation" }));
+    const confirmBtn = within(revokeConfirm).getByRole("button", { name: "Confirm Revocation" });
     await waitFor(() => {
+      expect(confirmBtn.hasAttribute("disabled")).toBe(false);
+    });
+    fireEvent.click(confirmBtn);
+    await waitFor(() => {
+      expect(
+        revokeCalls.some(
+          (c) => c.method === "GET" && c.path === "/admin/passes/pas_1/revoke-preview",
+        ),
+      ).toBe(true);
       expect(
         revokeCalls.some((c) => c.method === "POST" && c.path === "/admin/passes/pas_1/revoke"),
       ).toBe(true);

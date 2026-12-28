@@ -84,29 +84,34 @@ describe("Gate A booking_v2 flag wiring and rollout routes (A01)", () => {
       eventScope: "club",
     };
 
+    const policyOf = async (id: string) => {
+      const [row] = await t.db.select().from(event).where(eq(event.id, id));
+      return row?.bookingPolicy;
+    };
+
     const offRes = await send("POST", "/events", admin.clerkUserId, "off", {
       ...baseClub,
       adhocFee: 85,
     });
     expect(offRes.status).toBe(201);
-    const offBody = await offRes.json<{ event: { bookingPolicy: string; id: string } }>();
-    expect(offBody.event.bookingPolicy).toBe("legacy");
+    const offBody = await offRes.json<{ event: { id: string } }>();
+    expect(await policyOf(offBody.event.id)).toBe("legacy");
 
     const onPaidRes = await send("POST", "/events", admin.clerkUserId, "on", {
       ...baseClub,
       adhocFee: 85,
     });
     expect(onPaidRes.status).toBe(201);
-    const onPaidBody = await onPaidRes.json<{ event: { bookingPolicy: string; id: string } }>();
-    expect(onPaidBody.event.bookingPolicy).toBe("v2");
+    const onPaidBody = await onPaidRes.json<{ event: { id: string } }>();
+    expect(await policyOf(onPaidBody.event.id)).toBe("v2");
 
     const onFreeRes = await send("POST", "/events", admin.clerkUserId, "on", {
       ...baseClub,
       adhocFee: 0,
     });
     expect(onFreeRes.status).toBe(201);
-    const onFreeBody = await onFreeRes.json<{ event: { bookingPolicy: string } }>();
-    expect(onFreeBody.event.bookingPolicy).toBe("legacy");
+    const onFreeBody = await onFreeRes.json<{ event: { id: string } }>();
+    expect(await policyOf(onFreeBody.event.id)).toBe("legacy");
 
     const onMemberRes = await send("POST", "/events", member.clerkUserId, "on", {
       title: "Member Game",
@@ -119,8 +124,8 @@ describe("Gate A booking_v2 flag wiring and rollout routes (A01)", () => {
       adhocFee: 85,
     });
     expect(onMemberRes.status).toBe(201);
-    const onMemberBody = await onMemberRes.json<{ event: { bookingPolicy: string } }>();
-    expect(onMemberBody.event.bookingPolicy).toBe("legacy");
+    const onMemberBody = await onMemberRes.json<{ event: { id: string } }>();
+    expect(await policyOf(onMemberBody.event.id)).toBe("legacy");
 
     // Rollback check: flipping flag back off creates legacy while existing v2 stays v2.
     const rollbackRes = await send("POST", "/events", admin.clerkUserId, "off", {
@@ -128,11 +133,9 @@ describe("Gate A booking_v2 flag wiring and rollout routes (A01)", () => {
       adhocFee: 85,
     });
     expect(rollbackRes.status).toBe(201);
-    const rollbackBody = await rollbackRes.json<{ event: { bookingPolicy: string } }>();
-    expect(rollbackBody.event.bookingPolicy).toBe("legacy");
-
-    const [storedV2] = await t.db.select().from(event).where(eq(event.id, onPaidBody.event.id));
-    expect(storedV2?.bookingPolicy).toBe("v2");
+    const rollbackBody = await rollbackRes.json<{ event: { id: string } }>();
+    expect(await policyOf(rollbackBody.event.id)).toBe("legacy");
+    expect(await policyOf(onPaidBody.event.id)).toBe("v2");
   });
 
   it("POST /series/:id/generate-events applies FLAG_BOOKING_V2 only to paid series", async () => {
@@ -192,19 +195,34 @@ describe("Gate A booking_v2 flag wiring and rollout routes (A01)", () => {
       },
     ]);
 
-    const offRes = await send("POST", "/series/ser_paid_off/generate-events", admin.clerkUserId, "off");
+    const offRes = await send(
+      "POST",
+      "/series/ser_paid_off/generate-events",
+      admin.clerkUserId,
+      "off",
+    );
     expect(offRes.status).toBe(200);
     const offBody = await offRes.json<{ events: Array<{ bookingPolicy: string }> }>();
     expect(offBody.events.length).toBeGreaterThan(0);
     expect(offBody.events.every((e) => e.bookingPolicy === "legacy")).toBe(true);
 
-    const onPaidRes = await send("POST", "/series/ser_paid_on/generate-events", admin.clerkUserId, "on");
+    const onPaidRes = await send(
+      "POST",
+      "/series/ser_paid_on/generate-events",
+      admin.clerkUserId,
+      "on",
+    );
     expect(onPaidRes.status).toBe(200);
     const onPaidBody = await onPaidRes.json<{ events: Array<{ bookingPolicy: string }> }>();
     expect(onPaidBody.events.length).toBeGreaterThan(0);
     expect(onPaidBody.events.every((e) => e.bookingPolicy === "v2")).toBe(true);
 
-    const onFreeRes = await send("POST", "/series/ser_free_on/generate-events", admin.clerkUserId, "on");
+    const onFreeRes = await send(
+      "POST",
+      "/series/ser_free_on/generate-events",
+      admin.clerkUserId,
+      "on",
+    );
     expect(onFreeRes.status).toBe(200);
     const onFreeBody = await onFreeRes.json<{ events: Array<{ bookingPolicy: string }> }>();
     expect(onFreeBody.events.length).toBeGreaterThan(0);
@@ -263,7 +281,12 @@ describe("Gate A booking_v2 flag wiring and rollout routes (A01)", () => {
     expect(invOffBody.protected.map((e) => e.id)).toEqual([protEv.id]);
     expect(invOffBody.eligibleForV2.map((e) => e.id)).toEqual([eligEv!.id]);
 
-    const actOff = await send("POST", "/admin/booking-policy/activate-v2", admin.clerkUserId, "off");
+    const actOff = await send(
+      "POST",
+      "/admin/booking-policy/activate-v2",
+      admin.clerkUserId,
+      "off",
+    );
     expect(actOff.status).toBe(409);
     expect(await actOff.json()).toEqual({ error: "booking_v2_disabled" });
 

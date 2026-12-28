@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from "react";
 
-import { ApiError, apiFetch, newIdempotencyKey } from "../../../api/client";
+import { apiFetch, newIdempotencyKey } from "../../../api/client";
 import {
   BottomSheet,
   Button,
-  ConfirmDialog,
   EmptyState,
   ErrorState,
   Skeleton,
@@ -15,6 +14,7 @@ import { ReceiptIcon } from "../../../components/receipts";
 import { useFeatureFlag } from "../../../lib/flags";
 import { useRouteParams } from "../../registry";
 import { AssignPassSheet } from "./AssignPassSheet";
+import { RevokePassDialog } from "./RevokePassDialog";
 import {
   RejectClaimSheet,
   confirmPaymentClaim,
@@ -307,8 +307,6 @@ export function AdminMemberLedger() {
   const [assignOpen, setAssignOpen] = useState(false);
   const [receiptOpen, setReceiptOpen] = useState(false);
   const [pendingRevokePass, setPendingRevokePass] = useState<LedgerItem | null>(null);
-  const [revokingPass, setRevokingPass] = useState(false);
-  const [revokeKey, setRevokeKey] = useState(newIdempotencyKey);
   const [busyClaimId, setBusyClaimId] = useState<string | null>(null);
   const [rejectingClaim, setRejectingClaim] = useState<MemberPendingClaim | null>(null);
   const confirmClaimKeysRef = useRef(new Map<string, string>());
@@ -464,7 +462,6 @@ export function AdminMemberLedger() {
                 className="bcq-ledger-entry-btn bcq-ledger-entry-btn--danger"
                 aria-label={`Revoke ${itemLabel(item)}`}
                 onClick={() => {
-                  setRevokeKey(newIdempotencyKey());
                   setPendingRevokePass(item);
                 }}
               >
@@ -725,47 +722,22 @@ export function AdminMemberLedger() {
         />
       ) : null}
 
-      <ConfirmDialog
-        open={pendingRevokePass !== null}
-        title="Revoke Pass?"
-        description={
-          pendingRevokePass
-            ? `Revoke ${name}'s ${pendingRevokePass.note || "season pass"}? This reverses the ${String(pendingRevokePass.amountSek)} kr charge, frees the seat, and downgrades open RSVPs to requested.`
-            : ""
-        }
-        confirmLabel={revokingPass ? "Revoking…" : "Confirm Revocation"}
-        destructive
-        onCancel={() => {
-          if (!revokingPass) setPendingRevokePass(null);
-        }}
-        onConfirm={() => {
-          const passId = pendingRevokePass?.passId;
-          if (!passId || revokingPass) return;
-          setRevokingPass(true);
-          void apiFetch(`/admin/passes/${encodeURIComponent(passId)}/revoke`, {
-            method: "POST",
-            body: {},
-            idempotencyKey: revokeKey,
-          })
-            .then(async () => {
-              toast.show(`Revoked ${name}'s pass.`, "success");
-              setPendingRevokePass(null);
-              setRevokeKey(newIdempotencyKey());
-              await load();
-            })
-            .catch((error: unknown) => {
-              const code =
-                error instanceof ApiError
-                  ? (error.body as { error?: unknown } | null)?.error
-                  : undefined;
-              if (code !== "idempotency_key_in_progress") {
-                setRevokeKey(newIdempotencyKey());
+      <RevokePassDialog
+        target={
+          pendingRevokePass?.passId
+            ? {
+                passId: pendingRevokePass.passId,
+                memberName: name,
+                seriesLabel: pendingRevokePass.note || "season pass",
               }
-              toast.show(describeError(error), "danger");
-            })
-            .finally(() => {
-              setRevokingPass(false);
-            });
+            : null
+        }
+        onClose={() => {
+          setPendingRevokePass(null);
+        }}
+        onRevoked={() => {
+          setPendingRevokePass(null);
+          void load();
         }}
       />
     </section>

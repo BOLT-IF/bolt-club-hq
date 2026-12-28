@@ -65,7 +65,7 @@ describe("RevokePassDialog (A10)", () => {
 
     fail = false;
     fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
-    expect(await screen.findByText(/600 kr/)).toBeTruthy();
+    expect(await screen.findByText("600 kr")).toBeTruthy();
     expect(confirmBtn.disabled).toBe(false);
   });
 
@@ -112,9 +112,9 @@ describe("RevokePassDialog (A10)", () => {
     });
 
     const { container } = renderDialog({ onRevoked });
-    expect(await screen.findByText(/600 kr/)).toBeTruthy();
+    expect(await screen.findByText("600 kr")).toBeTruthy();
     expect(screen.getByText(/300 kr waiver/i)).toBeTruthy();
-    expect(screen.getByText(/1 overdue session/i)).toBeTruthy();
+    expect(screen.getByText(/1 overdue session was closed/i)).toBeTruthy();
     expect(screen.getByText(/Monday MD #4/)).toBeTruthy();
     expect(screen.getByText(/2 guests/)).toBeTruthy();
     expect(screen.getByText(/Monday MD #2/)).toBeTruthy();

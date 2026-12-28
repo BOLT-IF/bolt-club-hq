@@ -12,6 +12,7 @@ import {
 } from "../../domain/recurrence";
 import { audit } from "../core/audit";
 
+import { flagsFromEnv } from "../config/flags";
 import type { Db, Tx } from "../core/db/client";
 import { requireGuard } from "../core/permissions";
 import { eventsDeps } from "../events/deps";
@@ -19,6 +20,7 @@ import { createEvent, type EventRow } from "../events/model";
 import { eventOgKey, ogSnapshot } from "../events/rules";
 import { closeEventLocked } from "../rsvp/close";
 import { validateCommitmentSafeEdit } from "../rsvp/eventchange";
+import { defaultBookingPolicyForNewEvent } from "../rsvp/policy";
 import { markDue } from "../scheduler/schedule";
 import type { AppEnv } from "../types";
 import { derivePassCap } from "./rules";
@@ -309,6 +311,12 @@ export default new Hono<AppEnv>()
         clock,
         publishOg: { publishOg: () => Promise.resolve() },
       };
+      const bookingV2Enabled =
+        flagsFromEnv(c.env as unknown as Record<string, unknown>).booking_v2 === true;
+      const bookingPolicy = defaultBookingPolicyForNewEvent(
+        { kind: "series", adhocFee: s.adhocFee },
+        { bookingV2Enabled },
+      );
       const created: EventRow[] = [];
       for (const o of missing) {
         created.push(
@@ -326,6 +334,7 @@ export default new Hono<AppEnv>()
             adhocFee: s.adhocFee,
             maxGuestsPerMember: s.maxGuestsDefault,
             allocationMode: "tiered",
+            bookingPolicy,
           }),
         );
       }

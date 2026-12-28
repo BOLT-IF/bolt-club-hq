@@ -792,7 +792,7 @@ S14.0 contracts & rollout
 
 ### S14.0 Booking contracts, compatibility and rollout foundation · M · high tier
 - **Depends on:** none · **Acceptance:** `A01`
-- **Owns:** `db/schema/`, `db/migrations/`, `src/worker/core/`, `src/worker/rsvp/policy*`, `src/worker/rsvp/contracts*`, `src/worker/rsvp/deps.ts`, `src/worker/events/model.ts`, `src/worker/events/routes.ts`, `src/worker/events/routes.db.test.ts`, `src/worker/test-support/`, `wrangler.jsonc`, `src/app/api/client.ts`, `src/app/api/events.ts`, `docs/plans/BOLT-delivery-checks-v3.md`, `docs/plans/BOLT-booking-implementation-plan-v3.md`
+- **Owns:** `db/schema/`, `db/migrations/`, `src/worker/core/`, `src/worker/rsvp/policy*`, `src/worker/rsvp/contracts*`, `src/worker/rsvp/deps.ts`, `src/worker/events/model.ts`, `src/worker/events/routes.ts`, `src/worker/events/routes.db.test.ts`, `src/worker/test-support/`, `wrangler.jsonc`, `src/app/api/client.ts`, `src/app/api/client.test.ts`, `src/app/api/events.ts`, `src/worker/privacy/export.ts`, `src/worker/privacy/privacy.db.test.ts`, `docs/plans/BOLT-delivery-checks-v3.md`, `docs/plans/BOLT-booking-implementation-plan-v3.md`
 - Shared policy resolver, action contracts, common test fixtures, inventory of existing paid events/commitments/offers/obligations, minimum additive schema for late history, offer identity, financial attribution, and reliable retries, plus a single temporary activation mechanism with per-event protection marker and stale-client `409 refresh_required` guard.
 - **Tests first:**
   1. clean deployment with zero existing bookings;

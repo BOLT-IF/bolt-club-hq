@@ -330,7 +330,9 @@ test("S14.3 organizer sheets render cleanly with axe & screenshots at 320/375/12
     await expect(page.getByRole("button", { name: /Reduce Headcount/ })).toBeVisible();
     await page.getByRole("button", { name: /Reduce Headcount/ }).click();
     await expect(page.getByText("12 → 8")).toBeVisible();
-    await expect(page.getByRole("dialog").getByRole("button", { name: "Reduce" })).toBeVisible();
+    await expect(
+      page.getByRole("dialog").getByRole("button", { name: "Reduce", exact: true }),
+    ).toBeVisible();
     await expectCleanA11yAndNoOverflow(page, `remove-reduce-${vp.name}`);
     await page.screenshot({ path: path.join(SHOT_DIR, `s14.3-remove-reduce-${vp.name}.png`) });
 

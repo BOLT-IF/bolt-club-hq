@@ -19,6 +19,7 @@ import {
   rsvp,
   seriesCaptain,
   seriesDiscountEligible,
+  seriesInvitedMember,
 } from "../../../db/schema";
 import type { Clock } from "../core/clock";
 import type { Db } from "../core/db/client";
@@ -47,6 +48,7 @@ export async function exportMemberData(db: Db, clock: Clock, memberId: string) {
     joinRequests,
     seriesCaptains,
     seriesDiscountEligibles,
+    seriesInvitations,
     eventEligibilities,
     passes,
     rsvps,
@@ -91,6 +93,16 @@ export async function exportMemberData(db: Db, clock: Clock, memberId: string) {
       .from(seriesDiscountEligible)
       .where(eq(seriesDiscountEligible.memberId, memberId))
       .orderBy(asc(seriesDiscountEligible.seriesId)),
+
+    db
+      .select({
+        seriesId: seriesInvitedMember.seriesId,
+        memberId: seriesInvitedMember.memberId,
+        createdAt: seriesInvitedMember.createdAt,
+      })
+      .from(seriesInvitedMember)
+      .where(eq(seriesInvitedMember.memberId, memberId))
+      .orderBy(asc(seriesInvitedMember.createdAt), asc(seriesInvitedMember.seriesId)),
 
     db
       .select({
@@ -337,6 +349,7 @@ export async function exportMemberData(db: Db, clock: Clock, memberId: string) {
     joinRequests,
     seriesCaptains,
     seriesDiscountEligibles,
+    seriesInvitations,
     eventEligibilities,
     passes,
     rsvps,

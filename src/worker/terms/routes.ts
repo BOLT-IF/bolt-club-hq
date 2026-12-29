@@ -9,6 +9,7 @@ import {
   series,
   seriesCaptain,
   seriesDiscountEligible,
+  seriesInvitedMember,
   term,
 } from "../../../db/schema";
 import { resolveTermMembershipPeriod } from "../../domain/club-fee";
@@ -340,6 +341,7 @@ export default new Hono<AppEnv>()
           skipDates: [],
           skipDatesLocked: false,
           passCap: s.capacity,
+          accessMode: s.accessMode,
         }));
         const inserted =
           copies.length > 0 ? await tx.insert(series).values(copies).returning() : [];
@@ -573,6 +575,7 @@ export default new Hono<AppEnv>()
       if (events > 0 || passes > 0) return fail(409, "series_in_use", { events, passes });
       await tx.delete(seriesCaptain).where(eq(seriesCaptain.seriesId, id));
       await tx.delete(seriesDiscountEligible).where(eq(seriesDiscountEligible.seriesId, id));
+      await tx.delete(seriesInvitedMember).where(eq(seriesInvitedMember.seriesId, id));
       await tx.delete(series).where(eq(series.id, id));
       await audit(
         tx,

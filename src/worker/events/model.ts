@@ -3,8 +3,9 @@ import { and, asc, desc, eq, getTableColumns, gt, isNull, lte, ne, or } from "dr
 import { event, eventEligibleMember, series, term } from "../../../db/schema";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
-import type { Db } from "../core/db/client";
-import type { PublishOgPort } from "../core/ports";
+import type { Db, Tx } from "../core/db/client";
+import type { CurrentMember, PublishOgPort } from "../core/ports";
+import { accessibleEventCondition } from "./audience";
 import { eventOgKey, isOpenForNext, ogSnapshot } from "./rules";
 import { uniqueSlug } from "./slugs";
 
@@ -110,7 +111,10 @@ export async function updateEvent(
   return row;
 }
 
-export async function isEventInDraftTerm(db: Db, e: { seriesId: string | null }): Promise<boolean> {
+export async function isEventInDraftTerm(
+  db: Db | Tx,
+  e: { seriesId: string | null },
+): Promise<boolean> {
   if (e.seriesId === null) return false;
   const [row] = await db
     .select({ status: term.status })
@@ -139,7 +143,12 @@ export async function listEvents(
   db: Db,
   now: Date,
   scope: "upcoming" | "past",
+  actor?: CurrentMember | null,
 ): Promise<EventRow[]> {
+  if (actor !== undefined && (!actor || actor.status !== "active")) {
+    return [];
+  }
+  const accessFilter = actor ? accessibleEventCondition(db, actor) : undefined;
   if (scope === "upcoming") {
     return db
       .select(getTableColumns(event))
@@ -149,6 +158,7 @@ export async function listEvents(
       .where(
         and(
           nonDraftTerm,
+          accessFilter,
           gt(event.endsAt, now),
           or(
             eq(event.status, "scheduled"),
@@ -165,7 +175,9 @@ export async function listEvents(
     .from(event)
     .leftJoin(series, eq(event.seriesId, series.id))
     .leftJoin(term, eq(series.termId, term.id))
-    .where(and(nonDraftTerm, or(lte(event.endsAt, now), eq(event.status, "completed"))))
+    .where(
+      and(nonDraftTerm, accessFilter, or(lte(event.endsAt, now), eq(event.status, "completed"))),
+    )
     .orderBy(desc(event.startsAt))
     .limit(PAST_LIST_LIMIT);
 }

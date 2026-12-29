@@ -1,7 +1,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 
-import { pass, rsvp, series } from "../../../db/schema";
+import { pass, rsvp, series, term } from "../../../db/schema";
 import { flagsFromEnv } from "../config/flags";
 import { contextMiddleware } from "../core/context";
 import { idempotent } from "../core/idempotency";
@@ -14,7 +14,7 @@ import {
   resolveEventBookingPolicy,
 } from "../rsvp/policy";
 import type { AppEnv } from "../types";
-import { canAccessEvent, filterAccessibleEvents } from "./audience";
+import { canAccessEvent, canAccessSeries } from "./audience";
 import { eventsDeps } from "./deps";
 import oneoffRoutes from "./oneoff-routes";
 import rosterLinkRoutes from "./roster-link";
@@ -23,7 +23,7 @@ import {
   getEventBySlug,
   isEventInDraftTerm,
   listEvents,
-  nextOpenEvent,
+  nextOpenEventForSeries,
   type EventPatch,
   type EventRow,
 } from "./model";
@@ -70,11 +70,13 @@ async function resolveAudienceLabel(c: Context<AppEnv>, row: EventRow): Promise<
 
 const notFound = (c: Context<AppEnv>) => c.json({ error: "not_found" }, 404);
 
-async function detail(c: Context<AppEnv>, row: EventRow) {
-  if (await isEventInDraftTerm(c.var.db, row)) return notFound(c);
+async function detail(c: Context<AppEnv>, row: EventRow, options: { verified?: boolean } = {}) {
   const actor = c.var.actor ?? null;
-  if (!(await canAccessEvent(c.var.db, actor, row))) {
-    return c.json({ error: "not_eligible" }, 403);
+  if (!options.verified) {
+    if (await isEventInDraftTerm(c.var.db, row)) return notFound(c);
+    if (!(await canAccessEvent(c.var.db, actor, row))) {
+      return c.json({ error: "not_eligible" }, 403);
+    }
   }
   const audienceLabel = await resolveAudienceLabel(c, row);
   return c.json({
@@ -112,8 +114,7 @@ export default new Hono<AppEnv>()
     const scope = c.req.query("scope") === "past" ? "past" : "upcoming";
     const now = c.var.clock.now();
     const actor = c.var.actor ?? null;
-    const rows = await listEvents(c.var.db, now, scope);
-    const visible = await filterAccessibleEvents(c.var.db, actor, rows);
+    const visible = await listEvents(c.var.db, now, scope, actor);
     const rsvpByEvent = new Map<string, typeof rsvp.$inferSelect.status>();
     let myPassSeriesIds: string[] = [];
     if (actor && actor.status === "active") {
@@ -151,20 +152,48 @@ export default new Hono<AppEnv>()
   })
   .get("/events/by-slug/:slug", requireGuard("member"), async (c) => {
     const slug = c.req.param("slug");
-    await closeDueEvents(c.var.db, c.var.clock, { targetSlug: slug });
-    const row = await getEventBySlug(c.var.db, slug);
-    return row ? await detail(c, row) : notFound(c);
+    let row = await getEventBySlug(c.var.db, slug);
+    if (!row || (await isEventInDraftTerm(c.var.db, row))) return notFound(c);
+    if (!(await canAccessEvent(c.var.db, c.var.actor ?? null, row))) {
+      return c.json({ error: "not_eligible" }, 403);
+    }
+    if ((await closeDueEvents(c.var.db, c.var.clock, { targetSlug: slug })) > 0) {
+      row = (await getEventBySlug(c.var.db, slug)) ?? row;
+    }
+    return detail(c, row, { verified: true });
   })
   .get("/series/by-slug/:slug/next", requireGuard("member"), async (c) => {
-    await closeDueEvents(c.var.db, c.var.clock);
-    const row = await nextOpenEvent(c.var.db, c.req.param("slug"), c.var.clock.now());
-    return row ? await detail(c, row) : notFound(c);
+    const [found] = await c.var.db
+      .select({ id: series.id, termStatus: term.status })
+      .from(series)
+      .innerJoin(term, eq(series.termId, term.id))
+      .where(eq(series.shareSlug, c.req.param("slug")));
+    if (!found || found.termStatus === "draft") return notFound(c);
+
+    const actor = c.var.actor ?? null;
+    if (await canAccessSeries(c.var.db, actor, found.id)) {
+      await closeDueEvents(c.var.db, c.var.clock);
+      const row = await nextOpenEventForSeries(c.var.db, found.id, c.var.clock.now());
+      return row ? await detail(c, row, { verified: true }) : notFound(c);
+    }
+
+    const row = await nextOpenEventForSeries(c.var.db, found.id, c.var.clock.now());
+    if (row && (await canAccessEvent(c.var.db, actor, row))) {
+      return detail(c, row, { verified: true });
+    }
+    return c.json({ error: "not_eligible" }, 403);
   })
   .get("/events/:id", requireGuard("member"), async (c) => {
     const id = c.req.param("id");
-    await closeDueEvents(c.var.db, c.var.clock, { targetEventId: id });
-    const row = await getEventById(c.var.db, id);
-    return row ? await detail(c, row) : notFound(c);
+    let row = await getEventById(c.var.db, id);
+    if (!row || (await isEventInDraftTerm(c.var.db, row))) return notFound(c);
+    if (!(await canAccessEvent(c.var.db, c.var.actor ?? null, row))) {
+      return c.json({ error: "not_eligible" }, 403);
+    }
+    if ((await closeDueEvents(c.var.db, c.var.clock, { targetEventId: id })) > 0) {
+      row = (await getEventById(c.var.db, id)) ?? row;
+    }
+    return detail(c, row, { verified: true });
   })
   .patch("/events/:id", requireGuard("member"), async (c) => {
     const actor = c.var.actor;

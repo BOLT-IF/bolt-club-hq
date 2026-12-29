@@ -9,7 +9,7 @@ import { createNotifyPort } from "../notifications/notify";
 import { scheduleEventWakeUp } from "../reminders/service";
 import { defaultBookingPolicyForNewEvent } from "../rsvp/policy";
 import type { AppEnv } from "../types";
-import { resolveEventAudience } from "./audience";
+import { canAccessSeries, filterAccessibleSeries, resolveEventAudience } from "./audience";
 import { eventsDeps } from "./deps";
 import { createEvent } from "./model";
 import { planOneoff } from "./oneoff-rules";
@@ -33,7 +33,12 @@ const oneoffRoutes = new Hono<AppEnv>()
   .get("/events/oneoff/options", requireGuard("member"), async (c) => {
     const [seriesRows, memberRows] = await Promise.all([
       c.var.db
-        .select({ id: series.id, name: series.name, termName: term.name })
+        .select({
+          id: series.id,
+          name: series.name,
+          termName: term.name,
+          accessMode: series.accessMode,
+        })
         .from(series)
         .innerJoin(term, eq(term.id, series.termId))
         .where(inArray(term.status, ["open_for_passes", "active"]))
@@ -44,9 +49,14 @@ const oneoffRoutes = new Hono<AppEnv>()
         .where(eq(member.status, "active"))
         .orderBy(asc(member.displayName), asc(member.id)),
     ]);
+    const accessibleSeries = await filterAccessibleSeries(
+      c.var.db,
+      c.var.actor ?? null,
+      seriesRows,
+    );
     return c.json({
       canSetFee: c.var.actor?.role === "admin",
-      series: seriesRows,
+      series: accessibleSeries.map(({ id, name, termName }) => ({ id, name, termName })),
       members: memberRows,
       feeModes: [
         { value: "per_person", label: "Each attendee pays" },
@@ -70,11 +80,18 @@ const oneoffRoutes = new Hono<AppEnv>()
 
     if (plan.value.audienceKind === "series" && plan.value.audienceSeriesId) {
       const [found] = await c.var.db
-        .select({ id: series.id })
+        .select({ id: series.id, termStatus: term.status })
         .from(series)
+        .innerJoin(term, eq(term.id, series.termId))
         .where(eq(series.id, plan.value.audienceSeriesId));
       if (!found) {
         return c.json({ error: "invalid_body", message: "Selected series was not found" }, 400);
+      }
+      if (found.termStatus === "draft" || !(await canAccessSeries(c.var.db, actor, found.id))) {
+        return c.json(
+          { error: "not_eligible", message: "You do not have access to the selected series" },
+          403,
+        );
       }
     }
     if (plan.value.audienceKind === "members" && plan.value.eligibleMemberIds.length > 0) {

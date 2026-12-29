@@ -1,11 +1,11 @@
 import { and, asc, eq, inArray, notExists } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import { guest, ledgerEntry, member, rsvp } from "../../../db/schema";
+import { guest, ledgerEntry, member, rsvp, series, term } from "../../../db/schema";
 import type { Candidate } from "../../domain/allocation";
 import { waiverCoverSek } from "../../domain/ledger";
 import type { Clock } from "../core/clock";
-import type { Tx } from "../core/db/client";
+import type { Db, Tx } from "../core/db/client";
 import type { CurrentMember, PrepaidPort } from "../core/ports";
 import { createLedgerService } from "../ledger/service";
 import { isInMaterialChangeWindow } from "./eventchange";
@@ -21,12 +21,28 @@ import {
   countEligibleQueue,
   hydrateStoredRsvpView,
   withBookingActionRecovery,
+  type StoredBookingSnapshot,
 } from "./offers";
 import { resolveEventBookingPolicy } from "./policy";
-import { isUnsettledTotalEvent } from "./refill";
+import { eventSeatFeeSek, isUnsettledTotalEvent } from "./refill";
 import { loadRoster } from "./roster";
 
 export { withBookingActionRecovery };
+
+export const CAPTAIN_ADD_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+export async function isEventInClosedTerm(
+  db: Db | Tx,
+  e: { seriesId: string | null },
+): Promise<boolean> {
+  if (e.seriesId === null) return false;
+  const [row] = await db
+    .select({ status: term.status })
+    .from(series)
+    .innerJoin(term, eq(series.termId, term.id))
+    .where(eq(series.id, e.seriesId));
+  return row?.status === "closed";
+}
 
 export type RemoveReason = "simple" | "player_cancelled" | "reduce_headcount" | "admin_correction";
 
@@ -38,6 +54,7 @@ export interface DisplacedSeat {
 
 export interface AddMemberExpected {
   readonly chargeSek: number;
+  readonly currentCapacity?: number;
   readonly finalCapacity: number;
   readonly displacedOfferCount: number;
   readonly displacedSeatIds?: readonly string[];
@@ -61,7 +78,9 @@ export interface AddMemberPreview {
   readonly finalConfirmed: number;
   readonly finalCapacity: number;
   readonly isFull: boolean;
+  readonly requiresCapacityBump: boolean;
   readonly beforeStart: boolean;
+  readonly closedTerm: boolean;
   readonly requiresWaiterClaim: boolean;
   readonly eligibleQueueCount: number;
   readonly requiresOverride: boolean;
@@ -70,10 +89,50 @@ export interface AddMemberPreview {
   readonly singleEventAccess: boolean;
   readonly expected: {
     readonly chargeSek: number;
+    readonly currentCapacity: number;
     readonly finalCapacity: number;
     readonly displacedOfferCount: number;
     readonly displacedSeatIds: string[];
     readonly currentConfirmed: number;
+  };
+}
+
+export interface AddGuestExpected {
+  readonly chargeSek: number;
+  readonly currentCapacity: number;
+  readonly finalCapacity: number;
+  readonly currentConfirmed: number;
+  readonly displacedOfferCount: number;
+  readonly displacedSeatIds?: readonly string[];
+}
+
+export interface AddGuestPreview {
+  readonly policy: "v2" | "legacy";
+  readonly eventStatus: EventRow["status"];
+  readonly guestName: string;
+  readonly payerMemberId: string;
+  readonly payerDisplayName: string;
+  readonly payerHasRsvp: boolean;
+  readonly chargeSek: number;
+  readonly currentConfirmed: number;
+  readonly currentCapacity: number;
+  readonly isFull: boolean;
+  readonly finalConfirmed: number;
+  readonly finalCapacity: number;
+  readonly requiresCapacityBump: boolean;
+  readonly beforeStart: boolean;
+  readonly closedTerm: boolean;
+  readonly eligibleQueueCount: number;
+  readonly requiresOverride: boolean;
+  readonly displacedOfferCount: number;
+  readonly displacedSeats: readonly DisplacedSeat[];
+  readonly expected: {
+    readonly chargeSek: number;
+    readonly currentCapacity: number;
+    readonly finalCapacity: number;
+    readonly currentConfirmed: number;
+    readonly displacedOfferCount: number;
+    readonly displacedSeatIds: string[];
   };
 }
 
@@ -191,6 +250,7 @@ export function parseAddExpected(value: unknown): AddMemberExpected | null {
   const obj = value as Record<string, unknown>;
   const allowed = new Set([
     "chargeSek",
+    "currentCapacity",
     "finalCapacity",
     "displacedOfferCount",
     "displacedSeatIds",
@@ -204,17 +264,54 @@ export function parseAddExpected(value: unknown): AddMemberExpected | null {
   ) {
     return null;
   }
+  if (obj.currentCapacity !== undefined && !isSafeNonNegInt(obj.currentCapacity)) return null;
   if (obj.displacedSeatIds !== undefined && !isStringArray(obj.displacedSeatIds)) return null;
   if (obj.displacedOfferCount > 0 && !isStringArray(obj.displacedSeatIds)) return null;
   if (obj.currentConfirmed !== undefined && !isSafeNonNegInt(obj.currentConfirmed)) return null;
   return {
     chargeSek: obj.chargeSek,
+    ...(obj.currentCapacity !== undefined ? { currentCapacity: obj.currentCapacity } : {}),
     finalCapacity: obj.finalCapacity,
     displacedOfferCount: obj.displacedOfferCount,
     ...(obj.displacedSeatIds !== undefined
       ? { displacedSeatIds: sortedIds(obj.displacedSeatIds) }
       : {}),
     ...(obj.currentConfirmed !== undefined ? { currentConfirmed: obj.currentConfirmed } : {}),
+  };
+}
+
+export function parseGuestAddExpected(value: unknown): AddGuestExpected | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const obj = value as Record<string, unknown>;
+  const allowed = new Set([
+    "chargeSek",
+    "currentCapacity",
+    "finalCapacity",
+    "currentConfirmed",
+    "displacedOfferCount",
+    "displacedSeatIds",
+  ]);
+  if (Object.keys(obj).some((k) => !allowed.has(k))) return null;
+  if (
+    !isSafeNonNegInt(obj.chargeSek) ||
+    !isSafeNonNegInt(obj.currentCapacity) ||
+    !isSafeNonNegInt(obj.finalCapacity) ||
+    !isSafeNonNegInt(obj.currentConfirmed) ||
+    !isSafeNonNegInt(obj.displacedOfferCount)
+  ) {
+    return null;
+  }
+  if (obj.displacedSeatIds !== undefined && !isStringArray(obj.displacedSeatIds)) return null;
+  if (obj.displacedOfferCount > 0 && !isStringArray(obj.displacedSeatIds)) return null;
+  return {
+    chargeSek: obj.chargeSek,
+    currentCapacity: obj.currentCapacity,
+    finalCapacity: obj.finalCapacity,
+    currentConfirmed: obj.currentConfirmed,
+    displacedOfferCount: obj.displacedOfferCount,
+    ...(obj.displacedSeatIds !== undefined
+      ? { displacedSeatIds: sortedIds(obj.displacedSeatIds) }
+      : {}),
   };
 }
 
@@ -299,9 +396,35 @@ export function expectedAddMatches(
   ) {
     return false;
   }
+  if (expected.currentCapacity !== undefined && expected.currentCapacity !== live.currentCapacity) {
+    return false;
+  }
   if (
     expected.currentConfirmed !== undefined &&
     expected.currentConfirmed !== live.currentConfirmed
+  ) {
+    return false;
+  }
+  if (
+    (live.displacedOfferCount > 0 && !expected.displacedSeatIds) ||
+    (expected.displacedSeatIds !== undefined &&
+      !sameIds(expected.displacedSeatIds, live.displacedSeatIds))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function expectedGuestAddMatches(
+  expected: AddGuestExpected,
+  live: AddGuestPreview["expected"],
+): boolean {
+  if (
+    expected.chargeSek !== live.chargeSek ||
+    expected.currentCapacity !== live.currentCapacity ||
+    expected.finalCapacity !== live.finalCapacity ||
+    expected.currentConfirmed !== live.currentConfirmed ||
+    expected.displacedOfferCount !== live.displacedOfferCount
   ) {
     return false;
   }
@@ -528,17 +651,20 @@ export async function computeAddPreview(
 ): Promise<AddMemberPreview> {
   const policy = resolveEventBookingPolicy(e);
   const isV2 = policy === "v2";
+  const isPostClose = e.status === "closed" || e.status === "completed";
   const beforeStart = e.startsAt > now;
+  const closedTerm = await isEventInClosedTerm(tx, e);
   const alreadyConfirmed = existing?.status === "confirmed";
   const currentConfirmed = await countConfirmedSpots(tx, e.id);
   const isFull = !alreadyConfirmed && currentConfirmed >= e.capacity;
+  const requiresCapacityBump = isPostClose && isFull;
   const finalConfirmed = alreadyConfirmed ? currentConfirmed : currentConfirmed + 1;
-  const finalCapacity = e.capacity;
+  const finalCapacity = requiresCapacityBump ? currentConfirmed + 1 : e.capacity;
 
   let chargeSek = 0;
   let coveredByPass = false;
   let hasRetainedCharge = false;
-  if (e.status === "closed" && !alreadyConfirmed) {
+  if (isPostClose && !alreadyConfirmed) {
     const fee = await computeSeatFeeSek(tx, e, target.id, null, prepaid);
     chargeSek = fee.feeSek ?? 0;
     coveredByPass = fee.coveredByPass;
@@ -547,19 +673,19 @@ export async function computeAddPreview(
 
   const requiresWaiterClaim =
     isV2 &&
-    e.status === "closed" &&
+    isPostClose &&
     beforeStart &&
     (existing?.status === "waitlisted" || existing?.status === "offered");
 
   let eligibleQueueCount = 0;
-  if (isV2 && e.status === "closed" && beforeStart) {
+  if (isV2 && isPostClose && beforeStart) {
     const { roster } = await loadRoster(tx, e);
     eligibleQueueCount = countEligibleQueue(roster);
   }
 
   const requiresOverride =
     isV2 &&
-    e.status === "closed" &&
+    isPostClose &&
     beforeStart &&
     !alreadyConfirmed &&
     !requiresWaiterClaim &&
@@ -596,7 +722,9 @@ export async function computeAddPreview(
     finalConfirmed,
     finalCapacity,
     isFull,
+    requiresCapacityBump,
     beforeStart,
+    closedTerm,
     requiresWaiterClaim,
     eligibleQueueCount,
     requiresOverride,
@@ -605,10 +733,89 @@ export async function computeAddPreview(
     singleEventAccess: options.singleEventAccess === true,
     expected: {
       chargeSek,
+      currentCapacity: e.capacity,
       finalCapacity,
       displacedOfferCount: displacedSeats.length,
       displacedSeatIds,
       currentConfirmed,
+    },
+  };
+}
+
+export async function computeGuestAddPreview(
+  tx: Tx,
+  clock: Clock,
+  e: EventRow,
+  payer: { id: string; displayName: string },
+  guestName: string,
+  now: Date = clock.now(),
+): Promise<AddGuestPreview> {
+  const policy = resolveEventBookingPolicy(e);
+  const isV2 = policy === "v2";
+  const beforeStart = e.startsAt > now;
+  const closedTerm = await isEventInClosedTerm(tx, e);
+
+  const [payerRsvp] = await tx
+    .select({ status: rsvp.status })
+    .from(rsvp)
+    .where(and(eq(rsvp.eventId, e.id), eq(rsvp.memberId, payer.id)))
+    .limit(1);
+  const payerHasRsvp = payerRsvp !== undefined && isActiveStatus(payerRsvp.status);
+
+  const chargeSek = eventSeatFeeSek(e);
+  const currentConfirmed = await countConfirmedSpots(tx, e.id);
+  const isFull = currentConfirmed >= e.capacity;
+  const finalConfirmed = currentConfirmed + 1;
+  const finalCapacity = isFull ? currentConfirmed + 1 : e.capacity;
+  const requiresCapacityBump = isFull;
+
+  let eligibleQueueCount = 0;
+  if (isV2 && e.status === "closed" && beforeStart) {
+    const { roster } = await loadRoster(tx, e);
+    eligibleQueueCount = countEligibleQueue(roster);
+  }
+
+  const requiresOverride =
+    isV2 && e.status === "closed" && beforeStart && !isFull && eligibleQueueCount > 0;
+  const freeSpotsAfter = Math.max(0, finalCapacity - finalConfirmed);
+  const displacedSeats =
+    isV2 &&
+    e.status === "closed" &&
+    beforeStart &&
+    !isFull &&
+    freeSpotsAfter === 0 &&
+    !isUnsettledTotalEvent(e)
+      ? await loadOutstandingOfferedSeats(tx, e.id)
+      : [];
+  const displacedSeatIds = sortedIds(displacedSeats.map((s) => s.seatId));
+
+  return {
+    policy,
+    eventStatus: e.status,
+    guestName,
+    payerMemberId: payer.id,
+    payerDisplayName: payer.displayName,
+    payerHasRsvp,
+    chargeSek,
+    currentConfirmed,
+    currentCapacity: e.capacity,
+    isFull,
+    finalConfirmed,
+    finalCapacity,
+    requiresCapacityBump,
+    beforeStart,
+    closedTerm,
+    eligibleQueueCount,
+    requiresOverride,
+    displacedOfferCount: displacedSeats.length,
+    displacedSeats,
+    expected: {
+      chargeSek,
+      currentCapacity: e.capacity,
+      finalCapacity,
+      currentConfirmed,
+      displacedOfferCount: displacedSeats.length,
+      displacedSeatIds,
     },
   };
 }
@@ -626,6 +833,7 @@ export async function computeRemovePreview(
 ): Promise<RemoveMemberPreview> {
   const policy = resolveEventBookingPolicy(e);
   const isV2 = policy === "v2";
+  const isPostClose = e.status === "closed" || e.status === "completed";
   const beforeStart = e.startsAt > now;
   const payerMemberId = row ? row.memberId : (targetGuest?.hostMemberId ?? "");
   const [hostMember] = await tx
@@ -636,7 +844,7 @@ export async function computeRemovePreview(
 
   const targetKind = targetGuest ? "guest" : "member";
   const targetStatus = targetGuest ? targetGuest.status : (row?.status ?? "cancelled");
-  const isSimpleRemoval = !isV2 || e.status === "scheduled" || targetStatus !== "confirmed";
+  const isSimpleRemoval = !isV2 || !isPostClose || targetStatus !== "confirmed";
   const reason: RemoveReason = isSimpleRemoval
     ? "simple"
     : requestedReason && requestedReason !== "simple"
@@ -717,7 +925,7 @@ export async function computeRemovePreview(
     policy,
     eventStatus: e.status,
     isAdmin,
-    canAdminCorrect: isAdmin && !isSimpleRemoval && e.status === "closed",
+    canAdminCorrect: isAdmin && !isSimpleRemoval && isPostClose,
     targetKind,
     targetStatus,
     isSimpleRemoval,
@@ -978,5 +1186,87 @@ export async function hydrateRemoveActionResponse(
     reversedSek: snap.reversedSek,
     retainedSek: snap.retainedSek,
     withdrawnOfferCount: snap.withdrawnOfferCount,
+  };
+}
+
+export interface StoredAddSnapshot {
+  readonly rsvp: StoredBookingSnapshot["rsvp"];
+  readonly chargedSek?: number;
+  readonly capacityBefore?: number;
+  readonly capacityAfter?: number;
+}
+
+export function toStoredAddSnapshot(
+  view: RsvpView,
+  chargedSek?: number,
+  capacityBefore?: number,
+  capacityAfter?: number,
+): StoredAddSnapshot {
+  return {
+    rsvp: {
+      id: view.id,
+      status: view.status,
+      tier: view.tier,
+      offerId: view.offerId ?? null,
+      firstLateCancelledAt: view.firstLateCancelledAt ?? null,
+      guests: view.guests.map((g) => ({
+        id: g.id,
+        status: g.status,
+        offerId: g.offerId ?? null,
+      })),
+    },
+    ...(chargedSek !== undefined ? { chargedSek } : {}),
+    ...(capacityBefore !== undefined ? { capacityBefore } : {}),
+    ...(capacityAfter !== undefined ? { capacityAfter } : {}),
+  };
+}
+
+export async function hydrateAddActionResponse(
+  tx: Tx,
+  responseJson: unknown,
+): Promise<Record<string, unknown>> {
+  const snap = responseJson as StoredAddSnapshot;
+  const view = await hydrateStoredRsvpView(tx, snap.rsvp);
+  return {
+    rsvp: view,
+    ...(snap.chargedSek !== undefined ? { chargedSek: snap.chargedSek } : {}),
+    ...(snap.capacityBefore !== undefined ? { capacityBefore: snap.capacityBefore } : {}),
+    ...(snap.capacityAfter !== undefined ? { capacityAfter: snap.capacityAfter } : {}),
+  };
+}
+
+export interface StoredGuestAddSnapshot {
+  readonly guest: {
+    readonly id: string;
+    readonly hostMemberId: string;
+    readonly status: RsvpStatus;
+  };
+  readonly chargedSek: number;
+  readonly capacityBefore: number;
+  readonly capacityAfter: number;
+}
+
+export function toStoredGuestAddSnapshot(snap: StoredGuestAddSnapshot): StoredGuestAddSnapshot {
+  return snap;
+}
+
+export async function hydrateGuestAddActionResponse(
+  tx: Tx,
+  responseJson: unknown,
+): Promise<Record<string, unknown>> {
+  const snap = responseJson as StoredGuestAddSnapshot;
+  const [gRow] = await tx
+    .select({ status: guest.status, hostMemberId: guest.hostMemberId })
+    .from(guest)
+    .where(eq(guest.id, snap.guest.id));
+  return {
+    guest: {
+      id: snap.guest.id,
+      hostMemberId: gRow?.hostMemberId ?? snap.guest.hostMemberId,
+      status: gRow?.status ?? snap.guest.status,
+    },
+    chargedSek: snap.chargedSek,
+    capacityBefore: snap.capacityBefore,
+    capacityAfter: snap.capacityAfter,
   };
 }

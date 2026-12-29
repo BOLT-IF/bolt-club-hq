@@ -6,8 +6,9 @@ import type { Clock } from "../core/clock";
 import type { Db, Tx } from "../core/db/client";
 import type { CurrentMember } from "../core/ports";
 import { isEventInDraftTerm } from "../events/model";
-import { canManageEventInTx } from "../events/rules";
+import { canManageEventInTx, type EventStatus } from "../events/rules";
 import { lockBookingEvent } from "../rsvp/offers";
+import { isEventInClosedTerm } from "../rsvp/organizer-preview";
 
 export type MarkableAttendance = "attended" | "no_show";
 export type StoredAttendance = "unknown" | MarkableAttendance;
@@ -25,6 +26,7 @@ export interface AttendanceItemInput {
 }
 
 export interface MarkAttendanceInput {
+  readonly expectedRosterVersion?: string;
   readonly rsvps: readonly AttendanceItemInput[];
   readonly guests: readonly AttendanceItemInput[];
 }
@@ -46,8 +48,14 @@ export interface AttendanceRowView {
 
 export interface AttendanceView {
   readonly eventId: string;
+  readonly rosterVersion: string;
   readonly lockedForOrganizer: boolean;
   readonly canEdit: boolean;
+  readonly canAddPlayer: boolean;
+  readonly closedTerm: boolean;
+  readonly eventStatus: EventStatus;
+  readonly capacity: number;
+  readonly confirmedCount: number;
   readonly hasUnmarked: boolean;
   readonly attendees: readonly AttendanceRowView[];
 }
@@ -58,17 +66,26 @@ export type GetAttendanceResult =
 
 export type PutAttendanceResult =
   | { readonly ok: true; readonly data: AttendanceView }
+  | { readonly ok: false; readonly error: "roster_changed"; readonly data: AttendanceView }
   | {
       readonly ok: false;
       readonly error:
         "not_found" | "forbidden" | "event_cancelled" | "attendance_locked" | "invalid_attendee";
     };
 
+function computeRosterVersion(rsvpIds: readonly string[], guestIds: readonly string[]): string {
+  const keys = [...rsvpIds.map((id) => `m:${id}`), ...guestIds.map((id) => `g:${id}`)].sort();
+  return keys.length > 0 ? keys.join(",") : "empty";
+}
+
 async function loadAttendanceView(
   db: Db | Tx,
   clock: Clock,
   eventRow: {
     id: string;
+    seriesId: string | null;
+    status: EventStatus;
+    capacity: number;
     endsAt: Date;
   },
   actor: CurrentMember,
@@ -131,10 +148,24 @@ async function loadAttendanceView(
   );
 
   const lockedForOrganizer = isAttendanceLockedForOrganizer(eventRow.endsAt, clock.now());
+  const canEdit = actor.role === "admin" || !lockedForOrganizer;
+  const canAddPlayer =
+    eventRow.status !== "cancelled" && (actor.role === "admin" || !lockedForOrganizer);
+  const closedTerm = await isEventInClosedTerm(db, eventRow);
+  const rosterVersion = computeRosterVersion(
+    memberRows.map((r) => r.id),
+    guestRows.map((g) => g.id),
+  );
   return {
     eventId: eventRow.id,
+    rosterVersion,
     lockedForOrganizer,
-    canEdit: actor.role === "admin" || !lockedForOrganizer,
+    canEdit,
+    canAddPlayer,
+    closedTerm,
+    eventStatus: eventRow.status,
+    capacity: eventRow.capacity,
+    confirmedCount: attendees.length,
     hasUnmarked: attendees.some((a) => a.attendance === "unknown"),
     attendees,
   };
@@ -184,6 +215,20 @@ export async function putAttendance(
 
     const rsvpMap = new Map(confirmedRsvps.map((r) => [r.id, r.attendance]));
     const guestMap = new Map(confirmedGuests.map((g) => [g.id, g.attendance]));
+
+    if (input.expectedRosterVersion !== undefined) {
+      const liveVersion = computeRosterVersion(
+        confirmedRsvps.map((r) => r.id),
+        confirmedGuests.map((g) => g.id),
+      );
+      if (input.expectedRosterVersion !== liveVersion) {
+        return {
+          ok: false,
+          error: "roster_changed",
+          data: await loadAttendanceView(tx, clock, eventRow, actor),
+        };
+      }
+    }
 
     for (const item of input.rsvps) {
       if (!rsvpMap.has(item.id)) return { ok: false, error: "invalid_attendee" };

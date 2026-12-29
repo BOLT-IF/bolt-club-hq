@@ -17,6 +17,7 @@ import { rsvpDeps } from "./deps";
 import eventchangeRoutes from "./eventchange";
 import { checkBookingContract } from "./offers";
 import organizerRoutes from "./organizer";
+import { CAPTAIN_ADD_WINDOW_MS, isEventInClosedTerm } from "./organizer-preview";
 import postcloseRoutes from "./postclose";
 import {
   cancelRsvp,
@@ -49,18 +50,33 @@ export default new Hono<AppEnv>()
   .use(ATTENDEES_PATH, contextMiddleware())
   .get(ATTENDEES_PATH, requireGuard("member"), async (c) => {
     const eventId = c.req.param("id");
-    const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
+    let [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
     if (!e || (await isEventInDraftTerm(c.var.db, e))) return c.json({ error: "not_found" }, 404);
     const actor = requireActor(c);
     if (!(await canAccessEvent(c.var.db, actor, e))) {
       return c.json({ error: "not_eligible" }, 403);
     }
-    await closeDueEvents(c.var.db, c.var.clock, { targetEventId: eventId });
+    if ((await closeDueEvents(c.var.db, c.var.clock, { targetEventId: eventId })) > 0) {
+      [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
+      if (!e) return c.json({ error: "not_found" }, 404);
+    }
+    const canManage = await canManageEventInTx(c.var.db, actor, e);
     const view = await getEventAttendees(c.var.db, eventId, {
-      includeGuestIds: await canManageEventInTx(c.var.db, actor, e),
+      includeGuestIds: canManage,
       viewerMemberId: actor.id,
     });
-    return view ? c.json(view) : c.json({ error: "not_found" }, 404);
+    if (!view) return c.json({ error: "not_found" }, 404);
+    if (!canManage) return c.json(view);
+    const now = c.var.clock.now();
+    const organizerCapabilities = {
+      canAdd:
+        e.status !== "cancelled" &&
+        (actor.role === "admin" || now.getTime() < e.endsAt.getTime() + CAPTAIN_ADD_WINDOW_MS),
+      canRemove: e.status !== "cancelled" && e.status !== "completed" && e.endsAt > now,
+      canAdminCorrect: e.status !== "cancelled" && actor.role === "admin",
+      closedTerm: await isEventInClosedTerm(c.var.db, e),
+    };
+    return c.json({ ...view, organizerCapabilities });
   })
   .get(PATH, requireGuard("member"), async (c) => {
     const eventId = c.req.param("id");

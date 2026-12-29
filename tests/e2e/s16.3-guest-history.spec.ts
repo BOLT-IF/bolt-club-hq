@@ -154,7 +154,7 @@ test.describe("S16.3 Guest History & Privacy (C04)", () => {
                 },
               ],
               netChargedSek: 85,
-              why: "Guest charge (85 kr) — you did not attend.",
+              why: "Guest charge — you did not attend.",
             },
             {
               eventId: "evt_playing_reversed",

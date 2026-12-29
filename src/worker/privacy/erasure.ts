@@ -242,8 +242,19 @@ export async function eraseMember(
           .select({ id: notification.id, body: notification.body })
           .from(notification)
           .where(inArray(notification.idempotencyKey, addGuestNotifyKeys));
+        const actorPrefix = `${before.displayName} added guest `;
         for (const n of targetNotifs) {
-          const nextBody = n.body.replaceAll(before.displayName, formerName);
+          let nextBody = n.body.startsWith(actorPrefix)
+            ? `${formerName} added guest ${n.body.slice(actorPrefix.length)}`
+            : n.body;
+          nextBody = nextBody.replace(
+            /(Contact )([^.]+?)( if this needs correction\.)$/,
+            (_match, pre: string, names: string, post: string) =>
+              `${pre}${names
+                .split(", ")
+                .map((part) => (part === before.displayName ? formerName : part))
+                .join(", ")}${post}`,
+          );
           if (nextBody !== n.body) {
             await tx.update(notification).set({ body: nextBody }).where(eq(notification.id, n.id));
           }

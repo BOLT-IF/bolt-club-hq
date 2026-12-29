@@ -117,7 +117,7 @@ function explainEventWhy(input: {
         return "Guest entry cancelled — charge reversed.";
       }
       return netChargedSek > 0
-        ? `Guest charge (${String(netChargedSek)} kr) — you did not attend.`
+        ? "Guest charge — you did not attend."
         : "Guest recorded — no charge.";
     }
     return netChargedSek !== 0

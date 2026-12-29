@@ -336,7 +336,7 @@ describe("AttendanceHistoryPage (/history, S8.2)", () => {
             },
           ],
           netChargedSek: 85,
-          why: "Guest charge (85 kr) — you did not attend.",
+          why: "Guest charge — you did not attend.",
         },
       ],
     };
@@ -349,7 +349,7 @@ describe("AttendanceHistoryPage (/history, S8.2)", () => {
     expect(screen.getByText("Guest Only")).toBeTruthy();
     expect(screen.getByText("Independent")).toBeTruthy();
     expect(screen.getByText("Guest billing record · Event roster is restricted")).toBeTruthy();
-    expect(screen.getByText("Guest charge (85 kr) — you did not attend.")).toBeTruthy();
+    expect(screen.getByText("Guest charge — you did not attend.")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "Restricted Thursday #1" })).toBeNull();
     expect(container.querySelectorAll(".bcq-history__chevron")).toHaveLength(0);
     const moneyLink = screen.getByRole("link", { name: /View in Money/i });

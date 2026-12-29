@@ -175,7 +175,7 @@ describe("member money screen", () => {
     expect(within(guestRow).getByText("Guest Fee")).toBeTruthy();
     expect(within(guestRow).getByText(/Sam Guest/)).toBeTruthy();
     expect(within(guestRow).getByText(/Thursday XD/)).toBeTruthy();
-    expect(within(guestRow).getByText(/Thu 14 Jan/)).toBeTruthy();
+    expect(within(guestRow).getByText(/Thu,? 14 Jan/)).toBeTruthy();
     expect(within(guestRow).getByText("Partly paid, 90 kr left")).toBeTruthy();
     expect(within(guestRow).getByRole("link", { name: "Thursday XD" }).getAttribute("href")).toBe(
       "/history?eventId=ev1",

@@ -431,4 +431,15 @@ describe("admin balances revocable filter and pass revocation", () => {
     expect(screen.getByText("700 kr")).toBeTruthy();
     expect(screen.getByText("1000 kr")).toBeTruthy();
   });
+
+  it("S15.2: shows Invite-Only chip on restricted series pass offers", async () => {
+    stubApi(undefined, {
+      passesPayload: {
+        offers: [{ ...offer1, accessMode: "restricted" }],
+        passes: [],
+      },
+    });
+    renderWith(<PassesPage />);
+    expect(await screen.findByText("Invite-Only")).toBeTruthy();
+  });
 });

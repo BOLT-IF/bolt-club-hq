@@ -26,6 +26,7 @@ const MONTHS = [
 ] as const;
 
 export type TermStatus = "draft" | "open_for_passes" | "active" | "closed";
+export type SeriesAccessMode = "open" | "restricted";
 
 export interface TermRow {
   id: string;
@@ -133,6 +134,15 @@ export interface SeriesRow {
   skipDates: string[];
   skipDatesLocked: boolean;
   passCap: number;
+  accessMode?: SeriesAccessMode;
+  termName?: string;
+  termStatus?: TermStatus;
+  invitedCount?: number;
+  canEditAdminFields?: boolean;
+  upcomingGuestLimits?: {
+    eventsWithGuests: number;
+    maxGuestLimit: number;
+  };
   captains: Array<{ id: string; displayName: string }>;
   discountEligible?: Array<{ id: string; displayName: string }>;
   passHolders?: Array<{
@@ -196,6 +206,7 @@ const MESSAGES: Record<string, string> = {
   series_in_use: "This series already has events or passes.",
   invalid_captains: "Captains must be active members.",
   invalid_discount_members: "Discounted members must be active members.",
+  invalid_invited_members: "Invited players must be active members.",
   forbidden_field: "Only an admin can change those fields.",
 };
 

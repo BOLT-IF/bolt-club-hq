@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import { ApiError } from "../../api/client";
 import { getEventBySlug, type EventWithViewer } from "../../api/events";
-import { EmptyState, ErrorState, Skeleton, StatusChip } from "../../components/ui";
+import { Button, EmptyState, ErrorState, Skeleton, StatusChip } from "../../components/ui";
 import { navigate } from "../../lib/navigate";
 import { useRouteParams } from "../registry";
 import { formatWhen } from "./format";
@@ -119,9 +119,22 @@ export function EventDetailPage() {
   }
   if (state.kind === "not_eligible") {
     return (
-      <EmptyState title="This event is invite-only">
-        You aren&apos;t in the invited group for this event. Ask the organizer if you should be
-        added.
+      <EmptyState
+        title="This Event Is Invite-Only"
+        action={
+          <Button
+            type="button"
+            variant="tonal"
+            onClick={() => {
+              navigate("/events");
+            }}
+          >
+            Back to Events
+          </Button>
+        }
+      >
+        You aren&apos;t on the Invited Players list for this event. Contact a series captain or club
+        admin if you need access.
       </EmptyState>
     );
   }
@@ -171,6 +184,9 @@ export function EventDetailPage() {
         <div className="bcq-event-hero__top">
           <div className="bcq-event__chips">
             <StatusChip tone="neutral">{formatText}</StatusChip>
+            {event.seriesAccessMode === "restricted" ? (
+              <StatusChip tone="info">Invite-Only</StatusChip>
+            ) : null}
             {event.kind === "member_oneoff" ? (
               <StatusChip tone="neutral">Member-Organized</StatusChip>
             ) : null}

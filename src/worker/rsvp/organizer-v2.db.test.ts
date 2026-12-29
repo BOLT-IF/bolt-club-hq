@@ -15,15 +15,19 @@ import {
   rsvp,
   series,
   seriesCaptain,
+  seriesInvitedMember,
   term,
 } from "../../../db/schema";
+import { meAttendanceRoutes } from "../attendance/me";
 import { FixedClock } from "../core/clock";
 import { configureRequestDeps } from "../core/context";
 import { TEST_IDENTITY_HEADER } from "../core/test-identity";
 import { configureEventsDeps } from "../events/deps";
 import { createEvent } from "../events/model";
+import eventsRoutes from "../events/routes";
 import { createLedgerService } from "../ledger/service";
 import { requestIdMiddleware } from "../ops/logging";
+import { listOffersAndPasses } from "../passes/model";
 import { createTestDatabase, type TestDatabase } from "../test-support/database";
 import { makeMember } from "../test-support/factories";
 import { FakePrepaid, FakePublishOg } from "../test-support/fakes";
@@ -115,7 +119,9 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
   const app = () =>
     new Hono<AppEnv>()
       .use("*", requestIdMiddleware({ now: () => clock.now().getTime() }))
-      .route("/", rsvpRoutes);
+      .route("/", eventsRoutes)
+      .route("/", rsvpRoutes)
+      .route("/", meAttendanceRoutes);
 
   const send = async (
     method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
@@ -151,6 +157,7 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
       adhocFee?: number;
       maxGuestsPerMember?: number;
       bookingPolicy?: "v2" | "legacy";
+      accessMode?: "open" | "restricted";
     } = {},
   ) {
     const serId = opts.seriesId ?? "ser_v2";
@@ -182,6 +189,7 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
         rsvpCloseOffsetMin: 540,
         shareSlug: opts.slug ?? serId,
         passCap: 12,
+        accessMode: opts.accessMode ?? "open",
       })
       .onConflictDoNothing();
 
@@ -1296,5 +1304,330 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
     expect(staleSimpleBody.error).toBe("stale_action");
     expect(staleSimpleBody.reason).toBe("consequence_changed");
     expect(staleSimpleBody.preview?.reason).toBe("player_cancelled");
+  });
+
+  it("S15.2: singleEventAccess adds uninvited player to one restricted-series date only (pre/post-close), exposes eventOnlyAccess, and blocks other dates/passes", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const captain = await makeMember(t.db, { displayName: "Captain Carl" });
+    const invited = await makeMember(t.db, { displayName: "Invited Iris" });
+    const eventOnly = await makeMember(t.db, { displayName: "EventOnly Eve" });
+    const outsider = await makeMember(t.db, { displayName: "Outsider Otto" });
+
+    await t.db.insert(term).values({
+      id: "trm_rest",
+      name: "Spring 2027",
+      startsOn: "2027-01-01",
+      endsOn: "2027-06-30",
+      status: "open_for_passes",
+    });
+    await t.db.insert(series).values({
+      id: "ser_rest",
+      termId: "trm_rest",
+      name: "Invite-Only Doubles",
+      format: "Mixed Doubles",
+      weekday: 4,
+      startTime: "18:00",
+      durationMin: 90,
+      location: "Hall A",
+      capacity: 8,
+      passPrice: 1000,
+      adhocFee: FEE,
+      maxGuestsDefault: 0,
+      rsvpCloseOffsetMin: 540,
+      shareSlug: "ser-rest-slug",
+      passCap: 8,
+      accessMode: "restricted",
+    });
+    await t.db.insert(seriesCaptain).values({ seriesId: "ser_rest", memberId: captain.id });
+    await t.db.insert(seriesInvitedMember).values({ seriesId: "ser_rest", memberId: invited.id });
+
+    const ev1 = await createEvent(
+      { db: t.db, clock, publishOg: new FakePublishOg() },
+      {
+        seriesId: "ser_rest",
+        kind: "series",
+        createdBy: admin.id,
+        title: "Invite-Only Week 1",
+        format: "Mixed Doubles",
+        startsAt: new Date(T_STARTS),
+        endsAt: new Date(T_ENDS),
+        location: "Hall A",
+        capacity: 8,
+        adhocFee: FEE,
+        maxGuestsPerMember: 0,
+        rsvpCloseAt: new Date(T_CLOSE),
+        allocationMode: "tiered",
+        bookingPolicy: "v2",
+      },
+    );
+    const ev2 = await createEvent(
+      { db: t.db, clock, publishOg: new FakePublishOg() },
+      {
+        seriesId: "ser_rest",
+        kind: "series",
+        createdBy: admin.id,
+        title: "Invite-Only Week 2",
+        format: "Mixed Doubles",
+        startsAt: new Date("2027-04-08T18:00:00Z"),
+        endsAt: new Date("2027-04-08T19:30:00Z"),
+        location: "Hall A",
+        capacity: 8,
+        adhocFee: FEE,
+        maxGuestsPerMember: 0,
+        rsvpCloseAt: new Date("2027-04-08T09:00:00Z"),
+        allocationMode: "tiered",
+        bookingPolicy: "v2",
+      },
+    );
+
+    // Without singleEventAccess: true, preview & add reject uninvited member with 403 not_eligible.
+    const deniedPrev = await send(
+      "POST",
+      `/events/${ev1.id}/roster/add/preview`,
+      captain.clerkUserId,
+      {
+        body: { memberId: eventOnly.id },
+      },
+    );
+    expect(deniedPrev.status).toBe(403);
+    const deniedAdd = await send("POST", `/events/${ev1.id}/roster/add`, captain.clerkUserId, {
+      body: { memberId: eventOnly.id },
+    });
+    expect(deniedAdd.status).toBe(403);
+
+    // Restricted one-off event rejects singleEventAccess: true (keeps S15.1 one-off audiences intact).
+    const oneoff = await createEvent(
+      { db: t.db, clock, publishOg: new FakePublishOg() },
+      {
+        seriesId: null,
+        kind: "admin_oneoff",
+        createdBy: admin.id,
+        title: "Members Only One-Off",
+        format: "Open",
+        startsAt: new Date(T_STARTS),
+        endsAt: new Date(T_ENDS),
+        capacity: 8,
+        adhocFee: FEE,
+        maxGuestsPerMember: 0,
+        rsvpCloseAt: new Date(T_CLOSE),
+        allocationMode: "tiered",
+        audienceKind: "members",
+        eligibleMemberIds: [invited.id],
+        bookingPolicy: "v2",
+      },
+    );
+    const oneoffDenied = await send(
+      "POST",
+      `/events/${oneoff.id}/roster/add/preview`,
+      admin.clerkUserId,
+      { body: { memberId: eventOnly.id, singleEventAccess: true } },
+    );
+    expect(oneoffDenied.status).toBe(403);
+
+    // Pre-close preview & add with singleEventAccess: true adds tiered request without writing series_invited_member.
+    const prePrev = await send(
+      "POST",
+      `/events/${ev1.id}/roster/add/preview`,
+      captain.clerkUserId,
+      {
+        body: { memberId: eventOnly.id, singleEventAccess: true },
+      },
+    );
+    expect(prePrev.status).toBe(200);
+    const prePrevBody = await prePrev.json<{
+      preview: { singleEventAccess: boolean; eventStatus: string };
+    }>();
+    expect(prePrevBody.preview).toMatchObject({
+      singleEventAccess: true,
+      eventStatus: "scheduled",
+    });
+
+    const preAdd = await send("POST", `/events/${ev1.id}/roster/add`, captain.clerkUserId, {
+      body: { memberId: eventOnly.id, singleEventAccess: true },
+    });
+    expect(preAdd.status).toBe(200);
+    const preAddBody = await preAdd.json<{ rsvp: { status: string; tier: number } }>();
+    expect(preAddBody.rsvp).toMatchObject({ status: "requested", tier: 2 });
+
+    // Never writes to series_invited_member; eventOnly still cannot see week 2 or pass offers.
+    const invites = await t.db
+      .select()
+      .from(seriesInvitedMember)
+      .where(eq(seriesInvitedMember.seriesId, "ser_rest"));
+    expect(invites.map((i) => i.memberId)).toEqual([invited.id]);
+
+    expect((await send("GET", `/events/${ev2.id}`, eventOnly.clerkUserId)).status).toBe(403);
+    const offers = await listOffersAndPasses(
+      t.db,
+      { id: eventOnly.id, role: "member", status: "active", seriesIds: [] },
+      clock,
+    );
+    expect(offers.offers).toHaveLength(0);
+    const invitedOffers = await listOffersAndPasses(
+      t.db,
+      { id: invited.id, role: "member", status: "active", seriesIds: [] },
+      clock,
+    );
+    expect(invitedOffers.offers[0]).toMatchObject({
+      seriesId: "ser_rest",
+      accessMode: "restricted",
+    });
+
+    // Event detail DTO exposes seriesAccessMode and viewer.eventOnlyAccess accurately.
+    const evOnlyDetail = await send(
+      "GET",
+      `/events/by-slug/${ev1.shareSlug}`,
+      eventOnly.clerkUserId,
+    );
+    expect(evOnlyDetail.status).toBe(200);
+    expect(await evOnlyDetail.json()).toMatchObject({
+      event: { seriesAccessMode: "restricted" },
+      viewer: { canManage: false, canSeeAttendees: true, eventOnlyAccess: true },
+    });
+
+    const invitedDetail = await send("GET", `/events/${ev1.id}`, invited.clerkUserId);
+    expect(await invitedDetail.json()).toMatchObject({
+      event: { seriesAccessMode: "restricted" },
+      viewer: { canManage: false, canSeeAttendees: true, eventOnlyAccess: false },
+    });
+
+    const nextSeriesDetail = await send(
+      "GET",
+      "/series/by-slug/ser-rest-slug/next",
+      eventOnly.clerkUserId,
+    );
+    expect(nextSeriesDetail.status).toBe(200);
+    expect(await nextSeriesDetail.json()).toMatchObject({
+      event: { seriesAccessMode: "restricted" },
+      viewer: { eventOnlyAccess: true },
+    });
+
+    // Post-close singleEventAccess add confirms & charges drop-in, and audits singleEventAccess: true.
+    clock.set(T_1000);
+    const postPrev = await send(
+      "POST",
+      `/events/${ev1.id}/roster/add/preview`,
+      captain.clerkUserId,
+      {
+        body: { memberId: outsider.id, singleEventAccess: true },
+      },
+    );
+    expect(postPrev.status).toBe(200);
+    const postPrevBody = await postPrev.json<{
+      preview: { singleEventAccess: boolean; chargeSek: number; expected: unknown };
+    }>();
+    expect(postPrevBody.preview.singleEventAccess).toBe(true);
+    expect(postPrevBody.preview.chargeSek).toBe(FEE);
+
+    const postAdd = await send("POST", `/events/${ev1.id}/roster/add`, captain.clerkUserId, {
+      body: {
+        memberId: outsider.id,
+        singleEventAccess: true,
+        expected: postPrevBody.preview.expected,
+      },
+    });
+    expect(postAdd.status).toBe(200);
+
+    const addAudits = await t.db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.action, "event.roster_add"), eq(auditLog.entityId, ev1.id)));
+    expect(addAudits.some((a) => (a.after ?? "").includes('"singleEventAccess":true'))).toBe(true);
+  });
+
+  it("S15.2: preview-before-close confirmed after close returns 409 stale_action with new closed preview, and final event-only cancel revokes event access while preserving attendance history", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const captain = await makeMember(t.db);
+    const lateMember = await makeMember(t.db);
+    const preCancelPlayer = await makeMember(t.db);
+    const postCancelPlayer = await makeMember(t.db);
+    const { ev } = await seedSeriesEvent(admin.id, {
+      seriesId: "ser_rest_2",
+      slug: "ser-rest-2",
+      accessMode: "restricted",
+      capacity: 8,
+      adhocFee: FEE,
+    });
+    await t.db.insert(seriesCaptain).values({ seriesId: "ser_rest_2", memberId: captain.id });
+
+    // 1. Pre-close add for preCancelPlayer, then preCancelPlayer self-cancels before close.
+    const addPre = await send("POST", `/events/${ev.id}/roster/add`, captain.clerkUserId, {
+      body: { memberId: preCancelPlayer.id, singleEventAccess: true },
+    });
+    expect(addPre.status).toBe(200);
+    expect((await send("GET", `/events/${ev.id}`, preCancelPlayer.clerkUserId)).status).toBe(200);
+
+    const delPre = await send("DELETE", `/events/${ev.id}/rsvp`, preCancelPlayer.clerkUserId);
+    expect(delPre.status).toBe(200);
+    const deniedAfterPre = await send("GET", `/events/${ev.id}`, preCancelPlayer.clerkUserId);
+    expect(deniedAfterPre.status).toBe(403);
+    expect(await deniedAfterPre.json()).toMatchObject({ error: "not_eligible" });
+    const preHist = await send("GET", "/me/attendance", preCancelPlayer.clerkUserId);
+    expect(preHist.status).toBe(200);
+    expect(await preHist.json()).toMatchObject({
+      items: [{ eventId: ev.id, rsvp: { status: "cancelled" }, netChargedSek: 0 }],
+    });
+
+    // 2. Add postCancelPlayer pre-close, preview lateMember pre-close, then advance past rsvpCloseAt.
+    await send("POST", `/events/${ev.id}/roster/add`, captain.clerkUserId, {
+      body: { memberId: postCancelPlayer.id, singleEventAccess: true },
+    });
+    const preClosePrevRes = await send(
+      "POST",
+      `/events/${ev.id}/roster/add/preview`,
+      captain.clerkUserId,
+      { body: { memberId: lateMember.id, singleEventAccess: true } },
+    );
+    expect(preClosePrevRes.status).toBe(200);
+    const preClosePrev = (await preClosePrevRes.json<AddPreviewBody>()).preview;
+    expect(preClosePrev.eventStatus).toBe("scheduled");
+    expect(preClosePrev.expected.chargeSek).toBe(0);
+
+    // Cross rsvpCloseAt between preview and confirm -> 409 stale_action with new closed preview (not 400).
+    clock.set(new Date(T_1000));
+    const staleSubmit = await send("POST", `/events/${ev.id}/roster/add`, captain.clerkUserId, {
+      body: {
+        memberId: lateMember.id,
+        singleEventAccess: true,
+        expected: preClosePrev.expected,
+      },
+    });
+    expect(staleSubmit.status).toBe(409);
+    const staleBody = await staleSubmit.json<{
+      error: string;
+      preview: AddPreviewBody["preview"];
+    }>();
+    expect(staleBody.error).toBe("stale_action");
+    expect(staleBody.preview).toMatchObject({
+      eventStatus: "closed",
+      chargeSek: FEE,
+    });
+
+    // Confirming with the refreshed closed preview succeeds.
+    const confirmedSubmit = await send("POST", `/events/${ev.id}/roster/add`, captain.clerkUserId, {
+      body: {
+        memberId: lateMember.id,
+        singleEventAccess: true,
+        expected: staleBody.preview.expected,
+      },
+    });
+    expect(confirmedSubmit.status).toBe(200);
+
+    // 3. Post-close event-only player late-cancels -> 403 not_eligible on event, history + charge retained.
+    const lateCancel = await send(
+      "POST",
+      `/events/${ev.id}/rsvp/late-cancel`,
+      postCancelPlayer.clerkUserId,
+      { body: { action: "late_cancel", expectedFreeCancel: false } },
+    );
+    expect(lateCancel.status).toBe(200);
+    const deniedAfterPost = await send("GET", `/events/${ev.id}`, postCancelPlayer.clerkUserId);
+    expect(deniedAfterPost.status).toBe(403);
+    expect(await deniedAfterPost.json()).toMatchObject({ error: "not_eligible" });
+    const postHist = await send("GET", "/me/attendance", postCancelPlayer.clerkUserId);
+    expect(postHist.status).toBe(200);
+    expect(await postHist.json()).toMatchObject({
+      items: [{ eventId: ev.id, rsvp: { status: "late_cancelled" }, netChargedSek: FEE }],
+    });
   });
 });

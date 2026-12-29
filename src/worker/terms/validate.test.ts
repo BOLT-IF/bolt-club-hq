@@ -4,6 +4,7 @@ import {
   CAPTAIN_EDITABLE_FIELDS,
   parseCaptainIds,
   parseClone,
+  parseInvitationPatch,
   parseSeriesCreate,
   parseSeriesPatch,
   parseTermCreate,
@@ -125,5 +126,25 @@ describe("clone input", () => {
   it("rejects a missing or reversed range", () => {
     expect(parseClone({ name: "Autumn" }).ok).toBe(false);
     expect(parseClone({ startsOn: "2027-12-20", endsOn: "2027-07-05" }).ok).toBe(false);
+  });
+});
+
+describe("invitation patch (S15.2)", () => {
+  it("accepts discrete add/remove lists and deduplicates ids", () => {
+    const addOnly = parseInvitationPatch({ add: ["m1", "m2", "m1"] });
+    expect(addOnly.ok && addOnly.value).toEqual({ add: ["m1", "m2"], remove: [] });
+
+    const both = parseInvitationPatch({ add: ["m1"], remove: ["m2", "m2"] });
+    expect(both.ok && both.value).toEqual({ add: ["m1"], remove: ["m2"] });
+  });
+
+  it("rejects empty patches, overlapping add/remove ids, unknown fields, and invalid items", () => {
+    expect(parseInvitationPatch({}).ok).toBe(false);
+    expect(parseInvitationPatch({ add: [], remove: [] }).ok).toBe(false);
+    expect(parseInvitationPatch({ add: ["m1"], remove: ["m1"] }).ok).toBe(false);
+    expect(parseInvitationPatch({ add: ["m1"], extra: true }).ok).toBe(false);
+    expect(parseInvitationPatch({ add: [""] }).ok).toBe(false);
+    expect(parseInvitationPatch({ add: ["  "] }).ok).toBe(false);
+    expect(parseInvitationPatch(null).ok).toBe(false);
   });
 });

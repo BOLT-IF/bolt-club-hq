@@ -578,4 +578,34 @@ describe("EventDetailPage", () => {
     expect(await screen.findByText("Event cancelled")).toBeTruthy();
     expect(screen.queryByText(/when RSVPs close/i)).toBeNull();
   });
+
+  it("S15.2: shows Back to Events on 403 not_eligible and renders/clears bcq:events-notice on EventListPage with History link", async () => {
+    stubApi({
+      "/events/by-slug/k3f9xq2m": { status: 403, body: { error: "not_eligible" } },
+    });
+    render(<EventDetailPage />);
+    expect(await screen.findByText(/invite-only/i)).toBeTruthy();
+    const backBtn = screen.getByRole("button", { name: /Back to Events/i });
+    expect(backBtn).toBeTruthy();
+    cleanup();
+
+    window.sessionStorage.setItem(
+      "bcq:events-notice",
+      JSON.stringify({
+        message: "You cancelled your booking and no longer have access to that invite-only event.",
+        eventTitle: "Invite-Only Thursday",
+      }),
+    );
+    stubApi({ "/events": { body: { events: [] } } });
+    render(<EventListPage />);
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toContain("Invite-Only Thursday");
+    expect(status.textContent).toContain("no longer have access");
+    expect(
+      within(status)
+        .getByRole("link", { name: /Attendance History/i })
+        .getAttribute("href"),
+    ).toBe("/history");
+    expect(window.sessionStorage.getItem("bcq:events-notice")).toBeNull();
+  });
 });

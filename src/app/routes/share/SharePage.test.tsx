@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureApiClient } from "../../api/client";
 import { peekIntent, saveIntent, takeIntent } from "../../auth/intent";
 import { ToastProvider } from "../../components/ui/Toast";
-import { ShareEventPage } from "./SharePage";
+import { ShareEventPage, ShareSeriesPage } from "./SharePage";
 
 function memoryStorage(): Storage {
   const data = new Map<string, string>();
@@ -371,5 +371,28 @@ describe("ShareEventPage (S7.1)", () => {
     );
     expect(await screen.findByText(/14 kr per seat \(settled share\)/i)).toBeTruthy();
     expect(screen.queryByText(/200 kr total/i)).toBeNull();
+  });
+
+  it("S15.2: renders invite-only message with Back to Events (never Request to join) on 403 not_eligible", async () => {
+    window.history.replaceState(null, "", "/e/invite-slug");
+    configureApiClient({
+      fetch: () =>
+        Promise.resolve(new Response(JSON.stringify({ error: "not_eligible" }), { status: 403 })),
+    });
+    render(<ShareEventPage />);
+    expect(await screen.findByRole("heading", { name: "This Event Is Invite-Only" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /request to join/i })).toBeNull();
+    expect(screen.getByRole("link", { name: "Back to Events" }).getAttribute("href")).toBe(
+      "/events",
+    );
+    cleanup();
+
+    window.history.replaceState(null, "", "/s/invite-series");
+    render(<ShareSeriesPage />);
+    expect(await screen.findByRole("heading", { name: "This Series Is Invite-Only" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /request to join/i })).toBeNull();
+    expect(screen.getByRole("link", { name: "Back to Events" }).getAttribute("href")).toBe(
+      "/events",
+    );
   });
 });

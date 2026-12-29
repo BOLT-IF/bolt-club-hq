@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import type { SlotProps } from "../../routes/events/slots";
+import { InvitedPlayersSheet } from "../../routes/admin/terms/InvitedPlayersSheet";
 import { getEventAttendees, RSVP_UPDATED_EVENT } from "../rsvp/api";
 import { CapacityPanel } from "../rsvp/claim-capacity";
 import { BottomSheet, GroupedList, StatusChip } from "../ui";
@@ -9,7 +10,7 @@ import { EventEditPanel } from "./edit";
 import { RosterLinkPanel } from "./roster-link";
 import "./hub.css";
 
-type ActiveSheet = "attendance" | "capacity" | "roster_link" | "edit" | null;
+type ActiveSheet = "attendance" | "capacity" | "roster_link" | "edit" | "invited" | null;
 
 function AttendanceIcon() {
   return (
@@ -188,6 +189,18 @@ export function OrganizerToolsHub({ event, viewer }: SlotProps) {
             }}
           />
         ) : null}
+        {event.seriesId && event.seriesAccessMode === "restricted" ? (
+          <GroupedList.Row
+            icon={<CapacityIcon />}
+            iconTone="amber"
+            label="Invited Players"
+            subtitle="Manage who can join this series"
+            chevron
+            onClick={() => {
+              setSheet("invited");
+            }}
+          />
+        ) : null}
       </GroupedList.Section>
 
       <BottomSheet
@@ -237,6 +250,16 @@ export function OrganizerToolsHub({ event, viewer }: SlotProps) {
           <EventEditPanel event={event} viewer={viewer} />
         </div>
       </BottomSheet>
+
+      {event.seriesId && event.seriesAccessMode === "restricted" ? (
+        <InvitedPlayersSheet
+          open={sheet === "invited"}
+          seriesId={event.seriesId}
+          onClose={() => {
+            setSheet(null);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { and, asc, eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 
-import { event, guest, member, rsvp } from "../../../db/schema";
+import { event, guest, member, rsvp, series } from "../../../db/schema";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
@@ -81,19 +81,33 @@ const isRemoveReason = (v: unknown): v is RemoveReason =>
 function parseAddBody(
   body: unknown,
   allowExpected: boolean,
-): { memberId: string; overrideQueue?: boolean; expected?: AddMemberExpected } | null {
+): {
+  memberId: string;
+  overrideQueue?: boolean;
+  singleEventAccess?: boolean;
+  expected?: AddMemberExpected;
+} | null {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
   const obj = body as Record<string, unknown>;
   const allowed = allowExpected
-    ? new Set(["memberId", "overrideQueue", "expected"])
-    : new Set(["memberId", "overrideQueue"]);
+    ? new Set(["memberId", "overrideQueue", "singleEventAccess", "expected"])
+    : new Set(["memberId", "overrideQueue", "singleEventAccess"]);
   if (Object.keys(obj).some((k) => !allowed.has(k))) return null;
   if (typeof obj.memberId !== "string" || obj.memberId.trim() === "") return null;
   if (obj.overrideQueue !== undefined && typeof obj.overrideQueue !== "boolean") return null;
-  const out: { memberId: string; overrideQueue?: boolean; expected?: AddMemberExpected } = {
+  if (obj.singleEventAccess !== undefined && typeof obj.singleEventAccess !== "boolean") {
+    return null;
+  }
+  const out: {
+    memberId: string;
+    overrideQueue?: boolean;
+    singleEventAccess?: boolean;
+    expected?: AddMemberExpected;
+  } = {
     memberId: obj.memberId.trim(),
   };
   if (obj.overrideQueue !== undefined) out.overrideQueue = obj.overrideQueue;
+  if (obj.singleEventAccess !== undefined) out.singleEventAccess = obj.singleEventAccess;
   if (allowExpected && obj.expected !== undefined) {
     const exp = parseAddExpected(obj.expected);
     if (!exp) return null;
@@ -262,11 +276,44 @@ async function applyClosedRemovalCapacity(
   return { updatedEvent: e, withdrawnOfferCount: reconciled.withdrawnCount };
 }
 
+async function resolveTargetAddEligibility(
+  tx: Tx,
+  e: EventRow,
+  target: { id: string; role: CurrentMember["role"]; status: CurrentMember["status"] },
+  allowSingleEventAccess: boolean | undefined,
+): Promise<{ ok: true; singleEventAccess: boolean } | { ok: false; error: "not_eligible" }> {
+  if (
+    await canAccessEvent(
+      tx,
+      { id: target.id, role: target.role, status: target.status, seriesIds: [] },
+      e,
+    )
+  ) {
+    return { ok: true, singleEventAccess: false };
+  }
+  if (allowSingleEventAccess === true && e.kind === "series" && e.seriesId !== null) {
+    const [sRow] = await tx
+      .select({ accessMode: series.accessMode })
+      .from(series)
+      .where(eq(series.id, e.seriesId))
+      .limit(1);
+    if (sRow?.accessMode === "restricted") {
+      return { ok: true, singleEventAccess: true };
+    }
+  }
+  return { ok: false, error: "not_eligible" };
+}
+
 export async function previewOrganizerAddMember(
   db: Db,
   clock: Clock,
   prepaid: PrepaidPort,
-  input: { eventId: string; actor: CurrentMember; memberId: string },
+  input: {
+    eventId: string;
+    actor: CurrentMember;
+    memberId: string;
+    singleEventAccess?: boolean;
+  },
 ): Promise<{ ok: true; preview: AddMemberPreview } | { ok: false; error: OrganizerRosterError }> {
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
   return db.transaction(async (tx) => {
@@ -282,22 +329,17 @@ export async function previewOrganizerAddMember(
     const [target] = await tx.select().from(member).where(eq(member.id, input.memberId));
     if (!target) return { ok: false, error: "member_not_found" } as const;
     if (target.status !== "active") return { ok: false, error: "member_inactive" } as const;
-    if (
-      !(await canAccessEvent(
-        tx,
-        { id: target.id, role: target.role, status: target.status, seriesIds: [] },
-        e,
-      ))
-    ) {
-      return { ok: false, error: "not_eligible" } as const;
-    }
+    const eligibility = await resolveTargetAddEligibility(tx, e, target, input.singleEventAccess);
+    if (!eligibility.ok) return eligibility;
     const [existing] = await tx
       .select()
       .from(rsvp)
       .where(and(eq(rsvp.eventId, e.id), eq(rsvp.memberId, target.id)));
     return {
       ok: true,
-      preview: await computeAddPreview(tx, clock, prepaid, e, target, existing, now),
+      preview: await computeAddPreview(tx, clock, prepaid, e, target, existing, now, {
+        singleEventAccess: eligibility.singleEventAccess,
+      }),
     } as const;
   });
 }
@@ -368,6 +410,7 @@ export async function organizerAddMember(
     actor: CurrentMember;
     memberId: string;
     overrideQueue?: boolean;
+    singleEventAccess?: boolean;
     expected?: AddMemberExpected;
     bookingAction?: BookingActionKey;
   },
@@ -395,15 +438,9 @@ export async function organizerAddMember(
     if (!target) return { ok: false, error: "member_not_found" } as const;
     if (target.status !== "active") return { ok: false, error: "member_inactive" } as const;
 
-    if (
-      !(await canAccessEvent(
-        tx,
-        { id: target.id, role: target.role, status: target.status, seriesIds: [] },
-        e,
-      ))
-    ) {
-      return { ok: false, error: "not_eligible" } as const;
-    }
+    const eligibility = await resolveTargetAddEligibility(tx, e, target, input.singleEventAccess);
+    if (!eligibility.ok) return eligibility;
+    const singleEventAccess = eligibility.singleEventAccess;
 
     const [existing] = await tx
       .select()
@@ -417,7 +454,9 @@ export async function organizerAddMember(
     let addAuditReason = beforeStart ? "add" : "post_start_record";
 
     if (isV2 && e.status === "closed") {
-      const preview = await computeAddPreview(tx, clock, prepaid, e, target, existing, now);
+      const preview = await computeAddPreview(tx, clock, prepaid, e, target, existing, now, {
+        singleEventAccess,
+      });
       if (preview.requiresWaiterClaim) {
         return { ok: false, error: "waiter_must_claim" } as const;
       }
@@ -568,8 +607,13 @@ export async function organizerAddMember(
           chargedSek,
           displacedOfferCount,
           overrideQueue,
+          ...(singleEventAccess ? { singleEventAccess: true } : {}),
         }
-      : { memberId: target.id, status: nextStatus };
+      : {
+          memberId: target.id,
+          status: nextStatus,
+          ...(singleEventAccess ? { singleEventAccess: true } : {}),
+        };
 
     await audit(
       tx,
@@ -1219,7 +1263,14 @@ export default new Hono<AppEnv>()
       c.var.db,
       c.var.clock,
       rsvpDeps().prepaid(c.var.db),
-      { eventId, actor: actorOf(c), memberId: parsed.memberId },
+      {
+        eventId,
+        actor: actorOf(c),
+        memberId: parsed.memberId,
+        ...(parsed.singleEventAccess !== undefined
+          ? { singleEventAccess: parsed.singleEventAccess }
+          : {}),
+      },
     );
     if (result.ok) return c.json({ preview: result.preview });
     return reply(c, result);
@@ -1245,6 +1296,9 @@ export default new Hono<AppEnv>()
         actor: actorOf(c),
         memberId: parsed.memberId,
         ...(parsed.overrideQueue !== undefined ? { overrideQueue: parsed.overrideQueue } : {}),
+        ...(parsed.singleEventAccess !== undefined
+          ? { singleEventAccess: parsed.singleEventAccess }
+          : {}),
         ...(parsed.expected !== undefined ? { expected: parsed.expected } : {}),
         ...(bookingAction ? { bookingAction } : {}),
       });

@@ -1231,4 +1231,69 @@ describe("RsvpPanel — S14.4 authoritative v2 booking card", () => {
       expect(post?.body).toMatchObject({ expectedFreeCancel: true });
     });
   });
+
+  it("S15.2: warns event-only participants before cancelling/leaving and redirects to /events with notice in sessionStorage", async () => {
+    window.sessionStorage.clear();
+    stub(view({ status: "requested" }), () => ({
+      body: { rsvp: view({ status: "cancelled" }) },
+    }));
+    render(
+      <RsvpPanel
+        event={event({ seriesAccessMode: "restricted" })}
+        viewer={{ canManage: false, canSeeAttendees: true, eventOnlyAccess: true }}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /Cancel/i }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/removes your last access/i)).toBeTruthy();
+    expect(within(dialog).getByText(/History/i)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Confirm Cancel" }));
+
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/events");
+    });
+    expect(window.sessionStorage.getItem("bcq:events-notice")).toContain("invite-only");
+
+    cleanup();
+    window.sessionStorage.clear();
+    window.history.pushState({}, "", "/events/k3f9xq2m");
+    configureApiClient({
+      fetch: (_input, init) => {
+        if ((init?.method ?? "GET") === "GET") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                rsvp: view({ status: "waitlisted" }),
+                freeSpots: 0,
+                waitlistCount: 1,
+                isPastCutoff: false,
+                bookingPolicy: "v2",
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ rsvp: view({ status: "cancelled" }) }), { status: 200 }),
+        );
+      },
+    });
+    render(
+      <RsvpPanel
+        event={event({
+          status: "closed",
+          rsvpCloseAt: "2020-03-10T18:00:00.000Z",
+          seriesAccessMode: "restricted",
+        })}
+        viewer={{ canManage: false, canSeeAttendees: true, eventOnlyAccess: true }}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Leave Waitlist" }));
+    const leaveDialog = await screen.findByRole("dialog");
+    expect(within(leaveDialog).getByText(/removes your last access/i)).toBeTruthy();
+    fireEvent.click(within(leaveDialog).getByRole("button", { name: "Leave Waitlist" }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/events");
+    });
+  });
 });

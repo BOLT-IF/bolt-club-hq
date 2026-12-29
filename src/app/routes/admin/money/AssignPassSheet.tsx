@@ -220,11 +220,16 @@ export function AssignPassSheet({ member, members, onClose, onAssigned }: Assign
                         {offer.remainingEvents} of {offer.totalEvents} sessions ·{" "}
                         {offer.seatsRemaining} of {offer.passCap} seats left
                       </span>
-                      {statusLabel ? (
-                        <span>
-                          <StatusChip tone={offer.alreadyOwned ? "success" : "neutral"}>
-                            {statusLabel}
-                          </StatusChip>
+                      {offer.accessMode === "restricted" || statusLabel ? (
+                        <span className="bcq-event__chips">
+                          {offer.accessMode === "restricted" ? (
+                            <StatusChip tone="info">Invite-Only</StatusChip>
+                          ) : null}
+                          {statusLabel ? (
+                            <StatusChip tone={offer.alreadyOwned ? "success" : "neutral"}>
+                              {statusLabel}
+                            </StatusChip>
+                          ) : null}
                         </span>
                       ) : null}
                     </span>
@@ -241,10 +246,18 @@ export function AssignPassSheet({ member, members, onClose, onAssigned }: Assign
         ) : null}
 
         {selectedOffer ? (
-          <p className="bcq-field__hint">
-            {selectedOffer.priceSek} kr will be charged to {selectedMemberName || "the member"}
-            &apos;s balance.
-          </p>
+          <>
+            <p className="bcq-field__hint">
+              {selectedOffer.priceSek} kr will be charged to {selectedMemberName || "the member"}
+              &apos;s balance.
+            </p>
+            {selectedOffer.accessMode === "restricted" ? (
+              <p className="bcq-field__hint">
+                Granting this pass also gives {selectedMemberName || "the member"} access to this
+                invite-only series while the pass is active.
+              </p>
+            ) : null}
+          </>
         ) : null}
 
         {submitError ? (

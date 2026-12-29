@@ -1,7 +1,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 
-import { pass, rsvp, series, term } from "../../../db/schema";
+import { pass, rsvp, series, term, type SeriesAccessMode } from "../../../db/schema";
 import { flagsFromEnv } from "../config/flags";
 import { contextMiddleware } from "../core/context";
 import { idempotent } from "../core/idempotency";
@@ -30,11 +30,17 @@ import {
 import { canManageEvent, canSeeAttendees, isReadOnly } from "./rules";
 
 /** The public shape of an event. No `createdBy`: the creator is not shown to other members. */
-function toDto(row: EventRow, now: Date, audienceLabel: string | null = null) {
+function toDto(
+  row: EventRow,
+  now: Date,
+  audienceLabel: string | null = null,
+  seriesAccessMode: SeriesAccessMode | null = null,
+) {
   return {
     id: row.id,
     slug: row.shareSlug,
     seriesId: row.seriesId,
+    seriesAccessMode,
     kind: row.kind,
     title: row.title,
     format: row.format,
@@ -79,9 +85,26 @@ async function detail(c: Context<AppEnv>, row: EventRow, options: { verified?: b
     }
   }
   const audienceLabel = await resolveAudienceLabel(c, row);
+  let seriesAccessMode: SeriesAccessMode | null = null;
+  let eventOnlyAccess = false;
+  if (row.seriesId !== null) {
+    const [sRow] = await c.var.db
+      .select({ accessMode: series.accessMode })
+      .from(series)
+      .where(eq(series.id, row.seriesId))
+      .limit(1);
+    seriesAccessMode = sRow?.accessMode ?? null;
+    if (seriesAccessMode === "restricted") {
+      eventOnlyAccess = !(await canAccessSeries(c.var.db, actor, row.seriesId));
+    }
+  }
   return c.json({
-    event: toDto(row, c.var.clock.now(), audienceLabel),
-    viewer: { canManage: canManageEvent(actor, row), canSeeAttendees: canSeeAttendees(actor) },
+    event: toDto(row, c.var.clock.now(), audienceLabel, seriesAccessMode),
+    viewer: {
+      canManage: canManageEvent(actor, row),
+      canSeeAttendees: canSeeAttendees(actor),
+      ...(seriesAccessMode === "restricted" ? { eventOnlyAccess } : {}),
+    },
   });
 }
 

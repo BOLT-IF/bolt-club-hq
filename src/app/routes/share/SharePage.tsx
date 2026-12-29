@@ -19,6 +19,7 @@ type State =
   | { readonly kind: "loading" }
   | { readonly kind: "signed_out" }
   | { readonly kind: "non_member" }
+  | { readonly kind: "not_eligible" }
   | { readonly kind: "missing" }
   | { readonly kind: "error" }
   | ({ readonly kind: "ready" } & EventWithViewer);
@@ -95,7 +96,12 @@ function ShareLanding({ kind }: { readonly kind: Kind }) {
       .catch((error: unknown) => {
         if (isAborted()) return;
         const status = error instanceof ApiError ? error.status : 0;
+        const code =
+          error instanceof ApiError && typeof error.body === "object" && error.body !== null
+            ? (error.body as { error?: unknown }).error
+            : null;
         if (status === 401) setState({ kind: "signed_out" });
+        else if (status === 403 && code === "not_eligible") setState({ kind: "not_eligible" });
         else if (status === 403) setState({ kind: "non_member" });
         else if (status === 404) setState({ kind: "missing" });
         else setState({ kind: "error" });
@@ -128,6 +134,33 @@ function ShareLanding({ kind }: { readonly kind: Kind }) {
           <Button variant="primary" onClick={onSignIn}>
             I&apos;m in — sign in
           </Button>
+        </p>
+      </section>
+    );
+  }
+
+  if (state.kind === "not_eligible") {
+    return (
+      <section className="bcq-page" aria-labelledby="share-invite-only-title">
+        <h1 id="share-invite-only-title" className="bcq-page__title">
+          {kind === "series" ? "This Series Is Invite-Only" : "This Event Is Invite-Only"}
+        </h1>
+        <p>
+          You aren&apos;t on the Invited Players list. Contact a series captain or club admin if you
+          need access.
+        </p>
+        <p>
+          <a
+            className="bcq-btn bcq-btn--tonal"
+            href="/events"
+            onClick={(click) => {
+              if (click.metaKey || click.ctrlKey || click.shiftKey || click.button !== 0) return;
+              click.preventDefault();
+              navigate("/events");
+            }}
+          >
+            Back to Events
+          </a>
         </p>
       </section>
     );

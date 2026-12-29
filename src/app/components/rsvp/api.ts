@@ -229,6 +229,7 @@ export interface AddMemberPreview {
   readonly requiresOverride: boolean;
   readonly displacedOfferCount: number;
   readonly displacedSeats: readonly RosterSeatInfo[];
+  readonly singleEventAccess?: boolean;
   readonly expected: AddMemberExpected;
 }
 
@@ -298,10 +299,17 @@ export interface CapacityPreview {
 export async function previewRosterAdd(
   eventId: string,
   memberId: string,
+  options: { singleEventAccess?: boolean } = {},
 ): Promise<AddMemberPreview> {
   const res = await apiFetch<{ preview: AddMemberPreview }>(
     `/events/${encodeURIComponent(eventId)}/roster/add/preview`,
-    { method: "POST", body: { memberId } },
+    {
+      method: "POST",
+      body: {
+        memberId,
+        ...(options.singleEventAccess ? { singleEventAccess: true } : {}),
+      },
+    },
   );
   return res.preview;
 }

@@ -5,6 +5,7 @@ export interface PassOffer {
   readonly seriesName: string;
   readonly termId: string;
   readonly termName: string;
+  readonly accessMode?: "open" | "restricted";
   readonly format: string;
   readonly weekday: number;
   readonly startTime: string;

@@ -11,6 +11,7 @@ import {
   series,
   seriesDiscountEligible,
   term,
+  type SeriesAccessMode,
 } from "../../../db/schema";
 import { resolveTermMembershipPeriod } from "../../domain/club-fee";
 import { itemize, waiverCoverSek, type LedgerRow } from "../../domain/ledger";
@@ -52,6 +53,7 @@ export interface PassOfferView {
   seriesName: string;
   termId: string;
   termName: string;
+  accessMode: SeriesAccessMode;
   format: string;
   weekday: number;
   startTime: string;
@@ -372,6 +374,7 @@ export async function listOffersAndPasses(
       seriesName: s.name,
       termId: t.id,
       termName: t.name,
+      accessMode: s.accessMode,
       format: s.format,
       weekday: s.weekday,
       startTime: s.startTime,

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { ApiError, apiFetch, isFinalRefusal, newIdempotencyKey } from "../../api/client";
 import type { EventDetail } from "../../api/events";
+import { navigate } from "../../lib/navigate";
 import { formatRsvpAt } from "../../routes/events/format";
 import type { SlotProps } from "../../routes/events/slots";
 import { noteRsvpSaved } from "../install";
@@ -241,7 +242,26 @@ interface PendingRetry {
   readonly successMessage: string;
   readonly toastMessage?: string;
   readonly isClaim?: boolean;
+  readonly isGuest?: boolean;
   readonly expectedFreeCancel?: boolean;
+}
+
+const EVENT_ONLY_WARNING =
+  " You are not on the Invited Players list for this series, so cancelling removes your last access to this event. Your Attendance History and payment records remain available.";
+
+function storeEventsNoticeAndRedirect(eventTitle: string) {
+  try {
+    window.sessionStorage.setItem(
+      "bcq:events-notice",
+      JSON.stringify({
+        message: "You cancelled your booking and no longer have access to that invite-only event.",
+        eventTitle,
+      }),
+    );
+  } catch {
+    // Ignore storage failures when private mode disables sessionStorage.
+  }
+  navigate("/events");
 }
 
 type Load = "loading" | "hidden" | "error" | "ready";
@@ -251,7 +271,8 @@ type Load = "loading" | "hidden" | "error" | "ready";
  * Owns pre-close, post-close, waitlist, offered, lost-claim, late-cancel,
  * returned, expired, and uncertain-network recovery states in one place.
  */
-export function RsvpPanel({ event }: SlotProps) {
+export function RsvpPanel({ event, viewer }: SlotProps) {
+  const isEventOnly = viewer.eventOnlyAccess === true;
   const toast = useToast();
   const [nowMs, setNowMs] = useState(() => Date.now());
   const serverOffsetRef = useRef(0);
@@ -266,6 +287,8 @@ export function RsvpPanel({ event }: SlotProps) {
   const [busy, setBusy] = useState(false);
   const [updateOpen, setUpdateOpen] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [confirmMode, setConfirmMode] = useState<"cancel" | "decline" | "leave_waitlist">("cancel");
+  const [leaveExpectedStatus, setLeaveExpectedStatus] = useState<RsvpStatus>("waitlisted");
   const [openedFreeCancel, setOpenedFreeCancel] = useState(false);
   const [guestCancelTarget, setGuestCancelTarget] = useState<{
     readonly guest: RsvpGuestView;
@@ -386,6 +409,10 @@ export function RsvpPanel({ event }: SlotProps) {
         .catch((err: unknown) => {
           if (isCancelled() || reqSeqRef.current !== seq) return;
           const status = err instanceof ApiError ? err.status : 0;
+          if (status === 403 && errorCodeOf(err) === "not_eligible" && isEventOnly) {
+            storeEventsNoticeAndRedirect(event.title);
+            return;
+          }
           setLoad(status === 401 || status === 403 ? "hidden" : "error");
         });
     } else {
@@ -410,6 +437,10 @@ export function RsvpPanel({ event }: SlotProps) {
         .catch((err: unknown) => {
           if (isCancelled() || reqSeqRef.current !== seq) return;
           const status = err instanceof ApiError ? err.status : 0;
+          if (status === 403 && errorCodeOf(err) === "not_eligible" && isEventOnly) {
+            storeEventsNoticeAndRedirect(event.title);
+            return;
+          }
           setLoad(status === 401 || status === 403 ? "hidden" : "error");
         });
     }
@@ -417,7 +448,7 @@ export function RsvpPanel({ event }: SlotProps) {
     return () => {
       cancelled = true;
     };
-  }, [applyPostClose, applyPreClose, event, headingId, phase]);
+  }, [applyPostClose, applyPreClose, event, headingId, isEventOnly, phase]);
 
   const refreshAuthoritativeSafe = useCallback(
     async (targetPhase: Phase = phase) => {
@@ -425,11 +456,15 @@ export function RsvpPanel({ event }: SlotProps) {
         await refreshAuthoritative(targetPhase);
       } catch (err: unknown) {
         if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          if (err.status === 403 && errorCodeOf(err) === "not_eligible" && isEventOnly) {
+            storeEventsNoticeAndRedirect(event.title);
+            return;
+          }
           setLoad("hidden");
         }
       }
     },
-    [phase, refreshAuthoritative],
+    [event.title, isEventOnly, phase, refreshAuthoritative],
   );
 
   // Refresh when returning to foreground, regaining focus/network, or when another panel updates.
@@ -515,6 +550,15 @@ export function RsvpPanel({ event }: SlotProps) {
         setLiveStatus({ text: pending.successMessage, tone: "success" });
       }
       notifyRsvpUpdated(event.id, headingId);
+      const removedSelfAccess =
+        isEventOnly &&
+        (pending.kind === "pre_cancel" ||
+          pending.kind === "decline" ||
+          (pending.kind === "late_cancel" && !pending.isGuest));
+      if (removedSelfAccess) {
+        storeEventsNoticeAndRedirect(event.title);
+        return;
+      }
       if (phase !== "pre_close") {
         await refreshAuthoritativeSafe(phase);
       }
@@ -761,23 +805,32 @@ export function RsvpPanel({ event }: SlotProps) {
               ? "You're marked as not going and won't get reminders for this event."
               : null;
 
+  const baseCancelDialogDescription =
+    confirmMode === "decline"
+      ? "Marking yourself as not going removes you from this event."
+      : confirmMode === "leave_waitlist"
+        ? "Leaving the waitlist removes your request for a spot."
+        : phase === "pre_close"
+          ? "Cancelling your RSVP will release your spot for this event."
+          : rsvp
+            ? buildLateCancelDescription({
+                event,
+                policy,
+                rsvp,
+                activeGuests: activeGuestsWithLabels,
+                targetGuest: guestCancelTarget,
+                coveredByPass,
+                memberFeeSek: seatFeeSek,
+                guestFeeSek: guestUnitFeeSek,
+                inFreeCancelWindow,
+                freeCancelUntil,
+              })
+            : "";
+
   const cancelDialogDescription =
-    phase === "pre_close"
-      ? "Cancelling your RSVP will release your spot for this event."
-      : rsvp
-        ? buildLateCancelDescription({
-            event,
-            policy,
-            rsvp,
-            activeGuests: activeGuestsWithLabels,
-            targetGuest: guestCancelTarget,
-            coveredByPass,
-            memberFeeSek: seatFeeSek,
-            guestFeeSek: guestUnitFeeSek,
-            inFreeCancelWindow,
-            freeCancelUntil,
-          })
-        : "";
+    isEventOnly && !guestCancelTarget
+      ? `${baseCancelDialogDescription}${EVENT_ONLY_WARNING}`
+      : baseCancelDialogDescription;
 
   const isEditingExistingV2Guests = phase === "post_close" && isV2 && active;
   const minSheetGuests = isEditingExistingV2Guests ? rsvp.guests.length : 0;
@@ -888,6 +941,7 @@ export function RsvpPanel({ event }: SlotProps) {
                   disabled={busy}
                   onClick={() => {
                     setGuestCancelTarget(null);
+                    setConfirmMode("cancel");
                     setConfirmCancel(true);
                   }}
                 >
@@ -949,6 +1003,12 @@ export function RsvpPanel({ event }: SlotProps) {
                       block
                       disabled={busy}
                       onClick={() => {
+                        if (isEventOnly) {
+                          setGuestCancelTarget(null);
+                          setConfirmMode("decline");
+                          setConfirmCancel(true);
+                          return;
+                        }
                         startAction({
                           kind: "decline",
                           execute: (key) => declineRsvp(event.id, key, headingId),
@@ -1008,6 +1068,13 @@ export function RsvpPanel({ event }: SlotProps) {
                   block
                   disabled={busy}
                   onClick={() => {
+                    if (isEventOnly) {
+                      setGuestCancelTarget(null);
+                      setConfirmMode("leave_waitlist");
+                      setLeaveExpectedStatus("offered");
+                      setConfirmCancel(true);
+                      return;
+                    }
                     startAction({
                       kind: "late_cancel",
                       execute: (key) =>
@@ -1034,6 +1101,13 @@ export function RsvpPanel({ event }: SlotProps) {
                 block
                 disabled={busy}
                 onClick={() => {
+                  if (isEventOnly) {
+                    setGuestCancelTarget(null);
+                    setConfirmMode("leave_waitlist");
+                    setLeaveExpectedStatus("waitlisted");
+                    setConfirmCancel(true);
+                    return;
+                  }
                   startAction({
                     kind: "late_cancel",
                     execute: (key) =>
@@ -1136,6 +1210,7 @@ export function RsvpPanel({ event }: SlotProps) {
                           aria-label={`Cancel ${label}`}
                           onClick={() => {
                             setGuestCancelTarget({ guest, label });
+                            setConfirmMode("cancel");
                             setOpenedFreeCancel(inFreeCancelWindow);
                             setConfirmCancel(true);
                           }}
@@ -1173,6 +1248,7 @@ export function RsvpPanel({ event }: SlotProps) {
                 disabled={busy}
                 onClick={() => {
                   setGuestCancelTarget(null);
+                  setConfirmMode("cancel");
                   setOpenedFreeCancel(inFreeCancelWindow);
                   setConfirmCancel(true);
                 }}
@@ -1372,30 +1448,61 @@ export function RsvpPanel({ event }: SlotProps) {
         title={
           guestCancelTarget
             ? `Cancel ${guestCancelTarget.label}?`
-            : phase === "pre_close"
-              ? isV2 && rsvp?.status === "requested"
-                ? "Cancel Request?"
-                : "Cancel RSVP?"
-              : inFreeCancelWindow
-                ? "Cancel Booking for Free?"
-                : "Late Cancel RSVP?"
+            : confirmMode === "decline"
+              ? "Decline Event?"
+              : confirmMode === "leave_waitlist"
+                ? "Leave Waitlist?"
+                : phase === "pre_close"
+                  ? isV2 && rsvp?.status === "requested"
+                    ? "Cancel Request?"
+                    : "Cancel RSVP?"
+                  : inFreeCancelWindow
+                    ? "Cancel Booking for Free?"
+                    : "Late Cancel RSVP?"
         }
         description={cancelDialogDescription}
         cancelLabel={guestCancelTarget ? "Keep Guest" : "Keep RSVP"}
-        confirmLabel="Confirm Cancel"
-        destructive={!inFreeCancelWindow}
+        confirmLabel={
+          confirmMode === "decline"
+            ? "Confirm Decline"
+            : confirmMode === "leave_waitlist"
+              ? "Leave Waitlist"
+              : "Confirm Cancel"
+        }
+        destructive={confirmMode !== "leave_waitlist" && !inFreeCancelWindow}
         onCancel={() => {
           setConfirmCancel(false);
+          setConfirmMode("cancel");
           setOpenedFreeCancel(false);
           setGuestCancelTarget(null);
         }}
         onConfirm={() => {
           const targetGuest = guestCancelTarget;
+          const mode = confirmMode;
+          const expectedLeaveStatus = leaveExpectedStatus;
           const expectedFreeCancel = openedFreeCancel;
           setConfirmCancel(false);
+          setConfirmMode("cancel");
           setOpenedFreeCancel(false);
           setGuestCancelTarget(null);
-          if (phase === "pre_close") {
+          if (mode === "decline") {
+            startAction({
+              kind: "decline",
+              execute: (key) => declineRsvp(event.id, key, headingId),
+              successMessage: "Marked as not going.",
+            });
+          } else if (mode === "leave_waitlist") {
+            startAction({
+              kind: "late_cancel",
+              execute: (key) =>
+                postCloseCancelCall({
+                  action: "leave",
+                  expectedStatus: expectedLeaveStatus,
+                  key,
+                }),
+              successMessage: "You left the waitlist.",
+            });
+          } else if (phase === "pre_close") {
             startAction({
               kind: "pre_cancel",
               execute: (key) => cancelRsvp(event.id, key, headingId),
@@ -1404,6 +1511,7 @@ export function RsvpPanel({ event }: SlotProps) {
           } else {
             startAction({
               kind: "late_cancel",
+              isGuest: Boolean(targetGuest),
               expectedFreeCancel,
               execute: (key) =>
                 postCloseCancelCall({

@@ -31,8 +31,10 @@ const nullableWholeNumber =
     v === null ? null : wholeNumber(min, max)(v);
 
 const memberIdArray: Field<string[]> = (v) =>
-  Array.isArray(v) && v.length <= 500 && v.every((id) => typeof id === "string" && id.length > 0)
-    ? [...new Set(v as string[])]
+  Array.isArray(v) &&
+  v.length <= 500 &&
+  v.every((id) => typeof id === "string" && id.trim().length > 0)
+    ? [...new Set((v as string[]).map((id) => id.trim()))]
     : undefined;
 
 /** A real calendar date, YYYY-MM-DD. */
@@ -268,3 +270,23 @@ export function parseMemberIds(input: unknown, max = 500): Parsed<string[]> {
 }
 
 export const parseCaptainIds = (input: unknown) => parseMemberIds(input, 50);
+
+export interface InvitationPatch {
+  add: string[];
+  remove: string[];
+}
+
+export function parseInvitationPatch(input: unknown): Parsed<InvitationPatch> {
+  const r = read(input, { add: memberIdArray, remove: memberIdArray }, []);
+  if (!r.ok) return r;
+  const add = (r.value.add as string[] | undefined) ?? [];
+  const remove = (r.value.remove as string[] | undefined) ?? [];
+  if (add.length === 0 && remove.length === 0) {
+    return fail("add or remove must be non-empty");
+  }
+  const addSet = new Set(add);
+  if (remove.some((id) => addSet.has(id))) {
+    return fail("add and remove cannot overlap");
+  }
+  return { ok: true, value: { add, remove } };
+}

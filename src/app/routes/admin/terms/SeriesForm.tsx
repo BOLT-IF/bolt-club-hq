@@ -9,6 +9,7 @@ import {
   TextField,
   WEEKDAYS,
   toWhole,
+  type SeriesAccessMode,
   type SeriesRow,
 } from "./shared";
 
@@ -42,6 +43,7 @@ interface FormState {
   maxGuestsDefault: string;
   rsvpCloseOffsetMin: string;
   autoPromoteCutoffMin: string;
+  accessMode: SeriesAccessMode;
 }
 
 const EMPTY: FormState = {
@@ -58,6 +60,7 @@ const EMPTY: FormState = {
   maxGuestsDefault: "1",
   rsvpCloseOffsetMin: "1440",
   autoPromoteCutoffMin: "",
+  accessMode: "open",
 };
 
 function fromSeries(s: SeriesRow): FormState {
@@ -75,6 +78,7 @@ function fromSeries(s: SeriesRow): FormState {
     maxGuestsDefault: String(s.maxGuestsDefault),
     rsvpCloseOffsetMin: String(s.rsvpCloseOffsetMin),
     autoPromoteCutoffMin: s.autoPromoteCutoffMin === null ? "" : String(s.autoPromoteCutoffMin),
+    accessMode: s.accessMode ?? "open",
   };
 }
 
@@ -90,7 +94,7 @@ function diff(form: FormState, base: FormState): Record<string, unknown> | null 
     "maxGuestsDefault",
     "rsvpCloseOffsetMin",
   ] as const;
-  for (const key of ["name", "format", "startTime"] as const) {
+  for (const key of ["name", "format", "startTime", "accessMode"] as const) {
     if (form[key] !== base[key]) out[key] = form[key].trim();
   }
   if (form.location !== base.location) out.location = form.location.trim() || null;
@@ -119,6 +123,7 @@ export function SeriesFormSheet({
   title,
   initial,
   submitLabel,
+  canEditAdminFields = true,
   eligibleCandidates,
   onClose,
   onSubmit,
@@ -127,6 +132,7 @@ export function SeriesFormSheet({
   readonly title: string;
   readonly initial?: SeriesRow;
   readonly submitLabel: string;
+  readonly canEditAdminFields?: boolean;
   readonly eligibleCandidates?: ReadonlyArray<{
     readonly id: string;
     readonly displayName: string;
@@ -138,13 +144,32 @@ export function SeriesFormSheet({
   const formRef = useRef<HTMLFormElement>(null);
   const base = initial ? fromSeries(initial) : EMPTY;
   const [form, setForm] = useState<FormState>(base);
+  const [guestsTouched, setGuestsTouched] = useState(false);
   const [pickedEligible, setPickedEligible] = useState<ReadonlySet<string>>(() => new Set());
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const set = (key: keyof FormState) => (value: string) => {
+    if (key === "maxGuestsDefault") setGuestsTouched(true);
     setForm((f) => ({ ...f, [key]: value }));
   };
+
+  const setAccessMode = (nextMode: SeriesAccessMode) => {
+    setForm((f) => ({
+      ...f,
+      accessMode: nextMode,
+      ...(!initial && !guestsTouched
+        ? { maxGuestsDefault: nextMode === "restricted" ? "0" : "1" }
+        : {}),
+    }));
+  };
+
+  const guestLimits = initial?.upcomingGuestLimits;
+  const showGuestLimitDisclosure =
+    Boolean(initial) &&
+    initial?.accessMode !== "restricted" &&
+    form.accessMode === "restricted" &&
+    (guestLimits?.eventsWithGuests ?? 0) > 0;
 
   async function runSubmit() {
     if (formRef.current?.reportValidity() === false) return;
@@ -178,6 +203,7 @@ export function SeriesFormSheet({
       await onSubmit(payload);
       if (!initial) {
         setForm(EMPTY);
+        setGuestsTouched(false);
         setPickedEligible(new Set());
       }
       onClose();
@@ -222,11 +248,61 @@ export function SeriesFormSheet({
         }}
         noValidate={false}
       >
+        {canEditAdminFields ? (
+          <div className="bcq-terms-field">
+            <span id="series-access-mode-label" className="bcq-terms-field__label">
+              Access Mode
+            </span>
+            <div
+              className="bcq-terms-segmented"
+              role="radiogroup"
+              aria-labelledby="series-access-mode-label"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={form.accessMode === "open"}
+                className="bcq-terms-segmented__btn"
+                onClick={() => {
+                  setAccessMode("open");
+                }}
+              >
+                Open
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={form.accessMode === "restricted"}
+                className="bcq-terms-segmented__btn"
+                onClick={() => {
+                  setAccessMode("restricted");
+                }}
+              >
+                Invite-Only
+              </button>
+            </div>
+            <span className="bcq-terms-field__hint">
+              {form.accessMode === "restricted"
+                ? "Only invited players, active pass holders, and assigned captains can see dates or buy a pass."
+                : "Any active club member can view dates, RSVP, and buy a pass."}
+            </span>
+            {showGuestLimitDisclosure && guestLimits ? (
+              <p role="status" className="bcq-terms-info-banner">
+                {guestLimits.eventsWithGuests} upcoming{" "}
+                {guestLimits.eventsWithGuests === 1 ? "session" : "sessions"} currently{" "}
+                {guestLimits.eventsWithGuests === 1 ? "allows" : "allow"} up to{" "}
+                {guestLimits.maxGuestLimit} {guestLimits.maxGuestLimit === 1 ? "guest" : "guests"}{" "}
+                per member. Existing sessions keep their current guest limits and booked guests.
+              </p>
+            ) : null}
+          </div>
+        ) : null}
         <TextField
           label="Name"
           placeholder="e.g. Sunday Social MD"
           value={form.name}
           onChange={set("name")}
+          disabled={!canEditAdminFields}
           required
         />
         <div className="bcq-terms-grid-2">
@@ -249,6 +325,7 @@ export function SeriesFormSheet({
             type="time"
             value={form.startTime}
             onChange={set("startTime")}
+            disabled={!canEditAdminFields}
             required
           />
           <TextField
@@ -257,6 +334,7 @@ export function SeriesFormSheet({
             placeholder="90"
             value={form.durationMin}
             onChange={set("durationMin")}
+            disabled={!canEditAdminFields}
             required
           />
         </div>
@@ -273,6 +351,7 @@ export function SeriesFormSheet({
             placeholder="20"
             value={form.capacity}
             onChange={set("capacity")}
+            disabled={!canEditAdminFields}
             required
           />
           <TextField
@@ -281,6 +360,7 @@ export function SeriesFormSheet({
             placeholder="1350"
             value={form.passPrice}
             onChange={set("passPrice")}
+            disabled={!canEditAdminFields}
             required
           />
         </div>
@@ -291,6 +371,7 @@ export function SeriesFormSheet({
             placeholder="Optional"
             value={form.discountedPassPrice}
             onChange={set("discountedPassPrice")}
+            disabled={!canEditAdminFields}
           />
           <TextField
             label="Drop-In Fee (kr)"
@@ -298,6 +379,7 @@ export function SeriesFormSheet({
             placeholder="85"
             value={form.adhocFee}
             onChange={set("adhocFee")}
+            disabled={!canEditAdminFields}
             required
           />
         </div>

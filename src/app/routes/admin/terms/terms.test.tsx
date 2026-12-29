@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureApiClient } from "../../../api/client";
 import { ToastProvider } from "../../../components/ui";
 import { FeatureFlagsProvider } from "../../../lib/flags";
+import { MoreSheet } from "../../../shell/MoreSheet";
 import { registeredFrontendRoutes } from "../../registry";
 import { SeriesPage } from "./SeriesPage";
 import { TermPage } from "./TermPage";
@@ -481,5 +482,260 @@ describe("SeriesPage", () => {
         discountEligibleIds: ["m1"],
       });
     });
+  });
+
+  it("supports Access Mode segmented control (defaults guests to 0 on Invite-Only, discloses live guest limits) and Invite-Only badges", async () => {
+    const user = userEvent.setup();
+    window.history.pushState({}, "", "/admin/terms/t1");
+    stub({
+      "GET /terms/t1": {
+        term: term({ status: "active" }),
+        series: [seriesRow({ accessMode: "restricted", maxGuestsDefault: 0 })],
+      },
+      "GET /series/captain-candidates": { members: [] },
+      "POST /series": { series: seriesRow({ accessMode: "restricted", maxGuestsDefault: 0 }) },
+    });
+    renderPage(<TermPage />);
+    expect(await screen.findByText("Invite-Only")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Add Series" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add Series" });
+    const accessGroup = within(dialog).getByRole("radiogroup", { name: /Access Mode/i });
+    await user.click(within(accessGroup).getByRole("radio", { name: "Invite-Only" }));
+    expect(within(dialog).getByLabelText<HTMLInputElement>("Guests Per Member").value).toBe("0");
+
+    await user.type(within(dialog).getByLabelText("Name"), "Private Night");
+    await user.type(within(dialog).getByLabelText("Start Time"), "19:00");
+    await user.type(within(dialog).getByLabelText("Duration (Minutes)"), "90");
+    await user.type(within(dialog).getByLabelText("Capacity"), "12");
+    await user.type(within(dialog).getByLabelText("Pass Price (kr)"), "1000");
+    await user.type(within(dialog).getByLabelText("Drop-In Fee (kr)"), "100");
+    await user.click(within(dialog).getByRole("button", { name: "Add Series" }));
+
+    await waitFor(() => {
+      const post = calls.find((c) => c.method === "POST" && c.path === "/series");
+      expect(post?.body).toMatchObject({ accessMode: "restricted", maxGuestsDefault: 0 });
+    });
+
+    cleanup();
+    window.history.pushState({}, "", "/admin/terms/series/s1");
+    stub({
+      "GET /series/s1": {
+        series: seriesRow({
+          accessMode: "open",
+          canEditAdminFields: true,
+          upcomingGuestLimits: { eventsWithGuests: 3, maxGuestLimit: 2 },
+        }),
+      },
+      "GET /series/captain-candidates": { members: [] },
+    });
+    renderPage(<SeriesPage />);
+    await user.click(await screen.findByRole("button", { name: "Edit Details" }));
+    const editDialog = await screen.findByRole("dialog", { name: "Edit Series Details" });
+    const editAccess = within(editDialog).getByRole("radiogroup", { name: /Access Mode/i });
+    await user.click(within(editAccess).getByRole("radio", { name: "Invite-Only" }));
+    expect(
+      within(editDialog).getByText(
+        /3 upcoming sessions currently allow up to 2 guests per member/i,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("manages Invited Players (helper copy, discrete add/remove with consequence warning, Automatic Access) and hides admin-only sections from captains", async () => {
+    const user = userEvent.setup();
+    window.history.pushState({}, "", "/admin/terms/series/s1");
+    const invitationsPayload = {
+      series: {
+        id: "s1",
+        name: "Thursday XD",
+        termId: "t1",
+        accessMode: "restricted",
+        isClosed: false,
+      },
+      invited: [
+        {
+          memberId: "m2",
+          displayName: "Bo Player",
+          status: "active",
+          createdAt: "2027-01-01T10:00:00Z",
+          hasActivePass: true,
+          upcomingBookingCount: 2,
+        },
+      ],
+      automaticAccess: {
+        passHolders: [{ memberId: "m2", displayName: "Bo Player", alsoInvited: true }],
+        captains: [{ memberId: "m1", displayName: "Ada Captain" }],
+      },
+      candidates: [{ id: "m3", displayName: "New Nina" }],
+    };
+    stub({
+      "GET /series/s1": {
+        series: seriesRow({
+          accessMode: "restricted",
+          invitedCount: 1,
+          canEditAdminFields: false,
+          captains: [{ id: "m1", displayName: "Ada Captain" }],
+          passHolders: [
+            {
+              id: "pas_1",
+              memberId: "m2",
+              displayName: "Bo Player",
+              priceCharged: 1400,
+              purchasedAt: "2027-01-02T10:00:00.000Z",
+            },
+          ],
+        }),
+      },
+      "GET /series/captain-candidates": { members: [] },
+      "GET /series/s1/invitations": invitationsPayload,
+      "PATCH /series/s1/invitations": {
+        ...invitationsPayload,
+        invited: [],
+        automaticAccess: {
+          passHolders: [{ memberId: "m2", displayName: "Bo Player", alsoInvited: false }],
+          captains: [{ memberId: "m1", displayName: "Ada Captain" }],
+        },
+      },
+    });
+    renderPage(<SeriesPage />);
+    expect((await screen.findAllByText("Invite-Only")).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByRole("button", { name: "Manage Captains" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Manage Discounted Rate Eligibility" })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Bo Player/ })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Manage Invited Players" }));
+    const sheet = await screen.findByRole("dialog", { name: "Invited Players" });
+    expect(
+      within(sheet).getByText(
+        "Adding someone lets them book this series and buy a pass. No message is sent.",
+      ),
+    ).toBeTruthy();
+    expect(within(sheet).getByText("Automatic Access")).toBeTruthy();
+    expect(within(sheet).getByText("Ada Captain")).toBeTruthy();
+    expect(within(sheet).getByText("2 Upcoming")).toBeTruthy();
+
+    await user.click(within(sheet).getByRole("button", { name: "Remove Bo Player" }));
+    expect(within(sheet).getByText(/active pass/i)).toBeTruthy();
+    expect(within(sheet).getByText(/2 upcoming bookings/i)).toBeTruthy();
+    await user.click(within(sheet).getByRole("button", { name: "Remove" }));
+
+    await waitFor(() => {
+      const patch = calls.find((c) => c.method === "PATCH" && c.path === "/series/s1/invitations");
+      expect(patch?.body).toEqual({ remove: ["m2"] });
+    });
+  });
+
+  it("registers /my-series and /series/:id/invited outside /admin/ and shows My Series in MoreSheet for captains", async () => {
+    const paths = registeredFrontendRoutes().map((r) => r.path);
+    expect(paths).toEqual(expect.arrayContaining(["/my-series", "/series/:id/invited"]));
+
+    stub({
+      "GET /series": {
+        series: [
+          seriesRow({
+            id: "s1",
+            name: "Captain Series",
+            accessMode: "restricted",
+            termName: "Spring 2027",
+            termStatus: "active",
+          }),
+        ],
+      },
+    });
+    renderPage(<MoreSheet open isAdmin={false} isSignedIn onClose={() => undefined} />);
+    const mySeriesLink = await screen.findByRole("link", { name: /My Series/i });
+    expect(mySeriesLink.getAttribute("href")).toBe("/my-series");
+  });
+
+  it("discards unsaved SeriesFormSheet edits on Cancel and preserves MoreSheet captain state across transient errors", async () => {
+    const user = userEvent.setup();
+    window.history.pushState({}, "", "/admin/terms/series/s1");
+    stub({
+      "GET /series/s1": {
+        series: seriesRow({
+          name: "Thursday XD",
+          accessMode: "open",
+          canEditAdminFields: true,
+        }),
+      },
+      "GET /series/captain-candidates": { members: [] },
+    });
+    renderPage(<SeriesPage />);
+
+    await user.click(await screen.findByRole("button", { name: "Edit Details" }));
+    let editDialog = await screen.findByRole("dialog", { name: "Edit Series Details" });
+    await user.click(
+      within(within(editDialog).getByRole("radiogroup", { name: /Access Mode/i })).getByRole(
+        "radio",
+        { name: "Invite-Only" },
+      ),
+    );
+    await user.click(within(editDialog).getByRole("button", { name: "Cancel" }));
+
+    await user.click(screen.getByRole("button", { name: "Edit Details" }));
+    editDialog = await screen.findByRole("dialog", { name: "Edit Series Details" });
+    expect(
+      within(within(editDialog).getByRole("radiogroup", { name: /Access Mode/i }))
+        .getByRole("radio", { name: "Open" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    cleanup();
+
+    let seriesFetches = 0;
+    let shouldFail = false;
+    const okJson = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+    configureApiClient({
+      fetch: (input) => {
+        const path = new URL(input, "http://localhost").pathname.replace(/^\/api\/v1/, "");
+        if (path === "/series") {
+          seriesFetches++;
+          if (shouldFail) {
+            return Promise.resolve(okJson(500, { error: "boom" }));
+          }
+          return Promise.resolve(okJson(200, { series: [seriesRow({ id: "s1" })] }));
+        }
+        return Promise.resolve(okJson(404, {}));
+      },
+    });
+    const wrapMore = (props: { open: boolean; isSignedIn: boolean }) => (
+      <FeatureFlagsProvider flags={{ events: true }}>
+        <ToastProvider>
+          <MoreSheet
+            open={props.open}
+            isAdmin={false}
+            isSignedIn={props.isSignedIn}
+            onClose={() => undefined}
+          />
+        </ToastProvider>
+      </FeatureFlagsProvider>
+    );
+    const view = render(wrapMore({ open: true, isSignedIn: true }));
+    expect(await screen.findByRole("link", { name: /My Series/i })).toBeTruthy();
+    expect(seriesFetches).toBe(1);
+
+    // Reopening in the same signed-in session does not refetch.
+    view.rerender(wrapMore({ open: false, isSignedIn: true }));
+    view.rerender(wrapMore({ open: true, isSignedIn: true }));
+    expect(seriesFetches).toBe(1);
+
+    // Signing out clears captain state; a transient /series failure allows retrying on next open.
+    view.rerender(wrapMore({ open: true, isSignedIn: false }));
+    expect(screen.queryByRole("link", { name: /My Series/i })).toBeNull();
+    shouldFail = true;
+    view.rerender(wrapMore({ open: true, isSignedIn: true }));
+    await waitFor(() => {
+      expect(seriesFetches).toBe(2);
+    });
+    expect(screen.queryByRole("link", { name: /My Series/i })).toBeNull();
+
+    shouldFail = false;
+    view.rerender(wrapMore({ open: false, isSignedIn: true }));
+    view.rerender(wrapMore({ open: true, isSignedIn: true }));
+    expect(await screen.findByRole("link", { name: /My Series/i })).toBeTruthy();
+    expect(seriesFetches).toBe(3);
   });
 });

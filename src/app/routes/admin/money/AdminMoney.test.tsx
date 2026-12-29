@@ -1457,4 +1457,27 @@ describe("receipts entry points (S12.7)", () => {
     expect(pnr.value).toBe("");
     expect(within(issueDialog).queryByRole("switch", { name: /remember/i })).toBeNull();
   });
+
+  it("S15.2: shows Invite-Only chip and pass access disclosure on restricted offers in AssignPassSheet", async () => {
+    const restrictedOffer = {
+      ...offerRegular,
+      seriesId: "ser_rest",
+      seriesName: "Invite-Only Doubles",
+      accessMode: "restricted" as const,
+    };
+    stub(undefined, { m2: [restrictedOffer] });
+    renderWith(<AdminBalances />);
+    await screen.findByText("Bo Berg");
+
+    fireEvent.click(screen.getByRole("button", { name: /assign pass/i }));
+    const dialog = screen.getByRole("dialog", { name: /assign pass/i });
+    fireEvent.change(within(dialog).getByLabelText(/^member$/i), { target: { value: "m2" } });
+
+    expect(await within(dialog).findByText("Invite-Only")).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "Granting this pass also gives Bo Berg access to this invite-only series while the pass is active.",
+      ),
+    ).toBeTruthy();
+  });
 });

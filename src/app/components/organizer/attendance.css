@@ -101,9 +101,24 @@
   font-size: 0.75rem;
 }
 
+.bcq-attendance__toggle[aria-pressed="true"] {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.bcq-attendance__toggle[aria-pressed="true"]:hover:not(:disabled) {
+  background: #fee2e2;
+}
+
 .bcq-attendance__actions {
+  position: sticky;
+  bottom: 0;
   display: grid;
   gap: 0.5rem;
+  margin-top: 0.5rem;
+  padding: 0.75rem 0 max(0.25rem, env(safe-area-inset-bottom));
+  background: var(--bcq-card);
+  border-top: 1px solid var(--bcq-line);
 }
 
 .bcq-attendance__saved {

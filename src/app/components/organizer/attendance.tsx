@@ -113,6 +113,11 @@ export function AttendancePanel({
 
   const { data } = state;
 
+  const dirtyCount = data.attendees.reduce((count, row) => {
+    const val = draft[row.id] ?? row.effectiveAttendance;
+    return val !== row.effectiveAttendance ? count + 1 : count;
+  }, 0);
+
   const toggle = (id: string) => {
     setSavedNotice(false);
     setSaveError(null);
@@ -201,6 +206,8 @@ export function AttendancePanel({
           </h2>
           {data.lockedForOrganizer ? (
             <StatusChip tone="warning">Locked after 7 days</StatusChip>
+          ) : dirtyCount > 0 ? (
+            <StatusChip tone="warning">Unsaved ({dirtyCount})</StatusChip>
           ) : data.hasUnmarked ? (
             <StatusChip>Default: Attended</StatusChip>
           ) : (

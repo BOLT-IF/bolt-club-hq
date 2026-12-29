@@ -394,6 +394,12 @@ test("S16.2 court-side Add Player (Guest tab, capacity bump, stale_action, lifte
 
   await expectDialogTouchTargets(page, "add-player-guest-form-375");
   await expectCleanA11yAndNoOverflow(page, "add-player-guest-form-375");
+  await page
+    .getByRole("dialog", { name: "Add Player" })
+    .locator(".bcq-sheet__body")
+    .evaluate((el) => {
+      el.scrollTop = 0;
+    });
   await maybeShot(page, "02-add-player-guest-form-375.png", isDesktopProject);
 
   // Review & Add -> confirmation screen 8/8 -> 9/9
@@ -430,9 +436,11 @@ test("S16.2 court-side Add Player (Guest tab, capacity bump, stale_action, lifte
   await page.getByRole("button", { name: "Raise to 10 & Add" }).click();
 
   await expect(page.getByRole("dialog", { name: "Attendance" })).toBeVisible();
-  await expect(page.getByRole("dialog").getByText("Ravi")).toBeVisible();
+  const raviRow = page.getByRole("dialog").getByText("Ravi");
+  await expect(raviRow).toBeVisible();
   await expect(page.getByRole("dialog").getByText("Independent")).toBeVisible();
   await expect(page.getByRole("button", { name: "Erik Berg: No-Show" })).toBeVisible();
+  await raviRow.scrollIntoViewIfNeeded();
   await expectCleanA11yAndNoOverflow(page, "attendance-after-add-375");
   await maybeShot(page, "05-attendance-after-add-375.png", isDesktopProject);
 

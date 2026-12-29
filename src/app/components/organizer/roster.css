@@ -258,8 +258,14 @@
 }
 
 .bcq-add-payer-list {
-  max-height: 13.5rem;
+  max-height: 9.75rem;
   overflow-y: auto;
+}
+
+.bcq-roster-footer .bcq-btn--primary:disabled {
+  background: #e2e8f0;
+  color: #526075;
+  opacity: 1;
 }
 
 .bcq-add-sheet__row--selected {

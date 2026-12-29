@@ -68,11 +68,15 @@ async function loadCandidates(tx: Tx, eventId: string): Promise<RefillCandidate[
     );
 
   const cancelledGuests = await tx
-    .select({ guest, memberId: rsvp.memberId, hostCancelledAt: rsvp.cancelledAt })
+    .select({ guest, memberId: guest.hostMemberId, hostCancelledAt: rsvp.cancelledAt })
     .from(guest)
-    .innerJoin(rsvp, eq(guest.rsvpId, rsvp.id))
+    .leftJoin(rsvp, eq(guest.rsvpId, rsvp.id))
     .where(
-      and(eq(rsvp.eventId, eventId), eq(guest.status, "late_cancelled"), eq(guest.refilled, false)),
+      and(
+        eq(guest.eventId, eventId),
+        eq(guest.status, "late_cancelled"),
+        eq(guest.refilled, false),
+      ),
     );
 
   return [
@@ -101,8 +105,7 @@ async function confirmedCount(tx: Tx, eventId: string): Promise<number> {
   const guests = await tx
     .select({ id: guest.id })
     .from(guest)
-    .innerJoin(rsvp, eq(guest.rsvpId, rsvp.id))
-    .where(and(eq(rsvp.eventId, eventId), eq(guest.status, "confirmed")));
+    .where(and(eq(guest.eventId, eventId), eq(guest.status, "confirmed")));
   return members.length + guests.length;
 }
 

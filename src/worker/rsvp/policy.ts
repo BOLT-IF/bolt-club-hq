@@ -1,6 +1,6 @@
 import { and, asc, eq, gt, inArray, ne, notInArray } from "drizzle-orm";
 
-import { BOOKING_POLICIES, event, ledgerEntry, rsvp } from "../../../db/schema";
+import { BOOKING_POLICIES, event, guest, ledgerEntry, rsvp } from "../../../db/schema";
 import type { BookingPolicy } from "../../../db/schema";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
@@ -46,9 +46,9 @@ function legacyPaidEventsFilter() {
 async function classifyRows(db: Db | Tx, rows: EventRow[], now: Date) {
   if (rows.length === 0) return { protected: [] as EventRow[], eligibleForV2: [] as EventRow[] };
   const ids = rows.map((row) => row.id);
-  // guest.rsvp_id is NOT NULL REFERENCES rsvp(id); restore a direct guest query in S16.1.
-  const [rsvpHits, ledgerHits] = await Promise.all([
+  const [rsvpHits, guestHits, ledgerHits] = await Promise.all([
     db.selectDistinct({ eventId: rsvp.eventId }).from(rsvp).where(inArray(rsvp.eventId, ids)),
+    db.selectDistinct({ eventId: guest.eventId }).from(guest).where(inArray(guest.eventId, ids)),
     db
       .selectDistinct({ eventId: ledgerEntry.eventId })
       .from(ledgerEntry)
@@ -56,6 +56,7 @@ async function classifyRows(db: Db | Tx, rows: EventRow[], now: Date) {
   ]);
   const protectedSet = new Set<string>();
   for (const hit of rsvpHits) protectedSet.add(hit.eventId);
+  for (const hit of guestHits) protectedSet.add(hit.eventId);
   for (const hit of ledgerHits) {
     if (hit.eventId !== null) protectedSet.add(hit.eventId);
   }

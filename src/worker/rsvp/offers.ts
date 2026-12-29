@@ -94,7 +94,7 @@ export function countEligibleQueue(roster: Roster): number {
   const hosts = confirmedHostSet(roster);
   let count = 0;
   for (const c of roster.waitlist) {
-    if (c.kind === "member" || hosts.has(c.hostId)) count++;
+    if (c.kind === "member" || (c.hostId !== null && hosts.has(c.hostId))) count++;
   }
   return count;
 }
@@ -215,10 +215,9 @@ export async function reconcilePaidOffers(
         });
       }
       for (const g of offeredGuests) {
-        const host = memberById.get(g.rsvpId);
-        if (!host) continue;
+        if (g.rsvpId === null) continue;
         await notify.notify({
-          memberId: host.memberId,
+          memberId: g.hostMemberId,
           category: "rsvp_status",
           title: isCut ? "Guest offer withdrawn" : "Guest spot no longer available",
           body: isCut
@@ -236,20 +235,17 @@ export async function reconcilePaidOffers(
   const confirmedHosts = confirmedHostSet(roster);
 
   for (const g of guestById.values()) {
-    if (g.status !== "offered" || confirmedHosts.has(g.rsvpId)) continue;
-    const host = memberById.get(g.rsvpId);
+    if (g.rsvpId === null || g.status !== "offered" || confirmedHosts.has(g.rsvpId)) continue;
     await tx.update(guest).set({ status: "waitlisted", offerId: null }).where(eq(guest.id, g.id));
     withdrawnCount++;
-    if (host) {
-      await notify.notify({
-        memberId: host.memberId,
-        category: "rsvp_status",
-        title: "Guest spot no longer available",
-        body: `The open spot for your guest ${g.name} at ${e.title} was withdrawn because your own spot is no longer confirmed; they are back on the waitlist.`,
-        link: `/events/${e.shareSlug}`,
-        idempotencyKey: `offer-withdrawn:${e.id}:guest:${g.id}:${g.offerId ?? atMs}`,
-      });
-    }
+    await notify.notify({
+      memberId: g.hostMemberId,
+      category: "rsvp_status",
+      title: "Guest spot no longer available",
+      body: `The open spot for your guest ${g.name} at ${e.title} was withdrawn because your own spot is no longer confirmed; they are back on the waitlist.`,
+      link: `/events/${e.shareSlug}`,
+      idempotencyKey: `offer-withdrawn:${e.id}:guest:${g.id}:${g.offerId ?? atMs}`,
+    });
   }
 
   for (const m of memberById.values()) {
@@ -271,16 +267,14 @@ export async function reconcilePaidOffers(
   }
 
   for (const g of guestById.values()) {
-    if (g.status !== "waitlisted" || !confirmedHosts.has(g.rsvpId)) continue;
-    const host = memberById.get(g.rsvpId);
-    if (!host) continue;
+    if (g.rsvpId === null || g.status !== "waitlisted" || !confirmedHosts.has(g.rsvpId)) continue;
     const offerId = `off_${crypto.randomUUID()}`;
     await tx
       .update(guest)
       .set({ status: "offered", offerId })
       .where(and(eq(guest.id, g.id), eq(guest.status, "waitlisted")));
     await notify.notify({
-      memberId: host.memberId,
+      memberId: g.hostMemberId,
       category: "rsvp_status",
       title: "Spot available for guest",
       body: `A spot opened up for your guest ${g.name} at ${e.title}. Tap to claim it.`,

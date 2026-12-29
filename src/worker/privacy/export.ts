@@ -154,6 +154,8 @@ export async function exportMemberData(db: Db, clock: Clock, memberId: string) {
       .select({
         id: guest.id,
         rsvpId: guest.rsvpId,
+        eventId: guest.eventId,
+        hostMemberId: guest.hostMemberId,
         name: guest.name,
         status: guest.status,
         tier: guest.tier,
@@ -166,8 +168,7 @@ export async function exportMemberData(db: Db, clock: Clock, memberId: string) {
         activeChargeEntryId: guest.activeChargeEntryId,
       })
       .from(guest)
-      .innerJoin(rsvp, eq(guest.rsvpId, rsvp.id))
-      .where(eq(rsvp.memberId, memberId))
+      .where(eq(guest.hostMemberId, memberId))
       .orderBy(asc(guest.requestedAt), asc(guest.id)),
 
     db

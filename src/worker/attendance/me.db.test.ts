@@ -207,6 +207,8 @@ describe("member attendance & why history (S8.2)", () => {
     await t.db.insert(guest).values({
       id: "gst_1",
       rsvpId: "rsvp_1",
+      eventId: "evt_prepaid",
+      hostMemberId: m.id,
       name: "Sam Guest",
       status: "requested",
       tier: 3,
@@ -498,6 +500,8 @@ describe("member attendance & why history (S8.2)", () => {
     await t.db.insert(guest).values({
       id: "gst_split",
       rsvpId: "rsvp_split",
+      eventId: "evt_v2_guest_split",
+      hostMemberId: m.id,
       name: "Leo",
       status: "confirmed",
       tier: 3,

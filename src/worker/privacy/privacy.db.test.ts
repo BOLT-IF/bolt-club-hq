@@ -280,6 +280,8 @@ describe("privacy: export, erasure, retention (S2.5)", () => {
     await t.db.insert(guest).values({
       id: `gst_${suffix}`,
       rsvpId: `rsvp_${suffix}`,
+      eventId: "evt_1",
+      hostMemberId: m.id,
       name: `Guest ${suffix}`,
       status: "confirmed",
       tier: 3,

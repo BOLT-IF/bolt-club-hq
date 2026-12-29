@@ -18,6 +18,7 @@ export interface MemberAttendanceGuest {
   readonly refilled: boolean;
   readonly attendance: StoredAttendance;
   readonly effectiveAttendance: MarkableAttendance | null;
+  readonly isIndependent: boolean;
 }
 
 export interface MemberAttendanceRsvp {
@@ -80,6 +81,7 @@ function explainEventWhy(input: {
   adhocFeeMode: "per_person" | "total";
   settledShareSek: number | null;
   rsvp: MemberAttendanceRsvp | null;
+  guests: readonly MemberAttendanceGuest[];
   ledgerEntries: readonly MemberAttendanceLedgerEntry[];
   netChargedSek: number;
 }): string {
@@ -91,6 +93,7 @@ function explainEventWhy(input: {
     adhocFeeMode,
     settledShareSek,
     rsvp: r,
+    guests,
     ledgerEntries,
     netChargedSek,
   } = input;
@@ -100,6 +103,11 @@ function explainEventWhy(input: {
       : "Event cancelled — no charge.";
   }
   if (!r) {
+    if (guests.length > 0) {
+      return netChargedSek > 0
+        ? `Guest charge (${String(netChargedSek)} kr).`
+        : "Guest recorded — no charge.";
+    }
     return netChargedSek !== 0
       ? `Adjusted on ledger (${String(netChargedSek)} kr).`
       : "Ledger activity recorded.";
@@ -177,6 +185,7 @@ export async function loadMemberAttendanceHistory(
   now: Date = new Date(),
 ): Promise<{ items: MemberAttendanceItem[] }> {
   const rsvps = await db.select().from(rsvp).where(eq(rsvp.memberId, memberId));
+  const guestRows = await db.select().from(guest).where(eq(guest.hostMemberId, memberId));
 
   const ledgerRows = await db
     .select()
@@ -186,6 +195,7 @@ export async function loadMemberAttendanceHistory(
   const eventIds = [
     ...new Set([
       ...rsvps.map((r) => r.eventId),
+      ...guestRows.map((g) => g.eventId),
       ...ledgerRows.flatMap((l) => (l.eventId ? [l.eventId] : [])),
     ]),
   ];
@@ -198,10 +208,6 @@ export async function loadMemberAttendanceHistory(
     .where(inArray(event.id, eventIds))
     .orderBy(desc(event.startsAt), desc(event.id));
 
-  const rsvpIds = rsvps.map((r) => r.id);
-  const guestRows =
-    rsvpIds.length === 0 ? [] : await db.select().from(guest).where(inArray(guest.rsvpId, rsvpIds));
-
   const rsvpByEvent = new Map(rsvps.map((r) => [r.eventId, r]));
 
   const eventById = new Map(events.map((ev) => [ev.id, ev]));
@@ -211,12 +217,11 @@ export async function loadMemberAttendanceHistory(
     ev.status !== "cancelled" &&
     ev.status !== "completed";
 
-  const guestsByRsvp = new Map<string, MemberAttendanceGuest[]>();
-  const rsvpEventById = new Map(rsvps.map((r) => [r.id, r.eventId]));
+  const guestsByEvent = new Map<string, MemberAttendanceGuest[]>();
   for (const g of guestRows) {
-    const ev = eventById.get(rsvpEventById.get(g.rsvpId) ?? "");
+    const ev = eventById.get(g.eventId);
     const upcoming = isEventUpcoming(ev);
-    const list = guestsByRsvp.get(g.rsvpId) ?? [];
+    const list = guestsByEvent.get(g.eventId) ?? [];
     list.push({
       id: g.id,
       name: g.name,
@@ -227,10 +232,11 @@ export async function loadMemberAttendanceHistory(
       refilled: g.refilled,
       attendance: g.attendance,
       effectiveAttendance: effectiveOf(g.status, g.attendance, upcoming),
+      isIndependent: g.rsvpId === null,
     });
-    guestsByRsvp.set(g.rsvpId, list);
+    guestsByEvent.set(g.eventId, list);
   }
-  for (const list of guestsByRsvp.values()) {
+  for (const list of guestsByEvent.values()) {
     list.sort((a, b) => a.requestedAt.localeCompare(b.requestedAt) || a.id.localeCompare(b.id));
   }
 
@@ -273,7 +279,7 @@ export async function loadMemberAttendanceHistory(
           effectiveAttendance: effectiveOf(r.status, r.attendance, upcoming),
         }
       : null;
-    const guests = r ? (guestsByRsvp.get(r.id) ?? []) : [];
+    const guests = guestsByEvent.get(ev.id) ?? [];
     const entries = ledgerByEvent.get(ev.id) ?? [];
     const netChargedSek = entries.reduce((sum, e) => sum + e.amountSek, 0);
     const memberNetChargedSek = entries
@@ -305,7 +311,8 @@ export async function loadMemberAttendanceHistory(
         adhocFeeMode: ev.adhocFeeMode,
         settledShareSek: ev.settledShareSek,
         rsvp: rsvpView,
-        ledgerEntries: entries.filter((e) => e.guestId === null),
+        guests,
+        ledgerEntries: r ? entries.filter((e) => e.guestId === null) : entries,
         netChargedSek: r ? memberNetChargedSek : netChargedSek,
       }),
     };

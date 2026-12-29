@@ -40,7 +40,9 @@ export function promote(input: PromoteInput): PromoteResult {
     freeSeats === 0
       ? []
       : sortCandidates(mode, roster.waitlist, [...roster.confirmed, ...roster.waitlist]).filter(
-          (candidate) => candidate.kind === "member" || hostIds.has(candidate.hostId),
+          (candidate) =>
+            candidate.kind === "member" ||
+            (candidate.hostId !== null && hostIds.has(candidate.hostId)),
         );
 
   return { phase: "offer", roster, freeSeats, offeredTo: offerable };

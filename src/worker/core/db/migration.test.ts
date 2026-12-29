@@ -340,4 +340,117 @@ describe("migrations", () => {
     `);
     expect(inviteIdx.rows).toHaveLength(1);
   });
+
+  it("0018_independent_guests supports linked-guest compatibility trigger, independent guests, composite FK, and indexes", async () => {
+    await t.db.execute(sql`
+      insert into member (id, clerk_user_id, email, display_name, payment_ref, role, status)
+      values
+        ('mem_mig18_a', 'clk_mig18_a', 'mig18a@example.com', 'Mig 18 A', 'BC-MIG18A', 'admin', 'active'),
+        ('mem_mig18_b', 'clk_mig18_b', 'mig18b@example.com', 'Mig 18 B', 'BC-MIG18B', 'member', 'active')
+    `);
+    await t.db.execute(sql`
+      insert into event (
+        id, kind, created_by, title, format, starts_at, ends_at, capacity,
+        adhoc_fee, rsvp_close_at, allocation_mode, share_slug
+      ) values
+        (
+          'evt_mig18_1', 'admin_oneoff', 'mem_mig18_a', 'Mig 18 Event 1', 'Open',
+          '2027-06-01T18:00:00Z', '2027-06-01T19:30:00Z', 8,
+          85, '2027-05-31T18:00:00Z', 'tiered', 'mig18-1'
+        ),
+        (
+          'evt_mig18_2', 'admin_oneoff', 'mem_mig18_a', 'Mig 18 Event 2', 'Open',
+          '2027-06-02T18:00:00Z', '2027-06-02T19:30:00Z', 8,
+          85, '2027-06-01T18:00:00Z', 'tiered', 'mig18-2'
+        )
+    `);
+    await t.db.execute(sql`
+      insert into rsvp (id, event_id, member_id, status, tier, requested_at)
+      values ('rsv_mig18_a', 'evt_mig18_1', 'mem_mig18_a', 'confirmed', 2, '2027-05-30T10:00:00Z')
+    `);
+
+    // 1. Old-app insert omitting BOTH event_id and host_member_id succeeds via trigger and populates both from rsvp.
+    await t.db.execute(sql`
+      insert into guest (id, rsvp_id, name, status, tier, requested_at)
+      values ('gst_mig18_old', 'rsv_mig18_a', 'Old Linked Guest', 'confirmed', 3, '2027-05-30T10:01:00Z')
+    `);
+    const filled = await t.db.execute<{
+      rsvp_id: string | null;
+      event_id: string;
+      host_member_id: string;
+    }>(sql`
+      select rsvp_id, event_id, host_member_id from guest where id = 'gst_mig18_old'
+    `);
+    expect(filled.rows).toEqual([
+      { rsvp_id: "rsv_mig18_a", event_id: "evt_mig18_1", host_member_id: "mem_mig18_a" },
+    ]);
+
+    // 2. Partial inserts omitting only one of event_id / host_member_id fail fast (NOT NULL).
+    await expect(
+      t.db.execute(sql`
+        insert into guest (id, rsvp_id, host_member_id, name, status, tier, requested_at)
+        values ('gst_mig18_partial_evt', 'rsv_mig18_a', 'mem_mig18_a', 'Partial 1', 'confirmed', 3, '2027-05-30T10:02:00Z')
+      `),
+    ).rejects.toThrow();
+    await expect(
+      t.db.execute(sql`
+        insert into guest (id, rsvp_id, event_id, name, status, tier, requested_at)
+        values ('gst_mig18_partial_host', 'rsv_mig18_a', 'evt_mig18_1', 'Partial 2', 'confirmed', 3, '2027-05-30T10:02:00Z')
+      `),
+    ).rejects.toThrow();
+
+    // 3. Mismatched (rsvp_id, event_id, host_member_id) fails composite FK guest_rsvp_event_host_fk.
+    await expect(
+      t.db.execute(sql`
+        insert into guest (id, rsvp_id, event_id, host_member_id, name, status, tier, requested_at)
+        values ('gst_mig18_bad_evt', 'rsv_mig18_a', 'evt_mig18_2', 'mem_mig18_a', 'Bad Evt', 'confirmed', 3, '2027-05-30T10:03:00Z')
+      `),
+    ).rejects.toThrow();
+    await expect(
+      t.db.execute(sql`
+        insert into guest (id, rsvp_id, event_id, host_member_id, name, status, tier, requested_at)
+        values ('gst_mig18_bad_host', 'rsv_mig18_a', 'evt_mig18_1', 'mem_mig18_b', 'Bad Host', 'confirmed', 3, '2027-05-30T10:03:00Z')
+      `),
+    ).rejects.toThrow();
+
+    // 4. Independent guest with rsvp_id IS NULL succeeds with valid event_id + host_member_id and fails without either.
+    await t.db.execute(sql`
+      insert into guest (id, rsvp_id, event_id, host_member_id, name, status, tier, requested_at)
+      values ('gst_mig18_ind', null, 'evt_mig18_1', 'mem_mig18_b', 'Independent Guest', 'confirmed', 3, '2027-05-30T10:04:00Z')
+    `);
+    const indRow = await t.db.execute<{
+      rsvp_id: string | null;
+      event_id: string;
+      host_member_id: string;
+    }>(sql`select rsvp_id, event_id, host_member_id from guest where id = 'gst_mig18_ind'`);
+    expect(indRow.rows).toEqual([
+      { rsvp_id: null, event_id: "evt_mig18_1", host_member_id: "mem_mig18_b" },
+    ]);
+
+    await expect(
+      t.db.execute(sql`
+        insert into guest (id, rsvp_id, host_member_id, name, status, tier, requested_at)
+        values ('gst_mig18_ind_no_evt', null, 'mem_mig18_b', 'No Event', 'confirmed', 3, '2027-05-30T10:05:00Z')
+      `),
+    ).rejects.toThrow();
+    await expect(
+      t.db.execute(sql`
+        insert into guest (id, rsvp_id, event_id, name, status, tier, requested_at)
+        values ('gst_mig18_ind_no_host', null, 'evt_mig18_1', 'No Host', 'confirmed', 3, '2027-05-30T10:05:00Z')
+      `),
+    ).rejects.toThrow();
+
+    // 5. Indexes guest_event_status_idx and guest_host_member_idx exist.
+    const idxRows = await t.db.execute<{ indexname: string }>(sql`
+      select indexname from pg_indexes
+      where schemaname = current_schema()
+        and tablename = 'guest'
+        and indexname in ('guest_event_status_idx', 'guest_host_member_idx')
+      order by indexname
+    `);
+    expect(idxRows.rows.map((r) => r.indexname)).toEqual([
+      "guest_event_status_idx",
+      "guest_host_member_idx",
+    ]);
+  });
 });

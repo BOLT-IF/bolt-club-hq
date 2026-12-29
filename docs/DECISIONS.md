@@ -4,6 +4,12 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2026-12-29: S16.1 independent guest storage, compatibility trigger, and contract guards
+
+- **`0018_independent_guests` compatibility trigger & composite FK:** `guest` gains `NOT NULL` `event_id` and `host_member_id` while `rsvp_id` becomes nullable with composite FK `guest_rsvp_event_host_fk (rsvp_id, event_id, host_member_id) -> rsvp(id, event_id, member_id)` and indexes `guest_event_status_idx` / `guest_host_member_idx`. A `BEFORE INSERT` trigger (`guest_fill_event_and_host_from_rsvp`) populates `event_id` and `host_member_id` from `rsvp` **only** when `rsvp_id IS NOT NULL AND event_id IS NULL AND host_member_id IS NULL`, keeping pre-S16.1 linked-guest writers compatible while letting buggy partial writes fail `NOT NULL` fast.
+- **`409 independent_guest_blocks_reduction`:** Independent confirmed guests (`rsvp_id IS NULL`) cannot be bumped into an unclaimable waitlist; `CapacityPreview` exposes `blockedByIndependentGuests` and `independentGuestCount`, and `PATCH /events/:id/capacity` rejects reductions below `independentGuestCount` (even with `override: true`) with `409 { error: "independent_guest_blocks_reduction", independentGuestCount }`.
+- **`EventAttendeesView.independentGuests` & old-client removal guard:** `GET /events/:id/attendees` returns active independent guests in a top-level `independentGuests` array (`{ id?, hostMemberId, hostDisplayName, status, requestedAt }`, exposing `id` only to organizers and never leaking guest `name`). `POST /events/:id/roster/remove` (and `/preview`) rejects old clients removing an independent guest on `legacy` events without `X-Booking-Contract: 2` with `409 refresh_required`, and persists PII-free `{ rsvp: null, guest: { id, status, offerId } }` snapshots in `booking_action` when no host RSVP exists.
+
 ## 2026-12-28: Unpaid pass revocation also retro-charges late-cancelled tier-1 sessions
 
 - **Decision (Ashok, 2026-12-28):** When an admin revokes an unpaid season pass, `listRetroChargeableSessions` (`src/worker/passes/model.ts`) retro-charges both `confirmed` tier-1 sessions **and** `late_cancelled` tier-1 sessions covered by that pass (`purchasedAt < rsvpCloseAt`) — on `v2` events always, and on `legacy` events when `refilled = false` — provided the session has no existing unreversed charge. Refilled `legacy` late-cancels stay `0 kr`.

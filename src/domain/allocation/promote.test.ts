@@ -126,4 +126,49 @@ describe("claimOffer (A6): first claim wins", () => {
       reason: "host_not_confirmed",
     });
   });
+
+  it("an independent guest (hostId: null) is never promoted, offered, or claimed", () => {
+    const independentGuest = {
+      kind: "guest" as const,
+      id: "GI",
+      hostId: null,
+      tier: 3 as const,
+      requestedAt: 1,
+    };
+    const rosterWithInd: Roster = {
+      capacity: 3,
+      confirmed: [P1],
+      waitlist: [independentGuest, N2],
+    };
+
+    const autoRes = promote({
+      mode: "tiered",
+      roster: rosterWithInd,
+      now: CUTOFF - 1,
+      startsAt: START,
+      cutoffMinutes: CUTOFF_MIN,
+    });
+    expect(autoRes.phase).toBe("auto");
+    if (autoRes.phase === "auto") {
+      expect(ids(autoRes.promoted)).toEqual(["N2"]);
+      expect(ids(autoRes.roster.waitlist)).toEqual(["GI"]);
+    }
+
+    const offerRes = promote({
+      mode: "tiered",
+      roster: rosterWithInd,
+      now: CUTOFF,
+      startsAt: START,
+      cutoffMinutes: CUTOFF_MIN,
+    });
+    expect(offerRes.phase).toBe("offer");
+    if (offerRes.phase === "offer") {
+      expect(ids(offerRes.offeredTo)).toEqual(["N2"]);
+    }
+
+    expect(claimOffer({ roster: rosterWithInd, candidateId: "GI" })).toEqual({
+      status: "rejected",
+      reason: "host_not_confirmed",
+    });
+  });
 });

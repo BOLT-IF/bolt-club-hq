@@ -89,6 +89,8 @@ describe("GET /me/ledger", () => {
     await t.db.insert(guest).values({
       id: "g1",
       rsvpId: "rs1",
+      eventId: "ev1",
+      hostMemberId: m.id,
       name: "Sam Guest",
       status: "confirmed",
       requestedAt: new Date("2027-01-10T09:00:00Z"),

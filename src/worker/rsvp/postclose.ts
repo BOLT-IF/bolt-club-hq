@@ -301,7 +301,7 @@ export async function runPromotionAndRefill(
         }
       } else {
         const g = guestById.get(p.id);
-        if (!g) continue;
+        if (!g || g.rsvpId === null) continue;
         const host = memberById.get(g.rsvpId);
         if (!host) continue;
         await tx.update(guest).set({ status: "confirmed" }).where(eq(guest.id, g.id));
@@ -309,7 +309,7 @@ export async function runPromotionAndRefill(
           tx,
           clock,
           e,
-          host.memberId,
+          g.hostMemberId,
           host.tier,
           g.id,
           `guest:${g.id}:${String(now.getTime())}`,
@@ -317,7 +317,7 @@ export async function runPromotionAndRefill(
         );
         if (host.id !== actorRsvpId) {
           await notify.notify({
-            memberId: host.memberId,
+            memberId: g.hostMemberId,
             category: "rsvp_status",
             title: "Guest confirmed",
             body: `Your guest ${g.name} for ${e.title} has been confirmed from the waitlist.`,
@@ -348,12 +348,12 @@ export async function runPromotionAndRefill(
       });
     } else {
       const g = guestById.get(candidate.id);
-      if (!g || g.status === "offered") continue;
+      if (!g || g.rsvpId === null || g.status === "offered") continue;
       const host = memberById.get(g.rsvpId);
       if (!host) continue;
       await tx.update(guest).set({ status: "offered" }).where(eq(guest.id, g.id));
       await notify.notify({
-        memberId: host.memberId,
+        memberId: g.hostMemberId,
         category: "rsvp_status",
         title: "Spot available for guest",
         body: `A spot opened up for your guest ${g.name} at ${e.title}. Tap to claim it.`,
@@ -610,6 +610,8 @@ export async function putLateRsvp(
         added.map((name, i) => ({
           id: `gst_${String(active.length + i).padStart(2, "0")}_${crypto.randomUUID()}`,
           rsvpId: row.id,
+          eventId: e.id,
+          hostMemberId: input.memberId,
           name,
           status: "waitlisted" as const,
           tier: 3,

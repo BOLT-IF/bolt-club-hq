@@ -144,6 +144,8 @@ export interface CapacityPreview {
   readonly freeSpotsAfter: number;
   readonly requiresOverride: boolean;
   readonly canOverride: boolean;
+  readonly blockedByIndependentGuests: boolean;
+  readonly independentGuestCount: number;
   readonly expected: CapacityExpected;
 }
 
@@ -173,13 +175,15 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
 export const formatGuestPreviewLabel = (guestName: string, hostName: string): string =>
   `${guestName} (guest of ${hostName})`;
 
-/** Reverse priority order for capacity bumps: guests -> non-prepaid -> prepaid, latest first. */
+/** Reverse priority order for capacity bumps: linked guests -> non-prepaid -> prepaid, latest first. Independent guests are never bumped. */
 export function sortConfirmedForBump(confirmed: readonly Candidate[]): Candidate[] {
-  return [...confirmed].sort((a, b) => {
-    if (a.tier !== b.tier) return b.tier - a.tier;
-    if (a.requestedAt !== b.requestedAt) return b.requestedAt - a.requestedAt;
-    return a.id > b.id ? -1 : a.id < b.id ? 1 : 0;
-  });
+  return [...confirmed]
+    .filter((c) => !(c.kind === "guest" && c.hostId === null))
+    .sort((a, b) => {
+      if (a.tier !== b.tier) return b.tier - a.tier;
+      if (a.requestedAt !== b.requestedAt) return b.requestedAt - a.requestedAt;
+      return a.id > b.id ? -1 : a.id < b.id ? 1 : 0;
+    });
 }
 
 export function parseAddExpected(value: unknown): AddMemberExpected | null {
@@ -349,8 +353,7 @@ export async function countConfirmedSpots(tx: Tx, eventId: string): Promise<numb
   const confirmedGuests = await tx
     .select({ id: guest.id })
     .from(guest)
-    .innerJoin(rsvp, eq(rsvp.id, guest.rsvpId))
-    .where(and(eq(rsvp.eventId, eventId), eq(guest.status, "confirmed")));
+    .where(and(eq(guest.eventId, eventId), eq(guest.status, "confirmed")));
   return confirmedRsvps.length + confirmedGuests.length;
 }
 
@@ -407,8 +410,9 @@ export async function inspectSeatCharges(
     const guestRows = await tx
       .select({ activeChargeEntryId: guest.activeChargeEntryId })
       .from(guest)
-      .innerJoin(rsvp, eq(guest.rsvpId, rsvp.id))
-      .where(and(eq(rsvp.eventId, e.id), eq(rsvp.memberId, memberId), inArray(guest.id, gIds)));
+      .where(
+        and(eq(guest.eventId, e.id), eq(guest.hostMemberId, memberId), inArray(guest.id, gIds)),
+      );
     for (const g of guestRows) {
       if (g.activeChargeEntryId) reversibleCandidateIds.push(g.activeChargeEntryId);
     }
@@ -491,9 +495,8 @@ async function loadOutstandingOfferedSeats(
   const offeredGuests = await tx
     .select({ seatId: guest.id, guestName: guest.name, hostName: member.displayName })
     .from(guest)
-    .innerJoin(rsvp, eq(rsvp.id, guest.rsvpId))
-    .innerJoin(member, eq(member.id, rsvp.memberId))
-    .where(and(eq(rsvp.eventId, eventId), eq(guest.status, "offered")));
+    .innerJoin(member, eq(member.id, guest.hostMemberId))
+    .where(and(eq(guest.eventId, eventId), eq(guest.status, "offered")));
 
   const seats: DisplacedSeat[] = [];
   for (const m of offeredMembers) {
@@ -615,7 +618,7 @@ export async function computeRemovePreview(
   clock: Clock,
   e: EventRow,
   actor: CurrentMember,
-  row: RsvpRow,
+  row: RsvpRow | null,
   currentGuests: readonly GuestRow[],
   targetGuest: GuestRow | null,
   requestedReason?: RemoveReason,
@@ -624,14 +627,15 @@ export async function computeRemovePreview(
   const policy = resolveEventBookingPolicy(e);
   const isV2 = policy === "v2";
   const beforeStart = e.startsAt > now;
+  const payerMemberId = row ? row.memberId : (targetGuest?.hostMemberId ?? "");
   const [hostMember] = await tx
     .select({ displayName: member.displayName })
     .from(member)
-    .where(eq(member.id, row.memberId));
+    .where(eq(member.id, payerMemberId));
   const hostName = hostMember?.displayName ?? "Member";
 
   const targetKind = targetGuest ? "guest" : "member";
-  const targetStatus = targetGuest ? targetGuest.status : row.status;
+  const targetStatus = targetGuest ? targetGuest.status : (row?.status ?? "cancelled");
   const isSimpleRemoval = !isV2 || e.status === "scheduled" || targetStatus !== "confirmed";
   const reason: RemoveReason = isSimpleRemoval
     ? "simple"
@@ -648,7 +652,7 @@ export async function computeRemovePreview(
         },
       ]
     : [
-        { seatId: row.id, kind: "member", displayName: hostName },
+        ...(row ? [{ seatId: row.id, kind: "member" as const, displayName: hostName }] : []),
         ...currentGuests
           .filter((g) => isActiveStatus(g.status))
           .map((g) => ({
@@ -666,7 +670,7 @@ export async function computeRemovePreview(
     : currentGuests
         .filter((g) => isActiveStatus(g.status) && g.status === "confirmed")
         .map((g) => g.id);
-  const includeMember = !targetGuest && row.status === "confirmed";
+  const includeMember = !targetGuest && row?.status === "confirmed";
   const confirmedRemoved = (includeMember ? 1 : 0) + confirmedGuestIds.length;
 
   const currentConfirmed = await countConfirmedSpots(tx, e.id);
@@ -683,7 +687,7 @@ export async function computeRemovePreview(
   let hasReusedCharge = false;
 
   if (!isSimpleRemoval) {
-    const charges = await inspectSeatCharges(tx, clock, e, row.memberId, {
+    const charges = await inspectSeatCharges(tx, clock, e, payerMemberId, {
       includeMember,
       guestIds: confirmedGuestIds,
     });
@@ -718,7 +722,7 @@ export async function computeRemovePreview(
     targetStatus,
     isSimpleRemoval,
     reason,
-    payerMemberId: row.memberId,
+    payerMemberId,
     payerDisplayName: hostName,
     reversedSek,
     retainedSek,
@@ -756,6 +760,10 @@ export async function computeCapacityPreview(
   const beforeStart = e.startsAt > now;
   const { roster, memberById, guestById } = await loadRoster(tx, e);
   const confirmedCount = roster.confirmed.length;
+  const independentGuestCount = roster.confirmed.filter(
+    (c) => c.kind === "guest" && c.hostId === null,
+  ).length;
+  const blockedByIndependentGuests = nextCapacity < independentGuestCount;
   const requiresOverride = nextCapacity < confirmedCount;
   const bumpedSeats: BumpedSeat[] = [];
 
@@ -785,14 +793,12 @@ export async function computeCapacityPreview(
         chosen.push({ seatId: row.id, kind: "member", memberId: row.memberId });
       } else {
         const g = guestById.get(target.id);
-        if (!g) continue;
-        const host = memberById.get(g.rsvpId);
-        if (!host) continue;
-        memberIdsToLookup.add(host.memberId);
+        if (!g || g.rsvpId === null) continue;
+        memberIdsToLookup.add(g.hostMemberId);
         chosen.push({
           seatId: g.id,
           kind: "guest",
-          memberId: host.memberId,
+          memberId: g.hostMemberId,
           guestId: g.id,
           guestName: g.name,
         });
@@ -859,7 +865,9 @@ export async function computeCapacityPreview(
         if (m.status === "waitlisted") offersToIssueCount++;
       }
       for (const g of guestById.values()) {
-        if (g.status === "waitlisted" && confirmedHosts.has(g.rsvpId)) offersToIssueCount++;
+        if (g.rsvpId !== null && g.status === "waitlisted" && confirmedHosts.has(g.rsvpId)) {
+          offersToIssueCount++;
+        }
       }
     }
   }
@@ -881,6 +889,8 @@ export async function computeCapacityPreview(
     freeSpotsAfter,
     requiresOverride,
     canOverride: actor.role === "admin",
+    blockedByIndependentGuests,
+    independentGuestCount,
     expected: {
       currentCapacity: e.capacity,
       finalCapacity: nextCapacity,
@@ -905,6 +915,11 @@ export interface StoredRemoveSnapshot {
       readonly status: RsvpStatus;
       readonly offerId: string | null;
     }>;
+  } | null;
+  readonly guest?: {
+    readonly id: string;
+    readonly status: RsvpStatus;
+    readonly offerId: string | null;
   };
   readonly capacityBefore: number;
   readonly capacityAfter: number;
@@ -914,22 +929,24 @@ export interface StoredRemoveSnapshot {
 }
 
 export function toStoredRemoveSnapshot(
-  view: RsvpView,
+  view: RsvpView | null,
   meta: Omit<StoredRemoveSnapshot, "rsvp">,
 ): StoredRemoveSnapshot {
   return {
-    rsvp: {
-      id: view.id,
-      status: view.status,
-      tier: view.tier,
-      offerId: view.offerId ?? null,
-      firstLateCancelledAt: view.firstLateCancelledAt ?? null,
-      guests: view.guests.map((g) => ({
-        id: g.id,
-        status: g.status,
-        offerId: g.offerId ?? null,
-      })),
-    },
+    rsvp: view
+      ? {
+          id: view.id,
+          status: view.status,
+          tier: view.tier,
+          offerId: view.offerId ?? null,
+          firstLateCancelledAt: view.firstLateCancelledAt ?? null,
+          guests: view.guests.map((g) => ({
+            id: g.id,
+            status: g.status,
+            offerId: g.offerId ?? null,
+          })),
+        }
+      : null,
     ...meta,
   };
 }
@@ -939,9 +956,23 @@ export async function hydrateRemoveActionResponse(
   responseJson: unknown,
 ): Promise<Record<string, unknown>> {
   const snap = responseJson as StoredRemoveSnapshot;
-  const view = await hydrateStoredRsvpView(tx, snap.rsvp);
+  const view = snap.rsvp ? await hydrateStoredRsvpView(tx, snap.rsvp) : null;
+  let hydratedGuest: { id: string; name: string; status: RsvpStatus; offerId?: string } | undefined;
+  if (snap.guest) {
+    const [gRow] = await tx
+      .select({ name: guest.name })
+      .from(guest)
+      .where(eq(guest.id, snap.guest.id));
+    hydratedGuest = {
+      id: snap.guest.id,
+      name: gRow?.name ?? "Guest",
+      status: snap.guest.status,
+      ...(snap.guest.offerId ? { offerId: snap.guest.offerId } : {}),
+    };
+  }
   return {
     rsvp: view,
+    ...(hydratedGuest ? { guest: hydratedGuest } : {}),
     capacityBefore: snap.capacityBefore,
     capacityAfter: snap.capacityAfter,
     reversedSek: snap.reversedSek,

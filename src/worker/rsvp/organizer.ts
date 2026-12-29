@@ -16,7 +16,13 @@ import { canManageEventInTx, isReadOnly } from "../events/rules";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { closeDueEvents } from "./close";
-import { findBookingAction, recordBookingAction, type BookingActionKey } from "./contracts";
+import {
+  BOOKING_CONTRACT_HEADER,
+  BOOKING_CONTRACT_VERSION,
+  findBookingAction,
+  recordBookingAction,
+  type BookingActionKey,
+} from "./contracts";
 import { rsvpDeps } from "./deps";
 import { isInMaterialChangeWindow, reverseMemberEventCharges } from "./eventchange";
 import {
@@ -208,12 +214,14 @@ export type OrganizerRosterError =
   | "guest_not_found"
   | "waiter_must_claim"
   | "cannot_reduce_to_zero"
+  | "refresh_required"
   | "idempotency_key_payload_mismatch";
 
 export type OrganizerRosterResult =
   | {
       ok: true;
-      rsvp: RsvpView;
+      rsvp: RsvpView | null;
+      guest?: { id: string; name?: string; status: RsvpStatus };
       isV2?: boolean;
       capacityBefore?: number;
       capacityAfter?: number;
@@ -353,6 +361,8 @@ export async function previewOrganizerRemoveMember(
     memberId: string;
     guestId?: string;
     reason?: RemoveReason;
+    enforceIndependentGuestContract?: boolean;
+    bookingContractHeader?: string | null;
   },
 ): Promise<
   { ok: true; preview: RemoveMemberPreview } | { ok: false; error: OrganizerRosterError }
@@ -369,16 +379,37 @@ export async function previewOrganizerRemoveMember(
       .select()
       .from(rsvp)
       .where(and(eq(rsvp.eventId, e.id), eq(rsvp.memberId, input.memberId)));
-    if (!row || !isActiveStatus(row.status)) {
-      return { ok: false, error: "no_active_rsvp" } as const;
-    }
-    const currentGuests = await guestsOf(tx, row.id);
+    const activeRow = row && isActiveStatus(row.status) ? row : null;
+
     let targetGuest: GuestRow | null = null;
     if (input.guestId !== undefined) {
-      targetGuest =
-        currentGuests.find((g) => g.id === input.guestId && isActiveStatus(g.status)) ?? null;
+      const [guestRow] = await tx
+        .select()
+        .from(guest)
+        .where(
+          and(
+            eq(guest.id, input.guestId),
+            eq(guest.eventId, e.id),
+            eq(guest.hostMemberId, input.memberId),
+          ),
+        );
+      targetGuest = guestRow && isActiveStatus(guestRow.status) ? guestRow : null;
       if (!targetGuest) return { ok: false, error: "guest_not_found" } as const;
+      if (
+        targetGuest.rsvpId === null &&
+        input.enforceIndependentGuestContract &&
+        input.bookingContractHeader?.trim() !== BOOKING_CONTRACT_VERSION
+      ) {
+        return { ok: false, error: "refresh_required" } as const;
+      }
+      if (targetGuest.rsvpId !== null && !activeRow) {
+        return { ok: false, error: "no_active_rsvp" } as const;
+      }
+    } else if (!activeRow) {
+      return { ok: false, error: "no_active_rsvp" } as const;
     }
+
+    const currentGuests = activeRow ? await guestsOf(tx, activeRow.id) : [];
     return {
       ok: true,
       preview: await computeRemovePreview(
@@ -386,7 +417,7 @@ export async function previewOrganizerRemoveMember(
         clock,
         e,
         input.actor,
-        row,
+        activeRow,
         currentGuests,
         targetGuest,
         input.reason,
@@ -689,6 +720,8 @@ export async function organizerRemoveMember(
     note?: string;
     expected?: RemoveMemberExpected;
     bookingAction?: BookingActionKey;
+    enforceIndependentGuestContract?: boolean;
+    bookingContractHeader?: string | null;
   },
 ): Promise<OrganizerRosterResult> {
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
@@ -712,7 +745,49 @@ export async function organizerRemoveMember(
       .select()
       .from(rsvp)
       .where(and(eq(rsvp.eventId, e.id), eq(rsvp.memberId, input.memberId)));
-    if (!row || !isActiveStatus(row.status)) {
+    const activeRow = row && isActiveStatus(row.status) ? row : null;
+
+    let targetGuest: GuestRow | null = null;
+    if (input.guestId !== undefined) {
+      const [anyGuest] = await tx
+        .select()
+        .from(guest)
+        .where(
+          and(
+            eq(guest.id, input.guestId),
+            eq(guest.eventId, e.id),
+            eq(guest.hostMemberId, input.memberId),
+          ),
+        );
+      if (anyGuest && !isActiveStatus(anyGuest.status) && isV2 && input.expected) {
+        return {
+          ok: false,
+          error: "stale_action",
+          reason: "consequence_changed",
+          preview: null,
+        } as const;
+      }
+      targetGuest = anyGuest && isActiveStatus(anyGuest.status) ? anyGuest : null;
+      if (!targetGuest) return { ok: false, error: "guest_not_found" } as const;
+      if (
+        targetGuest.rsvpId === null &&
+        input.enforceIndependentGuestContract &&
+        input.bookingContractHeader?.trim() !== BOOKING_CONTRACT_VERSION
+      ) {
+        return { ok: false, error: "refresh_required" } as const;
+      }
+      if (targetGuest.rsvpId !== null && !activeRow) {
+        if (isV2 && row && input.expected) {
+          return {
+            ok: false,
+            error: "stale_action",
+            reason: "consequence_changed",
+            preview: null,
+          } as const;
+        }
+        return { ok: false, error: "no_active_rsvp" } as const;
+      }
+    } else if (!activeRow) {
       if (isV2 && row && input.expected) {
         return {
           ok: false,
@@ -724,24 +799,10 @@ export async function organizerRemoveMember(
       return { ok: false, error: "no_active_rsvp" } as const;
     }
 
-    const currentGuests = await guestsOf(tx, row.id);
-    let targetGuest: GuestRow | null = null;
-    if (input.guestId !== undefined) {
-      const anyGuest = currentGuests.find((g) => g.id === input.guestId);
-      if (anyGuest && !isActiveStatus(anyGuest.status) && isV2 && input.expected) {
-        return {
-          ok: false,
-          error: "stale_action",
-          reason: "consequence_changed",
-          preview: null,
-        } as const;
-      }
-      targetGuest = anyGuest && isActiveStatus(anyGuest.status) ? anyGuest : null;
-      if (!targetGuest) return { ok: false, error: "guest_not_found" } as const;
-    }
+    const currentGuests = activeRow ? await guestsOf(tx, activeRow.id) : [];
 
     if (isV2) {
-      const targetStatus = targetGuest ? targetGuest.status : row.status;
+      const targetStatus = targetGuest ? targetGuest.status : (activeRow?.status ?? "cancelled");
       const requiresChoice = e.status === "closed" && targetStatus === "confirmed";
       if (requiresChoice) {
         if (input.reason === undefined || input.reason === "simple") {
@@ -750,7 +811,7 @@ export async function organizerRemoveMember(
             clock,
             e,
             input.actor,
-            row,
+            activeRow,
             currentGuests,
             targetGuest,
             "player_cancelled",
@@ -776,7 +837,7 @@ export async function organizerRemoveMember(
         clock,
         e,
         input.actor,
-        row,
+        activeRow,
         currentGuests,
         targetGuest,
         input.reason,
@@ -813,10 +874,11 @@ export async function organizerRemoveMember(
             keyPrefix: reverseKeyPrefix,
           });
         }
+        const finalGuestStatus: RsvpStatus = isLateCancel ? "late_cancelled" : "cancelled";
         await tx
           .update(guest)
           .set({
-            status: isLateCancel ? "late_cancelled" : "cancelled",
+            status: finalGuestStatus,
             cancelledAt: now,
             ...(isLateCancel
               ? { firstLateCancelledAt: targetGuest.firstLateCancelledAt ?? now }
@@ -831,7 +893,7 @@ export async function organizerRemoveMember(
           e.allocationMode === "instant" &&
           targetGuest.status === "confirmed"
         ) {
-          await fillInstant(tx, clock, e, row.id);
+          await fillInstant(tx, clock, e, activeRow?.id);
         } else if (e.status === "closed" && targetGuest.status === "confirmed") {
           const applied = await applyClosedRemovalCapacity(
             tx,
@@ -844,9 +906,23 @@ export async function organizerRemoveMember(
           withdrawnOfferCount = applied.withdrawnOfferCount;
         }
 
-        const updatedGuests = await guestsOf(tx, row.id);
-        const after = toRsvpView(row, updatedGuests);
-        await emitRsvpChanged(tx, clock, row, row.status, after.guests.length, "rsvp");
+        let after: RsvpView | null = null;
+        if (activeRow) {
+          if (targetGuest.rsvpId !== null) {
+            const updatedGuests = await guestsOf(tx, activeRow.id);
+            after = toRsvpView(activeRow, updatedGuests);
+            await emitRsvpChanged(
+              tx,
+              clock,
+              activeRow,
+              activeRow.status,
+              after.guests.length,
+              "rsvp",
+            );
+          } else {
+            after = toRsvpView(activeRow, currentGuests);
+          }
+        }
 
         await audit(
           tx,
@@ -872,7 +948,7 @@ export async function organizerRemoveMember(
               selfBenefiting: input.actor.id === input.memberId,
               reason,
               ...(trimmedNote ? { note: trimmedNote } : {}),
-              status: isLateCancel ? "late_cancelled" : "cancelled",
+              status: finalGuestStatus,
               affectedSeatIds: preview.expected.affectedSeatIds,
               capacityBefore: preview.capacityBefore,
               capacityAfter: updatedEvent.capacity,
@@ -897,6 +973,13 @@ export async function organizerRemoveMember(
           });
         }
 
+        const isIndep = targetGuest.rsvpId === null;
+        const guestResult = isIndep
+          ? { id: targetGuest.id, name: targetGuest.name, status: finalGuestStatus }
+          : undefined;
+        const snapshotGuest = isIndep
+          ? { id: targetGuest.id, status: finalGuestStatus, offerId: null }
+          : undefined;
         const meta = {
           capacityBefore: preview.capacityBefore,
           capacityAfter: updatedEvent.capacity,
@@ -908,24 +991,38 @@ export async function organizerRemoveMember(
           await recordBookingAction(tx, clock, {
             ...input.bookingAction,
             statusCode: 200,
-            responseJson: toStoredRemoveSnapshot(after, meta),
+            responseJson: toStoredRemoveSnapshot(after, {
+              ...(snapshotGuest ? { guest: snapshotGuest } : {}),
+              ...meta,
+            }),
           });
         }
-        return { ok: true, isV2: true, rsvp: after, ...meta } as const;
+        return {
+          ok: true,
+          isV2: true,
+          rsvp: after,
+          ...(guestResult ? { guest: guestResult } : {}),
+          ...meta,
+        } as const;
       }
 
+      if (!activeRow) return { ok: false, error: "no_active_rsvp" } as const;
+      const confirmedRow = activeRow;
       // Member removal (cascades to linked active guests).
       const confirmedGuestIds = currentGuests
         .filter((g) => isActiveStatus(g.status) && g.status === "confirmed")
         .map((g) => g.id);
       if (e.status === "scheduled") {
-        await cancelLocked(tx, clock, e, row, "cancel");
+        await cancelLocked(tx, clock, e, confirmedRow, "cancel");
       } else {
         if (!preview.isSimpleRemoval && !isLateCancel) {
           await reverseMemberEventCharges(tx, clock, {
             eventId: e.id,
             memberId: input.memberId,
-            seatScope: { includeMember: row.status === "confirmed", guestIds: confirmedGuestIds },
+            seatScope: {
+              includeMember: confirmedRow.status === "confirmed",
+              guestIds: confirmedGuestIds,
+            },
             actorId: input.actor.id,
             keyPrefix: reverseKeyPrefix,
           });
@@ -938,7 +1035,7 @@ export async function organizerRemoveMember(
             cancelledAt: now,
             ...(isLateCancel
               ? {
-                  firstLateCancelledAt: row.firstLateCancelledAt ?? now,
+                  firstLateCancelledAt: confirmedRow.firstLateCancelledAt ?? now,
                   cancelledAtCapacity: e.capacity,
                 }
               : {}),
@@ -946,7 +1043,7 @@ export async function organizerRemoveMember(
             activeChargeEntryId: null,
             activeChargeReused: false,
           })
-          .where(eq(rsvp.id, row.id));
+          .where(eq(rsvp.id, confirmedRow.id));
 
         for (const g of currentGuests) {
           if (!isActiveStatus(g.status)) continue;
@@ -963,7 +1060,7 @@ export async function organizerRemoveMember(
             .where(eq(guest.id, g.id));
         }
 
-        if (row.status === "confirmed" || confirmedGuestIds.length > 0) {
+        if (confirmedRow.status === "confirmed" || confirmedGuestIds.length > 0) {
           const applied = await applyClosedRemovalCapacity(
             tx,
             clock,
@@ -976,10 +1073,10 @@ export async function organizerRemoveMember(
         }
       }
 
-      const [finalRow] = await tx.select().from(rsvp).where(eq(rsvp.id, row.id));
-      const cancelled = finalRow ?? row;
+      const [finalRow] = await tx.select().from(rsvp).where(eq(rsvp.id, confirmedRow.id));
+      const cancelled = finalRow ?? confirmedRow;
       if (e.status !== "scheduled") {
-        await emitRsvpChanged(tx, clock, cancelled, row.status, 0, "cancel");
+        await emitRsvpChanged(tx, clock, cancelled, confirmedRow.status, 0, "cancel");
       }
 
       await audit(
@@ -992,7 +1089,7 @@ export async function organizerRemoveMember(
           entityId: e.id,
           before: {
             memberId: input.memberId,
-            status: row.status,
+            status: confirmedRow.status,
             capacity: preview.capacityBefore,
           },
           after: {
@@ -1049,7 +1146,7 @@ export async function organizerRemoveMember(
       return { ok: true, isV2: true, rsvp: view, ...meta } as const;
     }
 
-    // Legacy path (unchanged).
+    // Legacy path (unchanged for linked guests; supports independent guest removal).
     if (targetGuest) {
       if (e.status === "scheduled") {
         await tx
@@ -1057,7 +1154,7 @@ export async function organizerRemoveMember(
           .set({ status: "cancelled", cancelledAt: now, offerId: null, activeChargeEntryId: null })
           .where(eq(guest.id, targetGuest.id));
         if (e.allocationMode === "instant" && targetGuest.status === "confirmed") {
-          await fillInstant(tx, clock, e, row.id);
+          await fillInstant(tx, clock, e, activeRow?.id);
         }
       } else {
         await reverseMemberEventCharges(tx, clock, {
@@ -1072,13 +1169,27 @@ export async function organizerRemoveMember(
           .set({ status: "cancelled", cancelledAt: now, offerId: null, activeChargeEntryId: null })
           .where(eq(guest.id, targetGuest.id));
         if (targetGuest.status === "confirmed") {
-          await runPromotionAndRefill(tx, clock, e, row.id);
+          await runPromotionAndRefill(tx, clock, e, activeRow?.id);
         }
       }
 
-      const updatedGuests = await guestsOf(tx, row.id);
-      const after = toRsvpView(row, updatedGuests);
-      await emitRsvpChanged(tx, clock, row, row.status, after.guests.length, "rsvp");
+      let after: RsvpView | null = null;
+      if (activeRow) {
+        if (targetGuest.rsvpId !== null) {
+          const updatedGuests = await guestsOf(tx, activeRow.id);
+          after = toRsvpView(activeRow, updatedGuests);
+          await emitRsvpChanged(
+            tx,
+            clock,
+            activeRow,
+            activeRow.status,
+            after.guests.length,
+            "rsvp",
+          );
+        } else {
+          after = toRsvpView(activeRow, currentGuests);
+        }
+      }
 
       await audit(
         tx,
@@ -1106,14 +1217,22 @@ export async function organizerRemoveMember(
         });
       }
 
-      return { ok: true, rsvp: after } as const;
+      return {
+        ok: true,
+        rsvp: after,
+        ...(targetGuest.rsvpId === null
+          ? { guest: { id: targetGuest.id, status: "cancelled" as const } }
+          : {}),
+      } as const;
     }
 
+    if (!activeRow) return { ok: false, error: "no_active_rsvp" } as const;
+    const legacyRow = activeRow;
     let cancelled: RsvpRow;
     if (e.status === "scheduled") {
-      cancelled = await cancelLocked(tx, clock, e, row, "cancel");
+      cancelled = await cancelLocked(tx, clock, e, legacyRow, "cancel");
     } else {
-      const wasConfirmed = row.status === "confirmed";
+      const wasConfirmed = legacyRow.status === "confirmed";
       const confirmedGuestIds = currentGuests
         .filter((g) => isActiveStatus(g.status) && g.status === "confirmed")
         .map((g) => g.id);
@@ -1135,7 +1254,7 @@ export async function organizerRemoveMember(
           activeChargeEntryId: null,
           activeChargeReused: false,
         })
-        .where(eq(rsvp.id, row.id))
+        .where(eq(rsvp.id, legacyRow.id))
         .returning();
       if (!updated) throw new Error("organizerRemoveMember: update returned no row");
       cancelled = updated;
@@ -1154,7 +1273,7 @@ export async function organizerRemoveMember(
         await runPromotionAndRefill(tx, clock, e, cancelled.id);
       }
 
-      await emitRsvpChanged(tx, clock, cancelled, row.status, 0, "cancel");
+      await emitRsvpChanged(tx, clock, cancelled, legacyRow.status, 0, "cancel");
     }
 
     await audit(
@@ -1165,7 +1284,7 @@ export async function organizerRemoveMember(
         action: "event.roster_remove",
         entity: "event",
         entityId: e.id,
-        before: { memberId: input.memberId, status: row.status },
+        before: { memberId: input.memberId, status: legacyRow.status },
         after: { memberId: input.memberId, status: "cancelled" },
       },
       `aud_${crypto.randomUUID()}`,
@@ -1197,6 +1316,7 @@ function reply(c: Context<AppEnv>, result: OrganizerRosterResult) {
     if (result.isV2) c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
     return c.json({
       rsvp: result.rsvp,
+      ...(result.guest !== undefined ? { guest: result.guest } : {}),
       ...(result.chargedSek !== undefined ? { chargedSek: result.chargedSek } : {}),
       ...(result.capacityBefore !== undefined ? { capacityBefore: result.capacityBefore } : {}),
       ...(result.capacityAfter !== undefined ? { capacityAfter: result.capacityAfter } : {}),
@@ -1206,6 +1326,10 @@ function reply(c: Context<AppEnv>, result: OrganizerRosterResult) {
         ? { withdrawnOfferCount: result.withdrawnOfferCount }
         : {}),
     });
+  }
+  if (result.error === "refresh_required") {
+    c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
+    return c.json({ error: "refresh_required", minBookingContract: BOOKING_CONTRACT_VERSION }, 409);
   }
   if (result.error === "override_required") {
     return c.json({ error: result.error, preview: result.preview }, 409);
@@ -1315,6 +1439,8 @@ export default new Hono<AppEnv>()
       eventId,
       actor: actorOf(c),
       memberId: parsed.memberId,
+      enforceIndependentGuestContract: true,
+      bookingContractHeader: c.req.header(BOOKING_CONTRACT_HEADER) ?? null,
       ...(parsed.guestId !== undefined ? { guestId: parsed.guestId } : {}),
       ...(parsed.reason !== undefined ? { reason: parsed.reason } : {}),
     });
@@ -1342,6 +1468,8 @@ export default new Hono<AppEnv>()
         eventId,
         actor: actorOf(c),
         memberId: parsed.memberId,
+        enforceIndependentGuestContract: true,
+        bookingContractHeader: c.req.header(BOOKING_CONTRACT_HEADER) ?? null,
         ...(parsed.guestId !== undefined ? { guestId: parsed.guestId } : {}),
         ...(parsed.reason !== undefined ? { reason: parsed.reason } : {}),
         ...(parsed.note !== undefined ? { note: parsed.note } : {}),

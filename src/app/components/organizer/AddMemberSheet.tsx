@@ -241,9 +241,7 @@ export function AddMemberSheet({
           memberId: preview.memberId,
           ...(preview.singleEventAccess ? { singleEventAccess: true } : {}),
           ...(preview.requiresOverride ? { overrideQueue: true } : {}),
-          ...(preview.policy === "v2" && preview.eventStatus === "closed"
-            ? { expected: preview.expected }
-            : {}),
+          ...(preview.policy === "v2" ? { expected: preview.expected } : {}),
         },
         idempotencyKey: keyRef.current,
       });
@@ -298,7 +296,7 @@ export function AddMemberSheet({
           : preview.singleEventAccess
             ? preview.displacedOfferCount > 0 || preview.requiresOverride
               ? "Override & Add"
-              : "Add for This Event Only"
+              : "Add for Event"
             : preview.displacedOfferCount > 0
               ? "Add & Displace"
               : preview.requiresOverride

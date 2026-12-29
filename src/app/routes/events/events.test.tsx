@@ -593,11 +593,13 @@ describe("EventDetailPage", () => {
       "bcq:events-notice",
       JSON.stringify({
         message: "You cancelled your booking and no longer have access to that invite-only event.",
+        eventTitle: "Invite-Only Thursday",
       }),
     );
     stubApi({ "/events": { body: { events: [] } } });
     render(<EventListPage />);
     const status = await screen.findByRole("status");
+    expect(status.textContent).toContain("Invite-Only Thursday");
     expect(status.textContent).toContain("no longer have access");
     expect(
       within(status)

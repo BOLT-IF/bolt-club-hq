@@ -339,7 +339,7 @@ export function InvitedPlayersPanel({
                   {row.hasActivePass ? <StatusChip tone="success">Active Pass</StatusChip> : null}
                   {row.upcomingBookingCount > 0 ? (
                     <StatusChip tone="info">
-                      <span className="bcq-tabular-nums">{row.upcomingBookingCount} upcoming</span>
+                      <span className="bcq-tabular-nums">{row.upcomingBookingCount} Upcoming</span>
                     </StatusChip>
                   ) : null}
                 </div>

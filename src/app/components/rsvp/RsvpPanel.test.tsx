@@ -1291,7 +1291,7 @@ describe("RsvpPanel — S14.4 authoritative v2 booking card", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Leave Waitlist" }));
     const leaveDialog = await screen.findByRole("dialog");
     expect(within(leaveDialog).getByText(/removes your last access/i)).toBeTruthy();
-    fireEvent.click(within(leaveDialog).getByRole("button", { name: "Confirm Cancel" }));
+    fireEvent.click(within(leaveDialog).getByRole("button", { name: "Leave Waitlist" }));
     await waitFor(() => {
       expect(window.location.pathname).toBe("/events");
     });

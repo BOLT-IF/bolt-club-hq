@@ -612,6 +612,7 @@ describe("SeriesPage", () => {
     ).toBeTruthy();
     expect(within(sheet).getByText("Automatic Access")).toBeTruthy();
     expect(within(sheet).getByText("Ada Captain")).toBeTruthy();
+    expect(within(sheet).getByText("2 Upcoming")).toBeTruthy();
 
     await user.click(within(sheet).getByRole("button", { name: "Remove Bo Player" }));
     expect(within(sheet).getByText(/active pass/i)).toBeTruthy();
@@ -644,5 +645,97 @@ describe("SeriesPage", () => {
     renderPage(<MoreSheet open isAdmin={false} isSignedIn onClose={() => undefined} />);
     const mySeriesLink = await screen.findByRole("link", { name: /My Series/i });
     expect(mySeriesLink.getAttribute("href")).toBe("/my-series");
+  });
+
+  it("discards unsaved SeriesFormSheet edits on Cancel and preserves MoreSheet captain state across transient errors", async () => {
+    const user = userEvent.setup();
+    window.history.pushState({}, "", "/admin/terms/series/s1");
+    stub({
+      "GET /series/s1": {
+        series: seriesRow({
+          name: "Thursday XD",
+          accessMode: "open",
+          canEditAdminFields: true,
+        }),
+      },
+      "GET /series/captain-candidates": { members: [] },
+    });
+    renderPage(<SeriesPage />);
+
+    await user.click(await screen.findByRole("button", { name: "Edit Details" }));
+    let editDialog = await screen.findByRole("dialog", { name: "Edit Series Details" });
+    await user.click(
+      within(within(editDialog).getByRole("radiogroup", { name: /Access Mode/i })).getByRole(
+        "radio",
+        { name: "Invite-Only" },
+      ),
+    );
+    await user.click(within(editDialog).getByRole("button", { name: "Cancel" }));
+
+    await user.click(screen.getByRole("button", { name: "Edit Details" }));
+    editDialog = await screen.findByRole("dialog", { name: "Edit Series Details" });
+    expect(
+      within(within(editDialog).getByRole("radiogroup", { name: /Access Mode/i }))
+        .getByRole("radio", { name: "Open" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    cleanup();
+
+    let seriesFetches = 0;
+    let shouldFail = false;
+    const okJson = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+    configureApiClient({
+      fetch: (input) => {
+        const path = new URL(input, "http://localhost").pathname.replace(/^\/api\/v1/, "");
+        if (path === "/series") {
+          seriesFetches++;
+          if (shouldFail) {
+            return Promise.resolve(okJson(500, { error: "boom" }));
+          }
+          return Promise.resolve(okJson(200, { series: [seriesRow({ id: "s1" })] }));
+        }
+        return Promise.resolve(okJson(404, {}));
+      },
+    });
+    const wrapMore = (props: { open: boolean; isSignedIn: boolean }) => (
+      <FeatureFlagsProvider flags={{ events: true }}>
+        <ToastProvider>
+          <MoreSheet
+            open={props.open}
+            isAdmin={false}
+            isSignedIn={props.isSignedIn}
+            onClose={() => undefined}
+          />
+        </ToastProvider>
+      </FeatureFlagsProvider>
+    );
+    const view = render(wrapMore({ open: true, isSignedIn: true }));
+    expect(await screen.findByRole("link", { name: /My Series/i })).toBeTruthy();
+    expect(seriesFetches).toBe(1);
+
+    // Reopening in the same signed-in session does not refetch.
+    view.rerender(wrapMore({ open: false, isSignedIn: true }));
+    view.rerender(wrapMore({ open: true, isSignedIn: true }));
+    expect(seriesFetches).toBe(1);
+
+    // Signing out clears captain state; a transient /series failure allows retrying on next open.
+    view.rerender(wrapMore({ open: true, isSignedIn: false }));
+    expect(screen.queryByRole("link", { name: /My Series/i })).toBeNull();
+    shouldFail = true;
+    view.rerender(wrapMore({ open: true, isSignedIn: true }));
+    await waitFor(() => {
+      expect(seriesFetches).toBe(2);
+    });
+    expect(screen.queryByRole("link", { name: /My Series/i })).toBeNull();
+
+    shouldFail = false;
+    view.rerender(wrapMore({ open: false, isSignedIn: true }));
+    view.rerender(wrapMore({ open: true, isSignedIn: true }));
+    expect(await screen.findByRole("link", { name: /My Series/i })).toBeTruthy();
+    expect(seriesFetches).toBe(3);
   });
 });

@@ -5,6 +5,7 @@ import {
   StatusChip,
   type StatusTone,
 } from "../../../components/ui";
+import { cx } from "../../../lib/cx";
 import { navigate } from "../../../lib/navigate";
 import {
   AreaGate,
@@ -77,10 +78,15 @@ function MySeriesBody() {
                       {s.termName ? `${s.termName} · ` : ""}
                       {FORMAT_LABEL[s.format] ?? s.format} · {WEEKDAYS[s.weekday - 1]} {s.startTime}
                     </p>
-                    <div className="bcq-my-series-actions">
+                    <div
+                      className={cx(
+                        "bcq-my-series-actions",
+                        s.accessMode === "restricted" && "bcq-my-series-actions--two",
+                      )}
+                    >
                       {s.accessMode === "restricted" ? (
                         <a
-                          className="bcq-btn bcq-btn--primary"
+                          className="bcq-btn bcq-btn--tonal"
                           href={invitedPath}
                           onClick={(e) => {
                             if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;

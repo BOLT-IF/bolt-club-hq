@@ -138,7 +138,14 @@ export function EventListPage() {
       const raw = window.sessionStorage.getItem("bcq:events-notice");
       if (!raw) return null;
       window.sessionStorage.removeItem("bcq:events-notice");
-      const parsed = JSON.parse(raw) as { message?: unknown } | null;
+      const parsed = JSON.parse(raw) as { message?: unknown; eventTitle?: unknown } | null;
+      const title =
+        typeof parsed?.eventTitle === "string" && parsed.eventTitle.trim().length > 0
+          ? parsed.eventTitle.trim()
+          : null;
+      if (title) {
+        return `You cancelled your booking for ${title} and no longer have access to that invite-only event.`;
+      }
       return typeof parsed?.message === "string" ? parsed.message : null;
     } catch {
       return null;

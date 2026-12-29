@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { apiFetch } from "../api/client";
 import { detectInstallContext } from "../components/install/platform";
@@ -21,13 +21,26 @@ export function MoreSheet({
 }) {
   const flags = useFeatureFlags();
   const { standalone } = detectInstallContext();
+  // Lifting isCaptain from /me into AppRoot/AppShell is deferred outside S15.2 Owns.
   const [hasCaptainSeries, setHasCaptainSeries] = useState(false);
+  const [prevSignedIn, setPrevSignedIn] = useState(isSignedIn);
+  const fetchedSessionRef = useRef(false);
+  if (prevSignedIn !== isSignedIn) {
+    setPrevSignedIn(isSignedIn);
+    if (!isSignedIn) {
+      setHasCaptainSeries(false);
+    }
+  }
   const items = visibleNavItems(moreMenu, flags, isAdmin, { standalone, isSignedIn });
   const mainItems = items.filter((item) => item.id !== "sign-out");
   const signOutItem = items.find((item) => item.id === "sign-out");
 
   useEffect(() => {
-    if (!open || !isSignedIn || isAdmin || !flags.events) return;
+    if (!isSignedIn) {
+      fetchedSessionRef.current = false;
+      return;
+    }
+    if (!open || isAdmin || !flags.events || fetchedSessionRef.current) return;
     const ctrl = new AbortController();
     apiFetch<{ series?: unknown[] }>("/series", {
       signal: ctrl.signal,
@@ -35,13 +48,12 @@ export function MoreSheet({
     })
       .then((res) => {
         if (!ctrl.signal.aborted) {
+          fetchedSessionRef.current = true;
           setHasCaptainSeries(Array.isArray(res.series) && res.series.length > 0);
         }
       })
       .catch(() => {
-        if (!ctrl.signal.aborted) {
-          setHasCaptainSeries(false);
-        }
+        // Preserve last known value on transient errors; allow retry on next open.
       });
     return () => {
       ctrl.abort();

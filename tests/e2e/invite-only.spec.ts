@@ -334,7 +334,7 @@ test.describe("S15.2 Invite-Only series & single-event participation (B02, B03)"
     await expect(eveRow).toContainText("This Event Only");
     await eveRow.click();
     await expect(page.getByText(/Not on Invited Players/i)).toBeVisible();
-    await page.getByRole("button", { name: "Add for This Event Only" }).click();
+    await page.getByRole("button", { name: "Add for Event" }).click();
     await expect(page.getByText("EventOnly Eve")).toBeVisible();
 
     // 3. Event-only participant cancels booking -> sees last-access warning -> lands on Events with History link.
@@ -348,6 +348,7 @@ test.describe("S15.2 Invite-Only series & single-event participation (B02, B03)"
     await expect(page).toHaveURL(/\/events$/);
     const notice = page.getByRole("status").filter({ hasText: /invite-only/i });
     await expect(notice).toBeVisible();
+    await expect(notice).toContainText("Invite-Only Thursday");
     await expect(notice.getByRole("link", { name: /Attendance History/i })).toHaveAttribute(
       "href",
       "/history",

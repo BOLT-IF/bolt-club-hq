@@ -1462,7 +1462,13 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
         }
         description={cancelDialogDescription}
         cancelLabel={guestCancelTarget ? "Keep Guest" : "Keep RSVP"}
-        confirmLabel={confirmMode === "decline" ? "Confirm Decline" : "Confirm Cancel"}
+        confirmLabel={
+          confirmMode === "decline"
+            ? "Confirm Decline"
+            : confirmMode === "leave_waitlist"
+              ? "Leave Waitlist"
+              : "Confirm Cancel"
+        }
         destructive={confirmMode !== "leave_waitlist" && !inFreeCancelWindow}
         onCancel={() => {
           setConfirmCancel(false);

@@ -416,18 +416,20 @@ function SeriesDetail() {
                 onChanged={load.reload}
               />
 
-              <SeriesFormSheet
-                key={JSON.stringify(series)}
-                open={editOpen}
-                title="Edit Series Details"
-                initial={series}
-                canEditAdminFields={isAdminSeries}
-                submitLabel="Save Changes"
-                onClose={() => {
-                  setEditOpen(false);
-                }}
-                onSubmit={save}
-              />
+              {editOpen ? (
+                <SeriesFormSheet
+                  key={series.id}
+                  open
+                  title="Edit Series Details"
+                  initial={series}
+                  canEditAdminFields={isAdminSeries}
+                  submitLabel="Save Changes"
+                  onClose={() => {
+                    setEditOpen(false);
+                  }}
+                  onSubmit={save}
+                />
+              ) : null}
 
               <ConfirmDialog
                 open={blocked !== null}

@@ -557,14 +557,24 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
 
     fireEvent.click(outsiderBtn);
     expect(await screen.findByText(/Not on Invited Players/i)).toBeTruthy();
-    const confirmBtn = screen.getByRole("button", { name: "Add for This Event Only" });
+    const confirmBtn = screen.getByRole("button", { name: "Add for Event" });
     fireEvent.click(confirmBtn);
 
     await waitFor(() => {
       const prev = calls.find((c) => c.path === "/events/evt_rest/roster/add/preview");
       expect(prev?.body).toMatchObject({ memberId: "m_out", singleEventAccess: true });
       const add = calls.find((c) => c.path === "/events/evt_rest/roster/add");
-      expect(add?.body).toMatchObject({ memberId: "m_out", singleEventAccess: true });
+      expect(add?.body).toMatchObject({
+        memberId: "m_out",
+        singleEventAccess: true,
+        expected: {
+          chargeSek: 0,
+          finalCapacity: 8,
+          displacedOfferCount: 0,
+          displacedSeatIds: [],
+          currentConfirmed: 0,
+        },
+      });
     });
   });
 });

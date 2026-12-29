@@ -169,9 +169,9 @@ function TermDetail() {
                 </ul>
               )}
 
-              {term.status === "closed" ? null : (
+              {term.status === "closed" || !addOpen ? null : (
                 <SeriesFormSheet
-                  open={addOpen}
+                  open
                   title="Add Series"
                   submitLabel="Add Series"
                   eligibleCandidates={candidates.data?.members ?? []}

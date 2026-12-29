@@ -563,7 +563,7 @@ describe("OrganizerToolsHub & integrated AttendeesPanel roster controls", () => 
         if (path === "/events/evt_1/attendees") {
           attendeesCalls++;
           if (attendeesCalls === 1) {
-            return new Promise((_resolve, reject) => {
+            return new Promise<Response>((_resolve, reject) => {
               rejectFirst = reject;
             });
           }

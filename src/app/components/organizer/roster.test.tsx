@@ -1168,7 +1168,9 @@ describe("S16.2 AddPlayerSheet (Member/Guest tabs, full 8/8 bump, closedTerm, st
 
     fireEvent.click(await screen.findByRole("button", { name: /Ashok Rao/i }));
     fireEvent.change(screen.getByLabelText("Search payers"), { target: { value: "Beatrice" } });
-    expect(screen.getByText(/Selected payer: Ashok Rao/i)).toBeTruthy();
+    expect(document.querySelector("[data-selected-payer='true']")?.textContent).toBe(
+      "Selected payer: Ashok Rao",
+    );
 
     fireEvent.keyDown(guestTab, { key: "ArrowLeft" });
     expect(screen.getByRole("tab", { name: "Member" }).getAttribute("aria-selected")).toBe("true");

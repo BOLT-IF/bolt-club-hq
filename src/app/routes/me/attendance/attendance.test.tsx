@@ -485,6 +485,8 @@ describe("AttendanceHistoryPage (/history, S8.2)", () => {
     await screen.findByText("Restricted Member Session");
     expect(screen.getByText("Event roster is restricted")).toBeTruthy();
     expect(screen.queryByText(/Guest billing record/i)).toBeNull();
-    expect(scrollIntoViewMock).toHaveBeenCalledWith({ block: "nearest" });
+    await waitFor(() => {
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({ block: "nearest" });
+    });
   });
 });

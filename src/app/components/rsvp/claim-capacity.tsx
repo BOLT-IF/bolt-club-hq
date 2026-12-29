@@ -264,7 +264,7 @@ export function CapacityPanel({ event, viewer }: SlotProps) {
                 </div>
               ) : null}
             </dl>
-            {preview.bumpedSeats.length > 0 ? (
+            {!preview.blockedByIndependentGuests && preview.bumpedSeats.length > 0 ? (
               <>
                 <p className="bcq-rsvp__hint">Moved to waitlist:</p>
                 <ul className="bcq-roster-list">
@@ -287,7 +287,7 @@ export function CapacityPanel({ event, viewer }: SlotProps) {
           {preview.blockedByIndependentGuests ? (
             <div className="bcq-roster-card bcq-roster-card--amber" role="alert">
               <p className="bcq-roster-card__title">
-                Remove independent guests before reducing capacity below{" "}
+                Remove independent guests from Attendees before reducing capacity below{" "}
                 {preview.independentGuestCount ?? 1}.
               </p>
             </div>

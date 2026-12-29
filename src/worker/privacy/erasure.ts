@@ -221,40 +221,57 @@ export async function eraseMember(
         await tx.delete(notification).where(eq(notification.memberId, targetId));
       }
 
-      const addGuestActorAudits = await tx
-        .select({ entityId: auditLog.entityId, after: auditLog.after })
-        .from(auditLog)
-        .where(and(eq(auditLog.actorId, targetId), eq(auditLog.action, "event.roster_add_guest")));
-      const addGuestNotifyKeys: string[] = [];
-      for (const row of addGuestActorAudits) {
-        if (!row.after) continue;
-        try {
-          const parsed = JSON.parse(row.after) as { guestId?: unknown };
-          if (typeof parsed.guestId === "string" && parsed.guestId.length > 0) {
-            addGuestNotifyKeys.push(`org-add-guest-notify:${row.entityId}:${parsed.guestId}`);
-          }
-        } catch {
-          // ignore non-JSON
-        }
-      }
-      if (addGuestNotifyKeys.length > 0 && before.displayName.length > 0) {
-        const targetNotifs = await tx
-          .select({ id: notification.id, body: notification.body })
+      if (before.displayName.length > 0) {
+        const scrubContactListSuffix = (
+          body: string,
+          targetName: string,
+          replacement: string,
+          suffixes: readonly string[],
+        ): string => {
+          const contactIdx = body.lastIndexOf("Contact ");
+          if (contactIdx === -1) return body;
+          const afterContact = body.slice(contactIdx + "Contact ".length);
+          const matchedSuffix = suffixes.find((s) => afterContact.endsWith(s));
+          if (!matchedSuffix) return body;
+          const namesPart = afterContact.slice(0, afterContact.length - matchedSuffix.length);
+          const nextNames = namesPart
+            .split(", ")
+            .map((part) => (part === targetName ? replacement : part))
+            .join(", ");
+          if (nextNames === namesPart) return body;
+          return `${body.slice(0, contactIdx + "Contact ".length)}${nextNames}${matchedSuffix}`;
+        };
+
+        const contactNotifs = await tx
+          .select({
+            id: notification.id,
+            body: notification.body,
+            idempotencyKey: notification.idempotencyKey,
+          })
           .from(notification)
-          .where(inArray(notification.idempotencyKey, addGuestNotifyKeys));
-        const actorPrefix = `${before.displayName} added guest `;
-        for (const n of targetNotifs) {
-          let nextBody = n.body.startsWith(actorPrefix)
-            ? `${formerName} added guest ${n.body.slice(actorPrefix.length)}`
-            : n.body;
-          nextBody = nextBody.replace(
-            /(Contact )([^.]+?)( if this needs correction\.)$/,
-            (_match, pre: string, names: string, post: string) =>
-              `${pre}${names
-                .split(", ")
-                .map((part) => (part === before.displayName ? formerName : part))
-                .join(", ")}${post}`,
+          .where(
+            or(
+              like(notification.idempotencyKey, "org-add-guest-notify:%"),
+              like(notification.idempotencyKey, "event-change-notify:%"),
+            ),
           );
+        const actorPrefix = `${before.displayName} added guest `;
+        for (const n of contactNotifs) {
+          let nextBody = n.body;
+          if (n.idempotencyKey.startsWith("org-add-guest-notify:")) {
+            if (nextBody.startsWith(actorPrefix)) {
+              nextBody = `${formerName} added guest ${nextBody.slice(actorPrefix.length)}`;
+            }
+            nextBody = scrubContactListSuffix(nextBody, before.displayName, formerName, [
+              " if this needs correction.",
+            ]);
+          } else {
+            nextBody = scrubContactListSuffix(nextBody, before.displayName, formerName, [
+              " to cancel your guest or if you need help.",
+              " if you need help.",
+              " to cancel.",
+            ]);
+          }
           if (nextBody !== n.body) {
             await tx.update(notification).set({ body: nextBody }).where(eq(notification.id, n.id));
           }

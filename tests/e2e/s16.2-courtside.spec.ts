@@ -635,7 +635,7 @@ test("Gate C: admin Restore Capacity (9 → 8) toggle in RosterRemoveSheet for i
 
   await restoreSwitch.click();
   await expect(restoreSwitch).toBeChecked();
-  await expect(page.getByText("9 → 8")).toBeVisible();
+  await expect(page.getByText("9 → 8", { exact: true })).toBeVisible();
   await restoreSwitch.scrollIntoViewIfNeeded();
   await expectDialogTouchTargets(page, "restore-capacity-375");
   await expectCleanA11yAndNoOverflow(page, "restore-capacity-375");
@@ -660,7 +660,7 @@ test("Gate C: admin Restore Capacity (9 → 8) toggle in RosterRemoveSheet for i
     await page.getByRole("button", { name: /Remove Guest of Ashok/i }).click();
     await page.getByRole("button", { name: /Admin Correction/i }).click();
     await page.getByRole("switch", { name: /Restore Capacity \(9 → 8\)/i }).click();
-    await expect(page.getByText("9 → 8")).toBeVisible();
+    await expect(page.getByText("9 → 8", { exact: true })).toBeVisible();
     await expectCleanA11yAndNoOverflow(page, "restore-capacity-1280");
     await maybeShot(page, "gate-c-restore-capacity-on-1280.png", isDesktopProject);
   }

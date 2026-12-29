@@ -86,6 +86,7 @@ function explainEventWhy(input: {
   guests: readonly MemberAttendanceGuest[];
   ledgerEntries: readonly MemberAttendanceLedgerEntry[];
   netChargedSek: number;
+  guestNetChargedSek?: number;
 }): string {
   const {
     eventStatus,
@@ -98,6 +99,7 @@ function explainEventWhy(input: {
     guests,
     ledgerEntries,
     netChargedSek,
+    guestNetChargedSek = 0,
   } = input;
   if (eventStatus === "cancelled") {
     return ledgerEntries.length > 0 && netChargedSek === 0
@@ -181,12 +183,21 @@ function explainEventWhy(input: {
     return `Late-cancelled, spot not refilled — ${String(adhocFee)} kr charge stands.`;
   }
   if (r.status === "cancelled") {
+    if (netChargedSek === 0 && guestNetChargedSek > 0) {
+      return `Your spot cancelled — guest charge (${String(guestNetChargedSek)} kr) stands.`;
+    }
     return ledgerEntries.some((e) => e.kind === "reversal")
       ? "Cancelled within free-cancel window — charge reversed."
       : "Cancelled in time — no charge.";
   }
   if (r.status === "declined") {
+    if (netChargedSek === 0 && guestNetChargedSek > 0) {
+      return `Not going — guest charge (${String(guestNetChargedSek)} kr) stands.`;
+    }
     return "Not going — no charge.";
+  }
+  if (netChargedSek === 0 && guestNetChargedSek > 0) {
+    return `Not confirmed (${r.status}) — guest charge (${String(guestNetChargedSek)} kr) stands.`;
   }
   return `Not confirmed (${r.status}) — no charge.`;
 }
@@ -338,6 +349,7 @@ export async function loadMemberAttendanceHistory(
         guests,
         ledgerEntries: r ? entries.filter((e) => e.guestId === null) : entries,
         netChargedSek: r ? memberNetChargedSek : netChargedSek,
+        guestNetChargedSek: netChargedSek - memberNetChargedSek,
       }),
     };
   });

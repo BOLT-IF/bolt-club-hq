@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, notExists, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, notExists } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { auditLog, guest, ledgerEntry, member, rsvp, series, term } from "../../../db/schema";
@@ -872,33 +872,33 @@ export async function isCapacityRestoreAttributableAndSafe(
     })
     .from(auditLog)
     .where(and(eq(auditLog.entity, "event"), eq(auditLog.entityId, e.id)))
-    .orderBy(desc(auditLog.at), sql`ctid DESC`);
+    .orderBy(desc(auditLog.at), desc(auditLog.id));
 
-  let addIndex = -1;
+  let addRow: (typeof rows)[number] | null = null;
   let addAfter: Record<string, unknown> | null = null;
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    if (!row || row.action !== "event.roster_add_guest") continue;
+  for (const row of rows) {
+    if (row.action !== "event.roster_add_guest") continue;
     const parsed = parseAuditJson(row.after);
     if (parsed?.guestId === targetGuest.id) {
-      addIndex = i;
+      addRow = row;
       addAfter = parsed;
       break;
     }
   }
 
-  if (addIndex === -1 || !addAfter) return false;
+  if (!addRow || !addAfter) return false;
   if (addAfter.bumpCapacity !== true || addAfter.capacityAfter !== e.capacity) {
     return false;
   }
 
-  for (let i = 0; i < addIndex; i++) {
-    const newer = rows[i];
-    if (!newer || !CAPACITY_MUTATING_AUDIT_ACTIONS.has(newer.action)) continue;
-    if (newer.action === "event.capacity") return false;
-    const newerAfter = parseAuditJson(newer.after);
-    const newerBefore = parseAuditJson(newer.before);
-    if (newer.action === "event.occurrence_update") {
+  const addAtMs = addRow.at.getTime();
+  for (const other of rows) {
+    if (other.id === addRow.id || other.at.getTime() < addAtMs) continue;
+    if (!CAPACITY_MUTATING_AUDIT_ACTIONS.has(other.action)) continue;
+    if (other.action === "event.capacity") return false;
+    const newerAfter = parseAuditJson(other.after);
+    const newerBefore = parseAuditJson(other.before);
+    if (other.action === "event.occurrence_update") {
       if (
         typeof newerAfter?.capacity === "number" &&
         typeof newerBefore?.capacity === "number" &&
@@ -1277,19 +1277,13 @@ export async function hydrateRemoveActionResponse(
 ): Promise<Record<string, unknown>> {
   const snap = responseJson as StoredRemoveSnapshot;
   const view = snap.rsvp ? await hydrateStoredRsvpView(tx, snap.rsvp) : null;
-  let hydratedGuest: { id: string; name: string; status: RsvpStatus; offerId?: string } | undefined;
-  if (snap.guest) {
-    const [gRow] = await tx
-      .select({ name: guest.name })
-      .from(guest)
-      .where(eq(guest.id, snap.guest.id));
-    hydratedGuest = {
-      id: snap.guest.id,
-      name: gRow?.name ?? "Guest",
-      status: snap.guest.status,
-      ...(snap.guest.offerId ? { offerId: snap.guest.offerId } : {}),
-    };
-  }
+  const hydratedGuest = snap.guest
+    ? {
+        id: snap.guest.id,
+        status: snap.guest.status,
+        ...(snap.guest.offerId ? { offerId: snap.guest.offerId } : {}),
+      }
+    : undefined;
   return {
     rsvp: view,
     ...(hydratedGuest ? { guest: hydratedGuest } : {}),

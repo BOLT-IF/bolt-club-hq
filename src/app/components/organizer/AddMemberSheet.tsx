@@ -17,7 +17,6 @@ import "./roster.css";
 interface MemberOption {
   readonly id: string;
   readonly displayName: string;
-  readonly rosterName?: string | null;
 }
 
 export interface AddMemberSheetProps {
@@ -26,6 +25,9 @@ export interface AddMemberSheetProps {
   readonly attendees: readonly EventAttendeeView[];
   readonly confirmedSpots: number;
   readonly capacity: number;
+  readonly attendeesLoading?: boolean;
+  readonly attendeesError?: string | null;
+  readonly onRetryAttendees?: () => void;
   readonly onClose: () => void;
   readonly onAdded?: (displayName: string) => void;
 }
@@ -101,12 +103,51 @@ function errorMessage(err: unknown, fallback = "Could not add player. Please try
   return fallback;
 }
 
+function WaitlistOverrideCard({
+  subject,
+  displacedOfferCount,
+  displacedSeats,
+  eligibleQueueCount,
+}: {
+  readonly subject: "player" | "guest";
+  readonly displacedOfferCount: number;
+  readonly displacedSeats: ReadonlyArray<{ readonly seatId: string; readonly displayName: string }>;
+  readonly eligibleQueueCount: number;
+}) {
+  return (
+    <div className="bcq-roster-card bcq-roster-card--amber" role="status">
+      <p className="bcq-roster-card__title">Waitlist Override</p>
+      {displacedSeats.length > 0 ? (
+        <>
+          <p className="bcq-rsvp__hint">
+            Adding this {subject} fills the remaining spot and withdraws {displacedOfferCount}{" "}
+            {displacedOfferCount === 1 ? "offer" : "offers"}:
+          </p>
+          <ul className="bcq-roster-list">
+            {displacedSeats.map((s) => (
+              <li key={s.seatId}>{s.displayName}</li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p className="bcq-rsvp__hint">
+          This {subject} is being added ahead of {eligibleQueueCount} waiting{" "}
+          {eligibleQueueCount === 1 ? "seat" : "seats"}. Open offers stay active while spots remain.
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function AddPlayerSheet({
   open,
   event,
   attendees,
   confirmedSpots,
   capacity,
+  attendeesLoading = false,
+  attendeesError = null,
+  onRetryAttendees,
   onClose,
   onAdded,
 }: AddPlayerSheetProps) {
@@ -233,7 +274,14 @@ export function AddPlayerSheet({
       });
   }, [members, confirmedIds, payerQuery]);
 
+  const selectedPayer = useMemo(
+    () => members.find((m) => m.id === selectedPayerId) ?? null,
+    [members, selectedPayerId],
+  );
+
   const busyAny = addingId !== null || previewingId !== null || previewingGuest || addingGuest;
+  const effectiveLoading = loading || attendeesLoading;
+  const effectiveAttendeesError = !attendeesLoading ? attendeesError : null;
 
   const handleSelectMember = async (m: MemberOption) => {
     if (busyAny) return;
@@ -518,6 +566,19 @@ export function AddPlayerSheet({
     </Button>
   );
 
+  const switchMode = (next: "member" | "guest") => {
+    setMode(next);
+    setError(null);
+    setStaleNotice(null);
+  };
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const next = effectiveMode === "member" ? "guest" : "member";
+    switchMode(next);
+  };
+
   return (
     <BottomSheet
       open={open}
@@ -539,10 +600,9 @@ export function AddPlayerSheet({
               }
               disabled={busyAny}
               onClick={() => {
-                setMode("member");
-                setError(null);
-                setStaleNotice(null);
+                switchMode("member");
               }}
+              onKeyDown={handleTabKeyDown}
             >
               Member
             </button>
@@ -555,10 +615,9 @@ export function AddPlayerSheet({
               }
               disabled={busyAny}
               onClick={() => {
-                setMode("guest");
-                setError(null);
-                setStaleNotice(null);
+                switchMode("guest");
               }}
+              onKeyDown={handleTabKeyDown}
             >
               Guest
             </button>
@@ -655,29 +714,12 @@ export function AddPlayerSheet({
             ) : null}
 
             {memberPreview.requiresOverride ? (
-              <div className="bcq-roster-card bcq-roster-card--amber" role="status">
-                <p className="bcq-roster-card__title">Waitlist Override</p>
-                {memberPreview.displacedSeats.length > 0 ? (
-                  <>
-                    <p className="bcq-rsvp__hint">
-                      Adding this player fills the remaining spot and withdraws{" "}
-                      {memberPreview.displacedOfferCount}{" "}
-                      {memberPreview.displacedOfferCount === 1 ? "offer" : "offers"}:
-                    </p>
-                    <ul className="bcq-roster-list">
-                      {memberPreview.displacedSeats.map((s) => (
-                        <li key={s.seatId}>{s.displayName}</li>
-                      ))}
-                    </ul>
-                  </>
-                ) : (
-                  <p className="bcq-rsvp__hint">
-                    This player is being added ahead of {memberPreview.eligibleQueueCount} waiting{" "}
-                    {memberPreview.eligibleQueueCount === 1 ? "seat" : "seats"}. Open offers stay
-                    active while spots remain.
-                  </p>
-                )}
-              </div>
+              <WaitlistOverrideCard
+                subject="player"
+                displacedOfferCount={memberPreview.displacedOfferCount}
+                displacedSeats={memberPreview.displacedSeats}
+                eligibleQueueCount={memberPreview.eligibleQueueCount}
+              />
             ) : null}
           </div>
         ) : guestPreview ? (
@@ -723,29 +765,12 @@ export function AddPlayerSheet({
             </div>
 
             {guestPreview.requiresOverride || guestPreview.displacedOfferCount > 0 ? (
-              <div className="bcq-roster-card bcq-roster-card--amber" role="status">
-                <p className="bcq-roster-card__title">Waitlist Override</p>
-                {guestPreview.displacedSeats.length > 0 ? (
-                  <>
-                    <p className="bcq-rsvp__hint">
-                      Adding this guest fills the remaining spot and withdraws{" "}
-                      {guestPreview.displacedOfferCount}{" "}
-                      {guestPreview.displacedOfferCount === 1 ? "offer" : "offers"}:
-                    </p>
-                    <ul className="bcq-roster-list">
-                      {guestPreview.displacedSeats.map((s) => (
-                        <li key={s.seatId}>{s.displayName}</li>
-                      ))}
-                    </ul>
-                  </>
-                ) : (
-                  <p className="bcq-rsvp__hint">
-                    This guest is being added ahead of {guestPreview.eligibleQueueCount} waiting{" "}
-                    {guestPreview.eligibleQueueCount === 1 ? "seat" : "seats"}. Open offers stay
-                    active while spots remain.
-                  </p>
-                )}
-              </div>
+              <WaitlistOverrideCard
+                subject="guest"
+                displacedOfferCount={guestPreview.displacedOfferCount}
+                displacedSeats={guestPreview.displacedSeats}
+                eligibleQueueCount={guestPreview.eligibleQueueCount}
+              />
             ) : null}
           </div>
         ) : effectiveMode === "guest" ? (
@@ -781,6 +806,11 @@ export function AddPlayerSheet({
 
             <div className="bcq-add-field">
               <span className="bcq-add-field__label">Payer</span>
+              {selectedPayer ? (
+                <p className="bcq-add-field__hint" data-selected-payer="true">
+                  Selected payer: <strong>{selectedPayer.displayName}</strong>
+                </p>
+              ) : null}
               <div className="bcq-add-sheet__search">
                 <span className="bcq-add-sheet__search-icon">
                   <SearchIcon size={16} />
@@ -797,8 +827,19 @@ export function AddPlayerSheet({
                 />
               </div>
 
-              {loading ? (
-                <p className="bcq-rsvp__hint">Loading active members…</p>
+              {effectiveAttendeesError ? (
+                <div className="bcq-roster-card bcq-roster-card--amber" role="alert">
+                  <p className="bcq-roster-card__title">{effectiveAttendeesError}</p>
+                  {onRetryAttendees ? (
+                    <Button variant="tonal" onClick={onRetryAttendees}>
+                      Retry
+                    </Button>
+                  ) : null}
+                </div>
+              ) : effectiveLoading ? (
+                <p className="bcq-rsvp__hint">
+                  {attendeesLoading ? "Loading roster…" : "Loading active members…"}
+                </p>
               ) : loadError ? (
                 <p role="alert" className="bcq-rsvp__error">
                   Couldn&apos;t load member list. Please try again.
@@ -905,8 +946,19 @@ export function AddPlayerSheet({
               </p>
             ) : null}
 
-            {loading ? (
-              <p className="bcq-rsvp__hint">Loading active members…</p>
+            {effectiveAttendeesError ? (
+              <div className="bcq-roster-card bcq-roster-card--amber" role="alert">
+                <p className="bcq-roster-card__title">{effectiveAttendeesError}</p>
+                {onRetryAttendees ? (
+                  <Button variant="tonal" onClick={onRetryAttendees}>
+                    Retry
+                  </Button>
+                ) : null}
+              </div>
+            ) : effectiveLoading ? (
+              <p className="bcq-rsvp__hint">
+                {attendeesLoading ? "Loading roster…" : "Loading active members…"}
+              </p>
             ) : loadError ? (
               <p role="alert" className="bcq-rsvp__error">
                 Couldn&apos;t load member list. Please try again.

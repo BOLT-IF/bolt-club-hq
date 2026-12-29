@@ -57,6 +57,7 @@ export function RosterRemoveSheet({
   const [reason, setReason] = useState<RosterRemoveReason>(
     completedOrEnded ? "admin_correction" : "player_cancelled",
   );
+  const [restoreCapacity, setRestoreCapacity] = useState(false);
   const [note, setNote] = useState("");
   const [preview, setPreview] = useState<RemoveMemberPreview | null>(null);
   const [loading, setLoading] = useState(open && target !== null);
@@ -65,23 +66,29 @@ export function RosterRemoveSheet({
   const [error, setError] = useState<string | null>(null);
   const keyRef = useRef(newIdempotencyKey());
   const seqRef = useRef(0);
+  const restoreLabelId = `${target?.guestId ?? target?.memberId ?? "remove"}-restore-label`;
+  const restoreSubId = `${target?.guestId ?? target?.memberId ?? "remove"}-restore-sub`;
 
-  const loadPreview = async (nextReason?: RosterRemoveReason) => {
+  const loadPreview = async (nextReason?: RosterRemoveReason, nextRestoreCapacity?: boolean) => {
     if (!target) return;
     const seq = ++seqRef.current;
     setLoading(true);
     setError(null);
     setStaleNotice(null);
+    const shouldSendRestore =
+      nextReason === "admin_correction" && nextRestoreCapacity !== undefined;
     try {
       const next = await previewRosterRemove(event.id, {
         memberId: target.memberId,
         ...(target.guestId !== undefined ? { guestId: target.guestId } : {}),
         ...(nextReason !== undefined ? { reason: nextReason } : {}),
+        ...(shouldSendRestore ? { restoreCapacity: nextRestoreCapacity } : {}),
       });
       if (seqRef.current !== seq) return;
       keyRef.current = newIdempotencyKey();
       setPreview(next);
       setReason(next.reason);
+      if (!next.canRestoreCapacity) setRestoreCapacity(false);
     } catch (err) {
       if (seqRef.current !== seq) return;
       setError(errorText(err));
@@ -104,6 +111,7 @@ export function RosterRemoveSheet({
         keyRef.current = newIdempotencyKey();
         setPreview(next);
         setReason(next.reason);
+        setRestoreCapacity(false);
         setError(null);
         setStaleNotice(null);
         setLoading(false);
@@ -121,7 +129,14 @@ export function RosterRemoveSheet({
   const selectReason = (next: RosterRemoveReason) => {
     if (submitting || next === reason) return;
     setReason(next);
-    void loadPreview(next);
+    if (next !== "admin_correction") setRestoreCapacity(false);
+    void loadPreview(next, next === "admin_correction" ? false : undefined);
+  };
+
+  const toggleRestoreCapacity = (next: boolean) => {
+    if (submitting) return;
+    setRestoreCapacity(next);
+    void loadPreview("admin_correction", next);
   };
 
   const handleConfirm = async () => {
@@ -144,6 +159,9 @@ export function RosterRemoveSheet({
           ...(target.guestId !== undefined ? { guestId: target.guestId } : {}),
           reason: preview.reason,
           ...(isCorrection ? { note: note.trim() } : {}),
+          ...(isCorrection && preview.canRestoreCapacity && restoreCapacity
+            ? { restoreCapacity: true }
+            : {}),
           expected: preview.expected,
         },
         idempotencyKey: keyRef.current,
@@ -160,6 +178,7 @@ export function RosterRemoveSheet({
           if (body.preview) {
             setPreview(body.preview);
             setReason(body.preview.reason);
+            if (!body.preview.canRestoreCapacity) setRestoreCapacity(false);
           }
           setStaleNotice("The roster changed. Review the updated details before confirming.");
           return;
@@ -308,9 +327,39 @@ export function RosterRemoveSheet({
                     >
                       <span className="bcq-roster-choice__title">Admin Correction</span>
                       <span className="bcq-roster-choice__sub">
-                        Reverses only a mistaken entry charge while preserving event capacity.
+                        {preview.canRestoreCapacity
+                          ? "Reverses a mistaken entry charge. Optionally restores the added spot."
+                          : "Reverses only a mistaken entry charge while preserving event capacity."}
                       </span>
                     </button>
+                    {isCorrection && preview.canRestoreCapacity ? (
+                      <div className="bcq-add-switch-card">
+                        <label className="bcq-add-switch-row">
+                          <span className="bcq-add-switch-row__text">
+                            <span id={restoreLabelId} className="bcq-add-switch-row__label">
+                              Restore Capacity ({preview.capacityBefore} →{" "}
+                              {preview.capacityBefore - 1})
+                            </span>
+                            <span id={restoreSubId} className="bcq-add-switch-row__sub">
+                              Returns capacity to before this mistaken guest entry.
+                            </span>
+                          </span>
+                          <input
+                            type="checkbox"
+                            role="switch"
+                            aria-checked={restoreCapacity}
+                            aria-labelledby={restoreLabelId}
+                            aria-describedby={restoreSubId}
+                            className="bcq-switch"
+                            checked={restoreCapacity}
+                            disabled={submitting || loading}
+                            onChange={(e) => {
+                              toggleRestoreCapacity(e.target.checked);
+                            }}
+                          />
+                        </label>
+                      </div>
+                    ) : null}
                     {isCorrection ? (
                       <label className="bcq-roster-note">
                         <span className="bcq-roster-note__label">Correction Note</span>

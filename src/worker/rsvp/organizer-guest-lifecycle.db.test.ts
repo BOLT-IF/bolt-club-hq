@@ -1037,7 +1037,6 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
   });
 
   it("Gate C: GDPR erasure scrubs erased captain displayName (including period) from org-add-guest and event-change contact lists", async () => {
-    configureClerkErase(async () => {});
     const admin = await makeMember(t.db, { role: "admin", displayName: "Admin Ann" });
     const captainA = await makeMember(t.db, { displayName: "Captain Aaron" });
     const captainB = await makeMember(t.db, { displayName: "Dr. Alice" });
@@ -1088,7 +1087,7 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
       .where(like(notification.idempotencyKey, `org-add-guest-notify:${ev.id}:%`));
     expect(addGuestNotifs).toHaveLength(1);
     expect(addGuestNotifs[0]?.body).not.toContain("Dr. Alice");
-    expect(addGuestNotifs[0]?.body).toContain(formerMemberName());
+    expect(addGuestNotifs[0]?.body).toContain(formerMemberName(captainB.id));
     expect(addGuestNotifs[0]?.body).toContain("Captain Aaron");
     expect(addGuestNotifs[0]?.body).toContain("Guest Gina");
 
@@ -1099,7 +1098,7 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
     expect(changeNotifs.length).toBeGreaterThanOrEqual(2);
     for (const n of changeNotifs) {
       expect(n.body).not.toContain("Dr. Alice");
-      expect(n.body).toContain(formerMemberName());
+      expect(n.body).toContain(formerMemberName(captainB.id));
       expect(n.body).toContain("Captain Aaron");
     }
   });
@@ -1126,7 +1125,12 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
     expect(prevRes.status).toBe(200);
     const preview = (await prevRes.json<AddGuestPreviewDto>()).preview;
 
-    const adminActor = { id: admin.id, role: "admin" as const, status: "active" as const, seriesIds: [] };
+    const adminActor = {
+      id: admin.id,
+      role: "admin" as const,
+      status: "active" as const,
+      seriesIds: [],
+    };
 
     // 1. Concurrent erasure holds member FOR UPDATE while organizerAddGuest runs.
     let pendingAddGuest!: ReturnType<typeof organizerAddGuest>;
@@ -1239,7 +1243,7 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
       {
         kind: "admin_oneoff",
         title: "Legacy Oneoff",
-        format: "Doubles",
+        format: "Mixed Doubles",
         startsAt: new Date(T_STARTS),
         endsAt: new Date(T_ENDS),
         location: "Hall L",
@@ -1295,7 +1299,6 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
   });
 
   it("Gate C: isCapacityRestoreAttributableAndSafe is immune to MVCC ctid shifts from erasure at the same timestamp", async () => {
-    configureClerkErase(async () => {});
     const admin = await makeMember(t.db, { role: "admin" });
     const captain = await makeMember(t.db, { displayName: "Temp Captain" });
     const payer = await makeMember(t.db, { displayName: "Payer" });
@@ -1332,7 +1335,6 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
       before: JSON.stringify({ capacity: 2 }),
       after: JSON.stringify({ capacity: 2 }),
       at: new Date(T_ADD),
-      idempotencyKey: "cap-same-ts-1",
     });
 
     // Erase captain so the earlier event.roster_add_guest row is updated in place (getting a higher ctid!).

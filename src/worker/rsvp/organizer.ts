@@ -615,13 +615,21 @@ export async function organizerAddMember(
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
 
   return db.transaction(async (tx) => {
+    // Lock target member FOR SHARE before event lock so concurrent erasure/deactivation serializes cleanly
+    // (consistent with members/routes.ts: member -> series -> event).
+    const [target] = await tx
+      .select()
+      .from(member)
+      .where(eq(member.id, input.memberId))
+      .for("share");
+
     const locked = await lockEventForOrganizer(tx, input.eventId, input.actor);
     if (!locked.ok) return locked;
     const e = locked.event;
     const isV2 = resolveEventBookingPolicy(e) === "v2";
     const wantsBump = input.bumpCapacity === true;
     // Check durable replay before read-only check so lost responses recover after endsAt + 7d.
-    if (isV2 || wantsBump) {
+    if (isV2 || wantsBump || input.bookingAction) {
       const replayed = await replayAddAction(tx, input.bookingAction);
       if (replayed) return replayed;
     }
@@ -633,7 +641,6 @@ export async function organizerAddMember(
       return { ok: false, error: "event_not_settled" } as const;
     }
 
-    const [target] = await tx.select().from(member).where(eq(member.id, input.memberId));
     if (!target) return { ok: false, error: "member_not_found" } as const;
     if (target.status !== "active") return { ok: false, error: "member_inactive" } as const;
 
@@ -906,7 +913,7 @@ export async function organizerAddMember(
     }
 
     const view = toRsvpView(saved, currentGuests);
-    if (shouldStoreBookingAction && input.bookingAction) {
+    if (input.bookingAction) {
       await recordBookingAction(tx, clock, {
         ...input.bookingAction,
         statusCode: 200,
@@ -922,7 +929,7 @@ export async function organizerAddMember(
     return {
       ok: true,
       ...(isV2 ? { isV2: true, chargedSek } : {}),
-      ...(shouldStoreBookingAction ? { skipIdempotencyStore: true } : {}),
+      ...(input.bookingAction || shouldStoreBookingAction ? { skipIdempotencyStore: true } : {}),
       ...(requiresCapacityBump ? { capacityBefore, capacityAfter: updatedEvent.capacity } : {}),
       rsvp: view,
     } as const;
@@ -1004,6 +1011,14 @@ export async function organizerAddGuest(
   await closeDueEvents(db, clock, { targetEventId: input.eventId });
 
   return db.transaction(async (tx) => {
+    // Lock payer member FOR SHARE before event lock so concurrent erasure/deactivation serializes cleanly
+    // (consistent with members/routes.ts: member -> series -> event).
+    const [payer] = await tx
+      .select()
+      .from(member)
+      .where(eq(member.id, input.hostMemberId))
+      .for("share");
+
     const locked = await lockEventForOrganizer(tx, input.eventId, input.actor);
     if (!locked.ok) return { ...locked, skipIdempotencyStore: true };
     const e = locked.event;
@@ -1023,7 +1038,6 @@ export async function organizerAddGuest(
       return { ok: false, error: "event_not_settled", skipIdempotencyStore: true } as const;
     }
 
-    const [payer] = await tx.select().from(member).where(eq(member.id, input.hostMemberId));
     if (!payer) {
       return { ok: false, error: "member_not_found", skipIdempotencyStore: true } as const;
     }
@@ -1103,6 +1117,8 @@ export async function organizerAddGuest(
     if (isV2 && updatedEvent.status === "closed" && !preview.requiresCapacityBump) {
       const reconciled = await reconcilePaidOffers(tx, clock, updatedEvent, { reason: "full" });
       displacedOfferCount = reconciled.withdrawnCount;
+    } else if (!isV2 && updatedEvent.status === "closed" && !preview.requiresCapacityBump) {
+      await afterSeatsFilled(tx, clock, updatedEvent, 1);
     }
 
     const [actorRow] = await tx
@@ -1230,7 +1246,7 @@ export async function organizerRemoveMember(
     const isV2 = resolveEventBookingPolicy(e) === "v2";
 
     // Check durable replay before read-only check so lost responses recover after endsAt.
-    if (isV2) {
+    if (isV2 || input.bookingAction) {
       const replayed = await replayRemoveAction(tx, input.bookingAction);
       if (replayed) return replayed;
     }
@@ -1481,9 +1497,7 @@ export async function organizerRemoveMember(
         }
 
         const isIndep = targetGuest.rsvpId === null;
-        const guestResult = isIndep
-          ? { id: targetGuest.id, name: targetGuest.name, status: finalGuestStatus }
-          : undefined;
+        const guestResult = isIndep ? { id: targetGuest.id, status: finalGuestStatus } : undefined;
         const snapshotGuest = isIndep
           ? { id: targetGuest.id, status: finalGuestStatus, offerId: null }
           : undefined;
@@ -1725,12 +1739,31 @@ export async function organizerRemoveMember(
         });
       }
 
+      const guestResult =
+        targetGuest.rsvpId === null
+          ? { id: targetGuest.id, status: "cancelled" as const }
+          : undefined;
+      if (input.bookingAction) {
+        await recordBookingAction(tx, clock, {
+          ...input.bookingAction,
+          statusCode: 200,
+          responseJson: toStoredRemoveSnapshot(after, {
+            ...(guestResult
+              ? { guest: { id: guestResult.id, status: guestResult.status, offerId: null } }
+              : {}),
+            capacityBefore: e.capacity,
+            capacityAfter: e.capacity,
+            reversedSek: 0,
+            retainedSek: 0,
+            withdrawnOfferCount: 0,
+          }),
+        });
+      }
       return {
         ok: true,
+        ...(input.bookingAction ? { skipIdempotencyStore: true } : {}),
         rsvp: after,
-        ...(targetGuest.rsvpId === null
-          ? { guest: { id: targetGuest.id, status: "cancelled" as const } }
-          : {}),
+        ...(guestResult ? { guest: guestResult } : {}),
       } as const;
     }
 
@@ -1810,7 +1843,25 @@ export async function organizerRemoveMember(
       });
     }
 
-    return { ok: true, rsvp: toRsvpView(cancelled, []) } as const;
+    const legacyView = toRsvpView(cancelled, []);
+    if (input.bookingAction) {
+      await recordBookingAction(tx, clock, {
+        ...input.bookingAction,
+        statusCode: 200,
+        responseJson: toStoredRemoveSnapshot(legacyView, {
+          capacityBefore: e.capacity,
+          capacityAfter: e.capacity,
+          reversedSek: 0,
+          retainedSek: 0,
+          withdrawnOfferCount: 0,
+        }),
+      });
+    }
+    return {
+      ok: true,
+      ...(input.bookingAction ? { skipIdempotencyStore: true } : {}),
+      rsvp: legacyView,
+    } as const;
   });
 }
 

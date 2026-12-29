@@ -550,7 +550,7 @@ describe("member attendance & why history (S8.2)", () => {
       location: "Hall A",
       capacity: 8,
       adhocFee: 85,
-      adhocFeeMode: "per_player",
+      adhocFeeMode: "per_person",
       maxGuestsPerMember: 1,
       rsvpCloseAt: new Date("2027-04-01T20:00:00Z"),
       allocationMode: "tiered",

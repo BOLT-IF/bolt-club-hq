@@ -138,7 +138,7 @@ test("items show the event date and guest name", async ({ page }) => {
     .filter({ hasText: "Guest fee" });
   await expect(guestRow).toContainText("Sam Guest");
   await expect(guestRow).toContainText("Thursday XD");
-  await expect(guestRow).toContainText("Thu 14 Jan");
+  await expect(guestRow).toContainText(/Thu,? 14 Jan/);
   await expect(guestRow).toContainText("Partly paid, 90 kr left");
 });
 

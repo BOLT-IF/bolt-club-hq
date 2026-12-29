@@ -1,16 +1,23 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import type { SlotProps } from "../../routes/events/slots";
 import { InvitedPlayersSheet } from "../../routes/admin/terms/InvitedPlayersSheet";
-import { getEventAttendees, RSVP_UPDATED_EVENT } from "../rsvp/api";
+import {
+  countConfirmedSpotsFromView,
+  getEventAttendees,
+  RSVP_UPDATED_EVENT,
+  type EventAttendeesView,
+} from "../rsvp/api";
 import { CapacityPanel } from "../rsvp/claim-capacity";
 import { BottomSheet, GroupedList, StatusChip } from "../ui";
-import { AttendancePanel } from "./attendance";
+import { AddPlayerSheet } from "./AddMemberSheet";
+import { AttendancePanel, type MarkableAttendance } from "./attendance";
 import { EventEditPanel } from "./edit";
 import { RosterLinkPanel } from "./roster-link";
 import "./hub.css";
 
-type ActiveSheet = "attendance" | "capacity" | "roster_link" | "edit" | "invited" | null;
+type ActiveSheet =
+  "attendance" | "add_player" | "capacity" | "roster_link" | "edit" | "invited" | null;
 
 function AttendanceIcon() {
   return (
@@ -108,10 +115,48 @@ function EditEventIcon() {
  */
 export function OrganizerToolsHub({ event, viewer }: SlotProps) {
   const [sheet, setSheet] = useState<ActiveSheet>(null);
+  const [returnToAttendance, setReturnToAttendance] = useState(false);
+  const [attendanceRefresh, setAttendanceRefresh] = useState(0);
+  const [draftState, setDraftState] = useState<{
+    readonly eventId: string;
+    readonly marks: Record<string, MarkableAttendance>;
+  }>({ eventId: event.id, marks: {} });
+  const [attendeesForAdd, setAttendeesForAdd] = useState<{
+    readonly eventId: string;
+    readonly data: EventAttendeesView;
+  } | null>(null);
   const [capacityOverride, setCapacityOverride] = useState<{
     readonly eventId: string;
     readonly value: number;
   } | null>(null);
+
+  const attendanceDraft = draftState.eventId === event.id ? draftState.marks : {};
+
+  const updateAttendanceDraft = useCallback(
+    (
+      updater:
+        | Record<string, MarkableAttendance>
+        | ((prev: Record<string, MarkableAttendance>) => Record<string, MarkableAttendance>),
+    ) => {
+      setDraftState((prev) => {
+        const current = prev.eventId === event.id ? prev.marks : {};
+        const nextMarks = typeof updater === "function" ? updater(current) : updater;
+        return { eventId: event.id, marks: nextMarks };
+      });
+    },
+    [event.id],
+  );
+
+  const openAddPlayerFromAttendance = useCallback(() => {
+    setReturnToAttendance(true);
+    setSheet("add_player");
+    getEventAttendees(event.id)
+      .then((data) => {
+        setAttendeesForAdd({ eventId: event.id, data });
+        if (data.capacity > 0) setCapacityOverride({ eventId: event.id, value: data.capacity });
+      })
+      .catch(() => {});
+  }, [event.id]);
 
   const capacity = capacityOverride?.eventId === event.id ? capacityOverride.value : event.capacity;
 
@@ -207,13 +252,50 @@ export function OrganizerToolsHub({ event, viewer }: SlotProps) {
         open={sheet === "attendance"}
         title="Attendance"
         onClose={() => {
+          setReturnToAttendance(false);
           setSheet(null);
         }}
       >
         <div className="bcq-sheet-embed">
-          <AttendancePanel event={event} viewer={viewer} />
+          <AttendancePanel
+            event={{ ...event, capacity }}
+            viewer={viewer}
+            draft={attendanceDraft}
+            onDraftChange={updateAttendanceDraft}
+            onOpenAddPlayer={openAddPlayerFromAttendance}
+            refreshSignal={attendanceRefresh}
+          />
         </div>
       </BottomSheet>
+
+      {sheet === "add_player" ? (
+        <AddPlayerSheet
+          open
+          event={{ ...event, capacity }}
+          attendees={attendeesForAdd?.eventId === event.id ? attendeesForAdd.data.attendees : []}
+          confirmedSpots={
+            attendeesForAdd?.eventId === event.id
+              ? countConfirmedSpotsFromView(attendeesForAdd.data)
+              : 0
+          }
+          capacity={
+            attendeesForAdd?.eventId === event.id && attendeesForAdd.data.capacity > 0
+              ? attendeesForAdd.data.capacity
+              : capacity
+          }
+          onClose={() => {
+            if (returnToAttendance) {
+              setReturnToAttendance(false);
+              setSheet("attendance");
+            } else {
+              setSheet(null);
+            }
+          }}
+          onAdded={() => {
+            setAttendanceRefresh((n) => n + 1);
+          }}
+        />
+      ) : null}
 
       <BottomSheet
         open={sheet === "capacity"}

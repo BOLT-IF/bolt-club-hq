@@ -323,14 +323,12 @@ describe("AttendancePanel (S8.1)", () => {
       },
     });
 
-    const PanelWithExtra = AttendancePanel as React.ComponentType<{
-      event: EventDetail;
-      viewer: EventViewer;
-      onOpenAddPlayer?: () => void;
-    }>;
-
     render(
-      <PanelWithExtra event={baseEvent} viewer={managerViewer} onOpenAddPlayer={onOpenAddPlayer} />,
+      <AttendancePanel
+        event={baseEvent}
+        viewer={managerViewer}
+        onOpenAddPlayer={onOpenAddPlayer}
+      />,
     );
 
     expect(await screen.findByText("Ravi")).toBeTruthy();

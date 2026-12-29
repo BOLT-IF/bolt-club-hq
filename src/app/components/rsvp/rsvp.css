@@ -268,6 +268,11 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.bcq-attendees__indep-chip {
+  font-size: 0.6875rem;
+  padding: 0.0625rem 0.4375rem;
+  vertical-align: middle;
+}
 .bcq-attendees__tabs {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

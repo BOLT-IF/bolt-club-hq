@@ -189,7 +189,7 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
     render(<AttendeesPanel event={v2Event({ capacity: 2 })} viewer={managerViewer} />);
     await screen.findByText("Confirmed Carl");
 
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add Player" }));
 
     // Waiting player disabled before start with clear cue.
     const waiterBtn = await screen.findByRole<HTMLButtonElement>("button", {
@@ -549,7 +549,7 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
       />,
     );
     await screen.findByText(/0 \/ 8/);
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add Player" }));
 
     const outsiderBtn = await screen.findByRole("button", { name: /Outside Otto/i });
     expect(outsiderBtn.textContent).toContain("This Event Only");
@@ -789,7 +789,7 @@ describe("S16.2 AddPlayerSheet (Member/Guest tabs, full 8/8 bump, closedTerm, st
     expect(await screen.findByText(/Ravi · Guest of Ashok/)).toBeTruthy();
     expect(screen.getByText(/Ashok will be charged 85 kr now\./)).toBeTruthy();
     expect(screen.getByText(/8\/8 → 9\/9/)).toBeTruthy();
-    expect(screen.getByText(/closed term/i)).toBeTruthy();
+    expect(screen.getByText("Closed Term")).toBeTruthy();
 
     const raiseNineBtn = screen.getByRole("button", { name: "Raise to 9 & Add" });
     fireEvent.click(raiseNineBtn);

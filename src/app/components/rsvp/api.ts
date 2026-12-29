@@ -124,11 +124,44 @@ export interface DeclinedMemberView {
   readonly respondedAt?: string;
 }
 
+export interface IndependentGuestView {
+  readonly id?: string;
+  readonly hostMemberId: string;
+  readonly hostDisplayName: string;
+  readonly status: EventAttendeeView["status"];
+  readonly requestedAt: string;
+}
+
+export interface OrganizerCapabilities {
+  readonly canAdd: boolean;
+  readonly canRemove: boolean;
+  readonly canAdminCorrect: boolean;
+  readonly closedTerm: boolean;
+}
+
 export interface EventAttendeesView {
   readonly eventId: string;
   readonly capacity: number;
   readonly attendees: readonly EventAttendeeView[];
+  readonly independentGuests?: readonly IndependentGuestView[];
   readonly declined: readonly DeclinedMemberView[];
+  readonly organizerCapabilities?: OrganizerCapabilities;
+}
+
+export function countConfirmedSpotsFromView(
+  view: Pick<EventAttendeesView, "attendees" | "independentGuests">,
+): number {
+  let count = 0;
+  for (const a of view.attendees) {
+    if (a.status === "confirmed") count++;
+    for (const g of a.guests ?? []) {
+      if (g.status === "confirmed") count++;
+    }
+  }
+  for (const g of view.independentGuests ?? []) {
+    if (g.status === "confirmed") count++;
+  }
+  return count;
 }
 
 export async function getEventAttendees(
@@ -143,7 +176,9 @@ export async function getEventAttendees(
     eventId: res.eventId ?? eventId,
     capacity: res.capacity ?? 0,
     attendees: Array.isArray(res.attendees) ? res.attendees : [],
+    ...(Array.isArray(res.independentGuests) ? { independentGuests: res.independentGuests } : {}),
     declined: Array.isArray(res.declined) ? res.declined : [],
+    ...(res.organizerCapabilities ? { organizerCapabilities: res.organizerCapabilities } : {}),
   };
 }
 
@@ -200,6 +235,7 @@ export interface RosterSeatInfo {
 
 export interface AddMemberExpected {
   readonly chargeSek: number;
+  readonly currentCapacity?: number;
   readonly finalCapacity: number;
   readonly displacedOfferCount: number;
   readonly displacedSeatIds: readonly string[];
@@ -223,7 +259,9 @@ export interface AddMemberPreview {
   readonly finalConfirmed: number;
   readonly finalCapacity: number;
   readonly isFull: boolean;
+  readonly requiresCapacityBump?: boolean;
   readonly beforeStart: boolean;
+  readonly closedTerm?: boolean;
   readonly requiresWaiterClaim: boolean;
   readonly eligibleQueueCount: number;
   readonly requiresOverride: boolean;
@@ -231,6 +269,49 @@ export interface AddMemberPreview {
   readonly displacedSeats: readonly RosterSeatInfo[];
   readonly singleEventAccess?: boolean;
   readonly expected: AddMemberExpected;
+}
+
+export interface AddGuestExpected {
+  readonly chargeSek: number;
+  readonly currentCapacity: number;
+  readonly finalCapacity: number;
+  readonly currentConfirmed: number;
+  readonly displacedOfferCount: number;
+  readonly displacedSeatIds: readonly string[];
+}
+
+export interface AddGuestPreview {
+  readonly policy: "v2" | "legacy";
+  readonly eventStatus: EventDetail["status"];
+  readonly guestName: string;
+  readonly payerMemberId: string;
+  readonly payerDisplayName: string;
+  readonly payerHasRsvp: boolean;
+  readonly chargeSek: number;
+  readonly currentConfirmed: number;
+  readonly currentCapacity: number;
+  readonly isFull: boolean;
+  readonly finalConfirmed: number;
+  readonly finalCapacity: number;
+  readonly requiresCapacityBump: boolean;
+  readonly beforeStart: boolean;
+  readonly closedTerm: boolean;
+  readonly eligibleQueueCount: number;
+  readonly requiresOverride: boolean;
+  readonly displacedOfferCount: number;
+  readonly displacedSeats: readonly RosterSeatInfo[];
+  readonly expected: AddGuestExpected;
+}
+
+export interface AddGuestResponse {
+  readonly guest: {
+    readonly id: string;
+    readonly hostMemberId: string;
+    readonly status: RsvpStatus;
+  };
+  readonly chargedSek: number;
+  readonly capacityBefore: number;
+  readonly capacityAfter: number;
 }
 
 export interface RemoveMemberExpected {
@@ -293,6 +374,8 @@ export interface CapacityPreview {
   readonly freeSpotsAfter: number;
   readonly requiresOverride: boolean;
   readonly canOverride: boolean;
+  readonly blockedByIndependentGuests?: boolean;
+  readonly independentGuestCount?: number;
   readonly expected: CapacityExpected;
 }
 
@@ -334,4 +417,38 @@ export async function previewCapacityChange(
     { method: "POST", body: { capacity } },
   );
   return res.preview;
+}
+
+export async function previewRosterAddGuest(
+  eventId: string,
+  input: { hostMemberId: string; guestName: string },
+): Promise<AddGuestPreview> {
+  const res = await apiFetch<{ preview: AddGuestPreview }>(
+    `/events/${encodeURIComponent(eventId)}/roster/add-guest/preview`,
+    { method: "POST", body: input },
+  );
+  return res.preview;
+}
+
+export async function addRosterGuest(
+  eventId: string,
+  input: {
+    hostMemberId: string;
+    guestName: string;
+    bumpCapacity?: boolean;
+    overrideQueue?: boolean;
+    expected: AddGuestExpected;
+  },
+  idempotencyKey: string,
+): Promise<AddGuestResponse> {
+  const res = await apiFetch<AddGuestResponse>(
+    `/events/${encodeURIComponent(eventId)}/roster/add-guest`,
+    {
+      method: "POST",
+      body: input,
+      idempotencyKey,
+    },
+  );
+  notifyRsvpUpdated(eventId);
+  return res;
 }

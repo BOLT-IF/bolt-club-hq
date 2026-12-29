@@ -772,7 +772,9 @@ describe("AttendeesPanel", () => {
     expect(screen.getByText("— / 12")).toBeTruthy();
     expect(screen.queryByText("1 / 12")).toBeNull();
     expect(screen.queryByRole("progressbar")).toBeNull();
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Add" }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Add Player" }).disabled).toBe(
+      true,
+    );
     expect(screen.getByText("Exact seat availability is temporarily unavailable.")).toBeTruthy();
 
     // Remove dialog uses guestCount fallback cleanly without inventing statuses.
@@ -788,7 +790,9 @@ describe("AttendeesPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(await screen.findByText("3 / 12")).toBeTruthy();
     expect(screen.getByRole("progressbar", { name: "Spots" })).toBeTruthy();
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Add" }).disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Add Player" }).disabled).toBe(
+      false,
+    );
   });
 
   it("explains waitlist removal for a waitlisted host with waitlisted guests", async () => {
@@ -1011,5 +1015,104 @@ describe("AttendeesPanel", () => {
     expect(screen.getByText("Late Cancelled")).toBeTruthy();
     expect(screen.getByText("Sara Ordinary")).toBeTruthy();
     expect(screen.getByText("Not Going")).toBeTruthy();
+  });
+
+  it("S16.2: renders independentGuests in Confirmed tab with Independent chip, counts them in SpotsBar, and respects organizerCapabilities on completed events", async () => {
+    const previewBodies: unknown[] = [];
+    configureApiClient({
+      fetch: vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const path = url.replace(/^\/api\/v1/, "");
+        if (init?.method === "POST" && path === "/events/evt_1/roster/remove/preview") {
+          const body = JSON.parse(typeof init.body === "string" ? init.body : "{}") as unknown;
+          previewBodies.push(body);
+          return Promise.resolve(
+            json(200, {
+              preview: {
+                policy: "v2",
+                eventStatus: "completed",
+                isAdmin: true,
+                canAdminCorrect: true,
+                targetKind: "guest",
+                targetStatus: "confirmed",
+                isSimpleRemoval: false,
+                reason: "admin_correction",
+                payerMemberId: "m_host",
+                payerDisplayName: "Ashok",
+                reversedSek: 85,
+                retainedSek: 0,
+                reviewNeededCount: 0,
+                hasReusedCharge: false,
+                currentConfirmed: 1,
+                capacityBefore: 4,
+                capacityAfter: 4,
+                canReduceHeadcount: false,
+                cannotReduceToZero: false,
+                affectedSeats: [
+                  { seatId: "gst_ind", kind: "guest", displayName: "Ravi (guest of Ashok)" },
+                ],
+                withdrawnOfferCount: 0,
+                expected: {
+                  reason: "admin_correction",
+                  reversedSek: 85,
+                  retainedSek: 0,
+                  reviewNeededCount: 0,
+                  finalCapacity: 4,
+                  affectedSeatIds: ["gst_ind"],
+                  withdrawnOfferCount: 0,
+                },
+              },
+            }),
+          );
+        }
+        return Promise.resolve(
+          json(200, {
+            eventId: "evt_1",
+            capacity: 4,
+            attendees: [],
+            independentGuests: [
+              {
+                id: "gst_ind",
+                hostMemberId: "m_host",
+                hostDisplayName: "Ashok",
+                status: "confirmed",
+                requestedAt: "2026-12-29T12:00:00Z",
+              },
+            ],
+            declined: [],
+            organizerCapabilities: {
+              canAdd: true,
+              canRemove: false,
+              canAdminCorrect: true,
+              closedTerm: true,
+            },
+          }),
+        );
+      }),
+    });
+
+    render(
+      <AttendeesPanel
+        event={{ ...EVENT, status: "completed", readOnly: true, bookingPolicy: "v2", capacity: 4 }}
+        viewer={{ canManage: true, canSeeAttendees: true }}
+      />,
+    );
+
+    expect(await screen.findByText("Guest of Ashok")).toBeTruthy();
+    expect(screen.getByText("Independent")).toBeTruthy();
+    expect(screen.getByText("1 / 4")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add Player" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Guest of Ashok" }));
+    expect(
+      await screen.findByText(/Event has ended\. Only Admin Correction is available\./i),
+    ).toBeTruthy();
+    expect(screen.getByText("Closed Term")).toBeTruthy();
+    expect(previewBodies[0]).toEqual({
+      memberId: "m_host",
+      guestId: "gst_ind",
+      reason: "admin_correction",
+    });
   });
 });

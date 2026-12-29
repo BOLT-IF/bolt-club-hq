@@ -147,7 +147,7 @@ describe("OrganizerToolsHub & integrated AttendeesPanel roster controls", () => 
     render(<AttendeesPanel event={EVENT} viewer={managerViewer} />);
     await screen.findByText("Ada Lovelace");
 
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add Player" }));
     const search = await screen.findByLabelText("Search members");
     fireEvent.change(search, { target: { value: "Grace" } });
 
@@ -207,10 +207,15 @@ describe("OrganizerToolsHub & integrated AttendeesPanel roster controls", () => 
       }),
     });
 
-    render(<AttendeesPanel event={EVENT} viewer={managerViewer} />);
+    render(
+      <AttendeesPanel
+        event={{ ...EVENT, status: "scheduled", rsvpCloseAt: "2099-04-01T18:00:00.000Z" }}
+        viewer={managerViewer}
+      />,
+    );
     await screen.findByText("Ada Lovelace");
 
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add Player" }));
     expect(await screen.findByText(/Event is full/i)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
 
@@ -276,7 +281,7 @@ describe("OrganizerToolsHub & integrated AttendeesPanel roster controls", () => 
     render(<AttendeesPanel event={EVENT} viewer={managerViewer} />);
     await screen.findByText("1 / 2");
 
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add Player" }));
     const graceBtn = await screen.findByRole("button", { name: /Grace Hopper/i });
     expect(screen.queryByText(/Event is full/i)).toBeNull();
     fireEvent.click(graceBtn);

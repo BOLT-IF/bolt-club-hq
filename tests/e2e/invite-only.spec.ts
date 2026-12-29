@@ -347,7 +347,7 @@ test.describe("S15.2 Invite-Only series & single-event participation (B02, B03)"
 
     // 2. Captain opens event and adds EventOnly Eve via This Event Only.
     await page.goto("/events/invite-thu-1");
-    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await page.getByRole("button", { name: "Add Player", exact: true }).click();
     const eveRow = page.getByRole("button", { name: /EventOnly Eve/i });
     await expect(eveRow).toContainText("This Event Only");
     await eveRow.click();

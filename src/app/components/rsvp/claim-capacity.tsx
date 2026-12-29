@@ -22,11 +22,19 @@ const ERRORS: Record<string, string> = {
   event_read_only: "This event has already ended or been cancelled.",
   invalid_body: "Capacity must be a whole number of at least 1.",
   idempotency_key_in_progress: "Still updating capacity. Try again in a moment.",
+  independent_guest_blocks_reduction: "Remove independent guests before reducing capacity further.",
 };
 
 function errorText(error: unknown): string {
   if (error instanceof ApiError) {
-    const code = (error.body as { error?: string } | null)?.error;
+    const body = error.body as { error?: string; independentGuestCount?: unknown } | null;
+    const code = body?.error;
+    if (
+      code === "independent_guest_blocks_reduction" &&
+      typeof body?.independentGuestCount === "number"
+    ) {
+      return `Remove independent guests before reducing capacity below ${String(body.independentGuestCount)}.`;
+    }
     if (code && ERRORS[code]) return ERRORS[code];
   }
   return "We couldn't update the capacity. Please try again.";
@@ -117,6 +125,7 @@ export function CapacityPanel({ event, viewer }: SlotProps) {
 
   const confirmV2 = async () => {
     if (!preview || busy) return;
+    if (preview.blockedByIndependentGuests) return;
     if (preview.requiresOverride && !preview.canOverride) return;
     setBusy(true);
     setError(null);
@@ -275,6 +284,15 @@ export function CapacityPanel({ event, viewer }: SlotProps) {
             </div>
           ) : null}
 
+          {preview.blockedByIndependentGuests ? (
+            <div className="bcq-roster-card bcq-roster-card--amber" role="alert">
+              <p className="bcq-roster-card__title">
+                Remove independent guests before reducing capacity below{" "}
+                {preview.independentGuestCount ?? 1}.
+              </p>
+            </div>
+          ) : null}
+
           {preview.requiresOverride && !preview.canOverride ? (
             <div className="bcq-roster-card bcq-roster-card--amber" role="alert">
               <p className="bcq-roster-card__title">Only an admin can override confirmed spots.</p>
@@ -296,7 +314,11 @@ export function CapacityPanel({ event, viewer }: SlotProps) {
             <Button
               variant={preview.requiresOverride ? "destructive-solid" : "primary"}
               block
-              disabled={busy || (preview.requiresOverride && !preview.canOverride)}
+              disabled={
+                busy ||
+                Boolean(preview.blockedByIndependentGuests) ||
+                (preview.requiresOverride && !preview.canOverride)
+              }
               onClick={() => void confirmV2()}
             >
               {busy ? "Saving…" : preview.requiresOverride ? "Override" : "Confirm Capacity"}

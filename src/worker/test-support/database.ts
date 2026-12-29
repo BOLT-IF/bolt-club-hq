@@ -4,7 +4,7 @@ import pg from "pg";
 
 import * as schema from "../../../db/schema";
 import { member } from "../../../db/schema";
-import type { Db } from "../core/db/client";
+import type { Db, Tx } from "../core/db/client";
 
 export type { Db };
 
@@ -83,4 +83,18 @@ export async function createTestDatabase(): Promise<TestDatabase> {
       await cleanup.end();
     },
   };
+}
+
+/** Call on the transaction holding the row lock, before it commits. */
+export async function waitForBlockedTransaction(tx: Tx) {
+  for (let i = 0; i < 100; i++) {
+    const blocked = await tx.execute(
+      sql`select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`,
+    );
+    if (blocked.rows.length) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error("second transaction never waited on the held lock");
 }

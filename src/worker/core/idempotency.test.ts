@@ -51,27 +51,33 @@ describe("HTTP Idempotency-Key middleware", () => {
 
   it("runs the handler once when the same key arrives concurrently (double-tap)", async () => {
     let handlerCalls = 0;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => (release = resolve));
     const app = new Hono();
     app.post(
       "/api/v1/rsvp",
       idempotencyKeyMiddleware({ db: t.db, route: "POST /api/v1/rsvp", actorOf: () => "actor-1" }),
       async (c) => {
         handlerCalls += 1;
-        // Slow handler: both requests are in flight before either stores its response.
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        if (handlerCalls === 1) await pending;
         return c.json({ rsvp: "confirmed" }, 201);
       },
     );
 
     const send = () =>
       app.request("/api/v1/rsvp", { method: "POST", headers: { "Idempotency-Key": "tap-1" } });
-    const responses = await Promise.all([send(), send(), send()]);
-
+    // Race all three inserts. Hold the winner until both other requests finish.
+    let finished = 0;
+    const tap = async () => {
+      try {
+        return await send();
+      } finally {
+        if (++finished === 2) release();
+      }
+    };
+    const responses = await Promise.all([tap(), tap(), tap()]);
     expect(handlerCalls).toBe(1);
-    const statuses = responses.map((r) => r.status).sort();
-    // One request wins with 201; the others are told it is still in progress (409),
-    // so the client retries and then gets the stored 201.
-    expect(statuses).toEqual([201, 409, 409]);
+    expect(responses.map((r) => r.status).sort()).toEqual([201, 409, 409]);
     const retry = await send();
     expect(retry.status).toBe(201);
     expect(retry.headers.get("Idempotent-Replayed")).toBe("true");

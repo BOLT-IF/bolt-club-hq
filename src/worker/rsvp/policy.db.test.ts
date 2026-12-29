@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { auditLog, event, guest, ledgerEntry, rsvp } from "../../../db/schema";
 import { FixedClock } from "../core/clock";
-import { createTestDatabase, type TestDatabase } from "../test-support/database";
+import {
+  createTestDatabase,
+  type TestDatabase,
+  waitForBlockedTransaction,
+} from "../test-support/database";
 import {
   makeLedgerEntry,
   makeMember,
@@ -21,7 +25,6 @@ import {
 } from "./policy";
 
 const NOW = "2027-03-10T12:00:00Z";
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 describe("booking policy & rollout (S14.0 / A01)", () => {
   let t: TestDatabase;
@@ -273,12 +276,8 @@ describe("booking policy & rollout (S14.0 / A01)", () => {
     const player = await makeMember(t.db);
     const target = await paidInstantOneoff(t.db, { createdBy: admin.id, bookingPolicy: "legacy" });
 
-    let releaseBooking!: () => void;
-    const bookingGate = new Promise<void>((resolve) => (releaseBooking = resolve));
-    let bookingLocked!: () => void;
-    const bookingAcquired = new Promise<void>((resolve) => (bookingLocked = resolve));
-
-    const bookingTx = t.db.transaction(async (tx) => {
+    let pending!: ReturnType<typeof activateBookingPolicyV2>;
+    await t.db.transaction(async (tx) => {
       await tx.select().from(event).where(eq(event.id, target.id)).for("update");
       await tx.insert(rsvp).values({
         id: "rsv_race_activate",
@@ -288,25 +287,11 @@ describe("booking policy & rollout (S14.0 / A01)", () => {
         tier: 2,
         requestedAt: new Date(NOW),
       });
-      bookingLocked();
-      await bookingGate;
+      pending = activateBookingPolicyV2(t.db, clock, { actorId: admin.id });
+      await waitForBlockedTransaction(tx);
     });
 
-    await bookingAcquired;
-
-    let activationDone = false;
-    const activationPromise = activateBookingPolicyV2(t.db, clock, { actorId: admin.id }).then(
-      (res) => {
-        activationDone = true;
-        return res;
-      },
-    );
-
-    await sleep(250);
-    expect(activationDone).toBe(false);
-
-    releaseBooking();
-    const [, activation] = await Promise.all([bookingTx, activationPromise]);
+    const activation = await pending;
     expect(activation.promotedIds).toEqual([]);
     expect(activation.protectedIds).toEqual([target.id]);
 

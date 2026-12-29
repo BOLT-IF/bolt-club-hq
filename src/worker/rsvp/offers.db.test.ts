@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -17,14 +17,17 @@ import {
   series,
   term,
 } from "../../../db/schema";
-import type { Tx } from "../core/db/client";
 import { FixedClock } from "../core/clock";
 import { configureRequestDeps } from "../core/context";
 import { TEST_IDENTITY_HEADER } from "../core/test-identity";
 import { configureEventsDeps } from "../events/deps";
 import { createEvent } from "../events/model";
 import { requestIdMiddleware } from "../ops/logging";
-import { createTestDatabase, type TestDatabase } from "../test-support/database";
+import {
+  createTestDatabase,
+  type TestDatabase,
+  waitForBlockedTransaction,
+} from "../test-support/database";
 import { makeMember } from "../test-support/factories";
 import type { PrepaidPort } from "../core/ports";
 import { FakePublishOg } from "../test-support/fakes";
@@ -257,19 +260,6 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
     expect(await chargesFor(ev.id, player.id)).toHaveLength(2);
   });
 
-  async function waitForBlockedClaim(tx: Tx) {
-    for (let i = 0; i < 100; i++) {
-      const blocked = await tx.execute(
-        sql`select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`,
-      );
-      if (blocked.rows.length) {
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    throw new Error("claim never waited on the held lock");
-  }
-
   it("serializes a covered claim with an in-flight pass revocation", async () => {
     configureRsvpDeps({});
     const admin = await makeMember(t.db, { role: "admin" });
@@ -298,7 +288,7 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
       pending = send("POST", `/events/${ev.id}/claim`, player, {
         body: { offerId, expectedFeeSek: 0 },
       });
-      await waitForBlockedClaim(tx);
+      await waitForBlockedTransaction(tx);
     });
     expect(await (await pending).json()).toMatchObject({
       error: "stale_action",
@@ -325,7 +315,7 @@ describe("S14.2 waitlist, offer claims, explicit actions & concurrency races", (
       pending = send("POST", `/events/${ev.id}/claim`, player, {
         body: { offerId, expectedFeeSek: FEE },
       });
-      await waitForBlockedClaim(tx);
+      await waitForBlockedTransaction(tx);
       clock.set(new Date(T_1800));
     });
     expect(await (await pending).json()).toEqual({ error: "event_ended" });

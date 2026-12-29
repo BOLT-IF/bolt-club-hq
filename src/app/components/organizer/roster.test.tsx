@@ -451,4 +451,120 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
       });
     });
   });
+
+  it("S15.2: labels non-series members with This Event Only on restricted series, runs preview pre-close, and sends singleEventAccess: true", async () => {
+    const calls: Array<{ method: string; path: string; body: Record<string, unknown> }> = [];
+    configureApiClient({
+      fetch: vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = reqPath(input);
+        const method = init?.method ?? "GET";
+        calls.push({ method, path, body: parseBody(init) });
+        if (method === "GET" && path === "/events/evt_rest/attendees") {
+          return Promise.resolve(json(200, { eventId: "evt_rest", capacity: 8, attendees: [] }));
+        }
+        if (method === "GET" && path === "/members") {
+          return Promise.resolve(
+            json(200, {
+              members: [
+                { id: "m_inv", displayName: "Invited Iris" },
+                { id: "m_out", displayName: "Outside Otto" },
+              ],
+            }),
+          );
+        }
+        if (method === "GET" && path === "/series/ser_rest/invitations") {
+          return Promise.resolve(
+            json(200, {
+              series: {
+                id: "ser_rest",
+                name: "Invite-Only Night",
+                termId: "t1",
+                accessMode: "restricted",
+                isClosed: false,
+              },
+              invited: [{ memberId: "m_inv", displayName: "Invited Iris", status: "active" }],
+              automaticAccess: { passHolders: [], captains: [] },
+              candidates: [],
+            }),
+          );
+        }
+        if (method === "POST" && path === "/events/evt_rest/roster/add/preview") {
+          return Promise.resolve(
+            json(200, {
+              preview: {
+                policy: "v2",
+                eventStatus: "scheduled",
+                memberId: "m_out",
+                memberDisplayName: "Outside Otto",
+                existingStatus: null,
+                alreadyConfirmed: false,
+                payerMemberId: "m_out",
+                payerDisplayName: "Outside Otto",
+                chargeSek: 0,
+                coveredByPass: false,
+                hasRetainedCharge: false,
+                currentConfirmed: 0,
+                currentCapacity: 8,
+                finalConfirmed: 1,
+                finalCapacity: 8,
+                isFull: false,
+                beforeStart: true,
+                requiresWaiterClaim: false,
+                eligibleQueueCount: 0,
+                requiresOverride: false,
+                displacedOfferCount: 0,
+                displacedSeats: [],
+                singleEventAccess: true,
+                expected: {
+                  chargeSek: 0,
+                  finalCapacity: 8,
+                  displacedOfferCount: 0,
+                  displacedSeatIds: [],
+                  currentConfirmed: 0,
+                },
+              },
+            }),
+          );
+        }
+        if (method === "POST" && path === "/events/evt_rest/roster/add") {
+          return Promise.resolve(
+            json(200, { rsvp: { id: "r_out", status: "requested", tier: 2, guests: [] } }),
+          );
+        }
+        return Promise.resolve(json(404, {}));
+      }),
+    });
+
+    render(
+      <AttendeesPanel
+        event={v2Event({
+          id: "evt_rest",
+          seriesId: "ser_rest",
+          seriesAccessMode: "restricted",
+          status: "scheduled",
+          rsvpCloseAt: "2099-04-01T09:00:00.000Z",
+        })}
+        viewer={managerViewer}
+      />,
+    );
+    await screen.findByText(/0 \/ 8/);
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+
+    const outsiderBtn = await screen.findByRole("button", { name: /Outside Otto/i });
+    expect(outsiderBtn.textContent).toContain("This Event Only");
+    const invitedBtn = screen.getByRole("button", { name: /Invited Iris/i });
+    expect(invitedBtn.textContent).not.toContain("This Event Only");
+
+    fireEvent.click(outsiderBtn);
+    expect(await screen.findByText(/Not on Invited Players/i)).toBeTruthy();
+    const confirmBtn = screen.getByRole("button", { name: "Add for This Event Only" });
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      const prev = calls.find((c) => c.path === "/events/evt_rest/roster/add/preview");
+      expect(prev?.body).toMatchObject({ memberId: "m_out", singleEventAccess: true });
+      const add = calls.find((c) => c.path === "/events/evt_rest/roster/add");
+      expect(add?.body).toMatchObject({ memberId: "m_out", singleEventAccess: true });
+    });
+  });
 });

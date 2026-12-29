@@ -2,7 +2,17 @@
 import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { auditLog, event, member, pass, series, seriesCaptain, term } from "../../../db/schema";
+import {
+  auditLog,
+  event,
+  member,
+  pass,
+  rsvp,
+  series,
+  seriesCaptain,
+  seriesInvitedMember,
+  term,
+} from "../../../db/schema";
 import { FixedClock } from "../core/clock";
 import { configureRequestDeps } from "../core/context";
 import { TEST_IDENTITY_HEADER } from "../core/test-identity";
@@ -708,6 +718,258 @@ describe("terms, series, captains, clone (S3.1)", () => {
         series: { discountEligible: Array<{ id: string }> };
       };
       expect(body.series.discountEligible.map((m) => m.id)).toEqual([m2.id]);
+    });
+  });
+
+  describe("invited players and series access metadata (S15.2)", () => {
+    it("enforces admin/assigned-captain access on GET and PATCH /series/:id/invitations", async () => {
+      await seedTerm("t1", "active");
+      await seedSeries("s1", "t1", { accessMode: "restricted", maxGuestsDefault: 0 });
+      await seedSeries("s2", "t1", { accessMode: "restricted", maxGuestsDefault: 0 });
+      await t.db.insert(seriesCaptain).values({ seriesId: "s1", memberId: captain.id });
+
+      expect((await call(null, "GET", "/series/s1/invitations")).status).toBe(401);
+      expect((await call(plain, "GET", "/series/s1/invitations")).status).toBe(403);
+      expect((await call(captain, "GET", "/series/s2/invitations")).status).toBe(403);
+      expect((await call(captain, "GET", "/series/s1/invitations")).status).toBe(200);
+      expect((await call(admin, "GET", "/series/s1/invitations")).status).toBe(200);
+
+      expect(
+        (await call(plain, "PATCH", "/series/s1/invitations", { add: [plain.id] })).status,
+      ).toBe(403);
+      expect(
+        (await call(captain, "PATCH", "/series/s2/invitations", { add: [plain.id] })).status,
+      ).toBe(403);
+    });
+
+    it("supports discrete add/remove, preserves inactive invites, active passes, upcoming bookings, and concurrent edits", async () => {
+      const inactive = await makeMember(t.db, { status: "inactive", displayName: "Inactive Ian" });
+      const pending = await makeMember(t.db, { status: "pending", displayName: "Pending Pia" });
+      const passHolder = await makeMember(t.db, { displayName: "PassHolder Pat" });
+      const bookedInvitee = await makeMember(t.db, { displayName: "Booked Bea" });
+      const extra1 = await makeMember(t.db, { displayName: "Captain Pick 1" });
+      const extra2 = await makeMember(t.db, { displayName: "Captain Pick 2" });
+      const captain2 = await makeMember(t.db, { displayName: "Captain Two" });
+
+      await seedTerm("t1", "active");
+      await seedSeries("s1", "t1", { accessMode: "restricted", maxGuestsDefault: 0 });
+      await t.db.insert(seriesCaptain).values([
+        { seriesId: "s1", memberId: captain.id },
+        { seriesId: "s1", memberId: captain2.id },
+      ]);
+      // Upcoming non-cancelled session in s1 (endsAt > clock 2027-01-04)
+      await seedEvent("s1", "e_up", 12, "scheduled");
+      await t.db.insert(pass).values({
+        id: "p_active",
+        memberId: passHolder.id,
+        seriesId: "s1",
+        priceCharged: 1800,
+        eventsCovered: 10,
+        status: "active",
+      });
+      await t.db.insert(rsvp).values({
+        id: "r_booked",
+        eventId: "e_up",
+        memberId: bookedInvitee.id,
+        status: "confirmed",
+        tier: 2,
+        requestedAt: new Date("2027-01-04T08:00:00Z"),
+        confirmedAt: new Date("2027-01-04T08:00:00Z"),
+      });
+      await t.db.insert(seriesInvitedMember).values([
+        { seriesId: "s1", memberId: inactive.id, invitedBy: admin.id },
+        { seriesId: "s1", memberId: passHolder.id, invitedBy: admin.id },
+        { seriesId: "s1", memberId: bookedInvitee.id, invitedBy: admin.id },
+      ]);
+
+      // Adding pending/inactive member fails 422 without touching existing rows.
+      const badAdd = await call(captain, "PATCH", "/series/s1/invitations", { add: [pending.id] });
+      expect(badAdd.status).toBe(422);
+      expect(badAdd.body.error).toBe("invalid_invited_members");
+
+      // Discrete add succeeds even when an inactive invite already exists in series_invited_member.
+      const addRes = await call(captain, "PATCH", "/series/s1/invitations", { add: [plain.id] });
+      expect(addRes.status).toBe(200);
+      expect(addRes.body.invited).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            memberId: passHolder.id,
+            hasActivePass: true,
+            upcomingBookingCount: 0,
+          }),
+          expect.objectContaining({
+            memberId: bookedInvitee.id,
+            hasActivePass: false,
+            upcomingBookingCount: 1,
+          }),
+          expect.objectContaining({ memberId: plain.id, status: "active" }),
+          expect.objectContaining({ memberId: inactive.id, status: "inactive" }),
+        ]),
+      );
+      expect(addRes.body.automaticAccess.passHolders).toEqual([
+        { memberId: passHolder.id, displayName: "PassHolder Pat", alsoInvited: true },
+      ]);
+      expect(
+        addRes.body.automaticAccess.captains.map((c: { memberId: string }) => c.memberId).sort(),
+      ).toEqual([captain.id, captain2.id].sort());
+      expect(addRes.body.candidates.map((c: { id: string }) => c.id)).not.toContain(plain.id);
+      expect(addRes.body.candidates.map((c: { id: string }) => c.id)).not.toContain(pending.id);
+
+      // Remove invite while passHolder has active pass & bookedInvitee has upcoming booking -> both retained!
+      const remRes = await call(captain, "PATCH", "/series/s1/invitations", {
+        remove: [passHolder.id, bookedInvitee.id],
+      });
+      expect(remRes.status).toBe(200);
+      expect(remRes.body.automaticAccess.passHolders).toEqual([
+        { memberId: passHolder.id, displayName: "PassHolder Pat", alsoInvited: false },
+      ]);
+      const [stillBooked] = await t.db.select().from(rsvp).where(eq(rsvp.id, "r_booked"));
+      expect(stillBooked?.status).toBe("confirmed");
+      const [stillPass] = await t.db.select().from(pass).where(eq(pass.id, "p_active"));
+      expect(stillPass?.status).toBe("active");
+
+      // Concurrent edits by two captains lose neither change.
+      const [c1Res, c2Res] = await Promise.all([
+        call(captain, "PATCH", "/series/s1/invitations", { add: [extra1.id] }),
+        call(captain2, "PATCH", "/series/s1/invitations", { add: [extra2.id] }),
+      ]);
+      expect(c1Res.status).toBe(200);
+      expect(c2Res.status).toBe(200);
+
+      const finalView = await call(admin, "GET", "/series/s1/invitations");
+      const finalIds = (finalView.body.invited as Array<{ memberId: string }>).map(
+        (r) => r.memberId,
+      );
+      expect(finalIds).toEqual(
+        expect.arrayContaining([plain.id, inactive.id, extra1.id, extra2.id]),
+      );
+
+      // Audit entries contain IDs only, never display names.
+      const audits = await t.db
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.action, "series.invitations_update"));
+      expect(audits.length).toBeGreaterThanOrEqual(4);
+      for (const a of audits) {
+        expect(a.after ?? "").not.toContain("Captain Pick");
+        expect(a.after ?? "").not.toContain("PassHolder Pat");
+      }
+
+      // Closed term blocks PATCH /series/:id/invitations with 409 term_closed.
+      await t.db.update(term).set({ status: "closed" }).where(eq(term.id, "t1"));
+      const closedPatch = await call(admin, "PATCH", "/series/s1/invitations", {
+        remove: [plain.id],
+      });
+      expect(closedPatch.status).toBe(409);
+      expect(closedPatch.body.error).toBe("term_closed");
+    });
+
+    it("enriches GET /series/:id and GET /series with invitedCount, canEditAdminFields, upcomingGuestLimits, termName, and termStatus", async () => {
+      await seedTerm("t1", "active");
+      await seedSeries("s1", "t1", { accessMode: "open", maxGuestsDefault: 2 });
+      await t.db.insert(seriesCaptain).values({ seriesId: "s1", memberId: captain.id });
+      await t.db.insert(seriesInvitedMember).values({ seriesId: "s1", memberId: plain.id });
+      await t.db.insert(event).values([
+        {
+          id: "e_g1",
+          seriesId: "s1",
+          kind: "series",
+          createdBy: admin.id,
+          title: "With Guests",
+          format: "Mixed Doubles",
+          startsAt: new Date("2027-02-04T18:00:00Z"),
+          endsAt: new Date("2027-02-04T19:30:00Z"),
+          capacity: 12,
+          adhocFee: 100,
+          maxGuestsPerMember: 2,
+          rsvpCloseAt: new Date("2027-02-03T18:00:00Z"),
+          allocationMode: "tiered",
+          status: "scheduled",
+          shareSlug: "ev-g1-abcdefgh",
+        },
+        {
+          id: "e_g0",
+          seriesId: "s1",
+          kind: "series",
+          createdBy: admin.id,
+          title: "Zero Guests",
+          format: "Mixed Doubles",
+          startsAt: new Date("2027-02-11T18:00:00Z"),
+          endsAt: new Date("2027-02-11T19:30:00Z"),
+          capacity: 12,
+          adhocFee: 100,
+          maxGuestsPerMember: 0,
+          rsvpCloseAt: new Date("2027-02-10T18:00:00Z"),
+          allocationMode: "tiered",
+          status: "scheduled",
+          shareSlug: "ev-g0-abcdefgh",
+        },
+      ]);
+
+      const capDetail = await call(captain, "GET", "/series/s1");
+      expect(capDetail.status).toBe(200);
+      expect(capDetail.body.series).toMatchObject({
+        invitedCount: 1,
+        canEditAdminFields: false,
+        upcomingGuestLimits: { eventsWithGuests: 1, maxGuestLimit: 2 },
+      });
+
+      const adminDetail = await call(admin, "GET", "/series/s1");
+      expect(adminDetail.body.series.canEditAdminFields).toBe(true);
+
+      const listRes = await call(captain, "GET", "/series");
+      expect(listRes.status).toBe(200);
+      expect(listRes.body.series[0]).toMatchObject({
+        id: "s1",
+        termName: "Term t1",
+        termStatus: "active",
+      });
+
+      // Switching live Open series to restricted preserves occurrence maxGuestsPerMember.
+      const switchRes = await call(admin, "PATCH", "/series/s1", { accessMode: "restricted" });
+      expect(switchRes.status).toBe(200);
+      const [evAfter] = await t.db.select().from(event).where(eq(event.id, "e_g1"));
+      expect(evAfter?.maxGuestsPerMember).toBe(2);
+    });
+
+    it("clones accessMode and active invitees while dropping inactive/pending invitees and captains", async () => {
+      const inactive = await makeMember(t.db, { status: "inactive", displayName: "Inactive Ian" });
+      const pending = await makeMember(t.db, { status: "pending", displayName: "Pending Pia" });
+      await seedTerm("t1", "active");
+      await seedSeries("s1", "t1", { accessMode: "restricted", maxGuestsDefault: 0 });
+      await t.db.insert(seriesCaptain).values({ seriesId: "s1", memberId: captain.id });
+      await t.db.insert(seriesInvitedMember).values([
+        { seriesId: "s1", memberId: plain.id, invitedBy: captain.id },
+        { seriesId: "s1", memberId: inactive.id, invitedBy: admin.id },
+        { seriesId: "s1", memberId: pending.id, invitedBy: admin.id },
+      ]);
+
+      const cloned = await call(
+        admin,
+        "POST",
+        "/terms/t1/clone",
+        { name: "Next Term", startsOn: "2027-07-05", endsOn: "2027-12-20" },
+        { "Idempotency-Key": "clone-invites-1" },
+      );
+      expect(cloned.status).toBe(201);
+      const clonedSeriesId = cloned.body.series[0].id as string;
+      expect(cloned.body.series[0]).toMatchObject({ accessMode: "restricted", captains: [] });
+
+      const clonedInvites = await t.db
+        .select()
+        .from(seriesInvitedMember)
+        .where(eq(seriesInvitedMember.seriesId, clonedSeriesId));
+      expect(clonedInvites.map((r) => r.memberId)).toEqual([plain.id]);
+      expect(clonedInvites[0]?.invitedBy).toBe(admin.id);
+      expect(clonedInvites[0]?.createdAt.toISOString()).toBe("2027-01-04T09:00:00.000Z");
+
+      const [cloneAudit] = await t.db
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.action, "term.clone"));
+      expect(JSON.parse(cloneAudit?.after ?? "{}")).toMatchObject({
+        clonedInvitationsCount: 1,
+      });
     });
   });
 });

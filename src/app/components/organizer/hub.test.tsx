@@ -285,4 +285,41 @@ describe("OrganizerToolsHub & integrated AttendeesPanel roster controls", () => 
       expect(addCall?.body).toEqual({ memberId: "m_2" });
     });
   });
+
+  it("renders Invited Players row in OrganizerToolsHub for restricted series events and opens InvitedPlayersSheet", async () => {
+    configureApiClient({
+      fetch: vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const path = url.replace(/^\/api\/v1/, "");
+        if (path === "/series/ser_1/invitations") {
+          return Promise.resolve(
+            json(200, {
+              series: {
+                id: "ser_1",
+                name: "Thursday Doubles",
+                termId: "t1",
+                accessMode: "restricted",
+                isClosed: false,
+              },
+              invited: [],
+              automaticAccess: { passHolders: [], captains: [] },
+              candidates: [],
+            }),
+          );
+        }
+        return Promise.resolve(json(200, { attendees: [] }));
+      }),
+    });
+
+    render(
+      <OrganizerToolsHub
+        event={{ ...EVENT, seriesAccessMode: "restricted" }}
+        viewer={managerViewer}
+      />,
+    );
+    const btn = screen.getByRole("button", { name: /Invited Players/i });
+    fireEvent.click(btn);
+    expect(await screen.findByRole("dialog", { name: "Invited Players" })).toBeTruthy();
+  });
 });

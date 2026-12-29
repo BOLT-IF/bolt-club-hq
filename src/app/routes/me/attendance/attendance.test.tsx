@@ -293,6 +293,134 @@ describe("AttendanceHistoryPage (/history, S8.2)", () => {
     expect(screen.getByText("No Show")).toBeTruthy();
   });
 
+  it("S16.3: renders restricted absent-payer guest-only card without broken event link or inflated attendance counts, and renders cancelled guest reversal cleanly", async () => {
+    const guestOnlyHistory: MemberAttendanceHistory = {
+      items: [
+        {
+          eventId: "evt_restricted_guest",
+          title: "Restricted Thursday #1",
+          startsAt: "2027-03-25T17:00:00.000Z",
+          endsAt: "2027-03-25T18:30:00.000Z",
+          location: "Hall A",
+          shareSlug: "restricted-thu-1",
+          eventStatus: "closed",
+          adhocFee: 85,
+          kind: "series",
+          bookingPolicy: "v2",
+          isUpcoming: false,
+          canOpenEvent: false,
+          rsvp: null,
+          guests: [
+            {
+              id: "gst_ind_1",
+              name: "Guest Mia",
+              status: "confirmed",
+              tier: 3,
+              requestedAt: "2027-03-24T10:00:00.000Z",
+              refilled: false,
+              attendance: "attended",
+              effectiveAttendance: "attended",
+              isIndependent: true,
+            },
+          ],
+          ledgerEntries: [
+            {
+              id: "led_g1",
+              kind: "charge",
+              reason: "guest",
+              amountSek: 85,
+              note: "",
+              createdAt: "2027-03-24T10:00:00.000Z",
+              guestId: "gst_ind_1",
+              reversesEntryId: null,
+            },
+          ],
+          netChargedSek: 85,
+          why: "Guest charge (85 kr) — you did not attend.",
+        },
+      ],
+    };
+
+    configureApiClient({ fetch: vi.fn(() => Promise.resolve(json(guestOnlyHistory))) });
+    const { container, unmount } = renderHistory("/history?eventId=evt_restricted_guest");
+
+    await screen.findByText("Restricted Thursday #1");
+    expect(screen.getByText("1 Guest Event")).toBeTruthy();
+    expect(screen.getByText("Guest Only")).toBeTruthy();
+    expect(screen.getByText("Independent")).toBeTruthy();
+    expect(screen.getByText("Guest billing record · Event roster is restricted")).toBeTruthy();
+    expect(screen.getByText("Guest charge (85 kr) — you did not attend.")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Restricted Thursday #1" })).toBeNull();
+    expect(container.querySelectorAll(".bcq-history__chevron")).toHaveLength(0);
+    const moneyLink = screen.getByRole("link", { name: /View in Money/i });
+    expect(moneyLink.getAttribute("href")).toBe("/money");
+
+    unmount();
+
+    const cancelledGuestHistory: MemberAttendanceHistory = {
+      items: [
+        {
+          eventId: "evt_cancelled_guest",
+          title: "Cancelled Guest Session",
+          startsAt: "2027-03-20T17:00:00.000Z",
+          endsAt: "2027-03-20T18:30:00.000Z",
+          location: "Hall B",
+          shareSlug: "cancelled-guest",
+          eventStatus: "closed",
+          adhocFee: 85,
+          kind: "series",
+          bookingPolicy: "v2",
+          isUpcoming: false,
+          canOpenEvent: true,
+          rsvp: null,
+          guests: [
+            {
+              id: "gst_ind_2",
+              name: "Wrong Payer Guest",
+              status: "cancelled",
+              tier: 3,
+              requestedAt: "2027-03-19T10:00:00.000Z",
+              refilled: false,
+              attendance: "unknown",
+              effectiveAttendance: null,
+              isIndependent: true,
+            },
+          ],
+          ledgerEntries: [
+            {
+              id: "led_g2",
+              kind: "charge",
+              reason: "guest",
+              amountSek: 85,
+              note: "",
+              createdAt: "2027-03-19T10:00:00.000Z",
+              guestId: "gst_ind_2",
+              reversesEntryId: null,
+            },
+            {
+              id: "led_g3",
+              kind: "reversal",
+              reason: "guest",
+              amountSek: -85,
+              note: "Admin correction",
+              createdAt: "2027-03-19T11:00:00.000Z",
+              guestId: "gst_ind_2",
+              reversesEntryId: "led_g2",
+            },
+          ],
+          netChargedSek: 0,
+          why: "Guest entry cancelled — charge reversed.",
+        },
+      ],
+    };
+
+    configureApiClient({ fetch: vi.fn(() => Promise.resolve(json(cancelledGuestHistory))) });
+    renderHistory();
+    await screen.findByText("Cancelled Guest Session");
+    expect(screen.getByText("Guest Only")).toBeTruthy();
+    expect(screen.getByText("Guest entry cancelled — charge reversed.")).toBeTruthy();
+  });
+
   it("shows empty state when there is no history and error state with retry on failure", async () => {
     let fail = true;
     configureApiClient({

@@ -150,7 +150,9 @@ export default new Hono<AppEnv>()
   .get("/admin/passes/offers", context, requireGuard("admin"), async (c) => {
     const memberId = c.req.query("memberId")?.trim();
     if (!memberId) return c.json({ error: "invalid_member_id" }, 400);
-    const data = await listOffersAndPasses(c.var.db, memberId, c.var.clock);
+    const data = await listOffersAndPasses(c.var.db, memberId, c.var.clock, {
+      includeRestricted: true,
+    });
     return c.json(data);
   })
 

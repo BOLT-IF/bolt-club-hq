@@ -801,6 +801,26 @@ describe("series access policy and visibility (S15.1)", () => {
     });
     expect(invitedBuy.status).toBe(201);
 
+    // Admin can see restricted series offers for an uninvited active member via /admin/passes/offers,
+    // while inactive targets receive empty offers.
+    const adminOffersForUninvited = await api(
+      p.admin,
+      "GET",
+      `/admin/passes/offers?memberId=${p.uninvited.id}`,
+    );
+    expect(adminOffersForUninvited.status).toBe(200);
+    expect(
+      (adminOffersForUninvited.json.offers as Array<{ seriesId: string }>).map((o) => o.seriesId),
+    ).toEqual(["ser_open", "ser_restricted"]);
+
+    const adminOffersForInactive = await api(
+      p.admin,
+      "GET",
+      `/admin/passes/offers?memberId=${p.inactive.id}`,
+    );
+    expect(adminOffersForInactive.status).toBe(200);
+    expect(adminOffersForInactive.json.offers).toEqual([]);
+
     // Admin can grant a pass to uninvited member -> dynamically grants access!
     const grant = await api(p.admin, "POST", "/admin/passes", {
       body: { seriesId: "ser_restricted", memberId: p.uninvited.id, priceSek: 500 },
@@ -1064,6 +1084,140 @@ describe("series access policy and visibility (S15.1)", () => {
     expect((await api(p.passHolder, "GET", `/events/${evt.id}`)).status).toBe(200);
     await t.db.update(member).set({ status: "inactive" }).where(eq(member.id, p.passHolder.id));
     expect((await api(p.passHolder, "GET", `/events/${evt.id}`)).status).toBe(403);
+  });
+
+  it("allows positive claim (legacy & v2) for eligible waiters and rejects uninvited roster/add & preview on restricted series", async () => {
+    const p = await seedPersonas();
+    const { evtA } = await seedSeriesFixture(p);
+
+    // Organizer roster/add and roster/add/preview reject an uninvited target with 403 not_eligible.
+    const previewAdd = await api(p.captain, "POST", `/events/${evtA.id}/roster/add/preview`, {
+      body: { memberId: p.uninvited.id },
+    });
+    expect(previewAdd.status).toBe(403);
+    expect(previewAdd.json.error).toBe("not_eligible");
+
+    const addUninvited = await api(p.captain, "POST", `/events/${evtA.id}/roster/add`, {
+      body: { memberId: p.uninvited.id },
+    });
+    expect(addUninvited.status).toBe(403);
+    expect(addUninvited.json.error).toBe("not_eligible");
+
+    // Positive claim on restricted series (both v2 and legacy).
+    const ctx = { db: t.db, clock, publishOg: og };
+    const evtV2 = await createEvent(ctx, {
+      seriesId: "ser_restricted",
+      kind: "series",
+      createdBy: p.admin.id,
+      title: "Claim V2",
+      format: "Mixed Doubles",
+      startsAt: at(10),
+      endsAt: at(12),
+      location: "Court 1",
+      capacity: 1,
+      adhocFee: 120,
+      maxGuestsPerMember: 0,
+      rsvpCloseAt: at(5),
+      allocationMode: "tiered",
+      bookingPolicy: "v2",
+    });
+    const evtLegacy = await createEvent(ctx, {
+      seriesId: "ser_restricted",
+      kind: "series",
+      createdBy: p.admin.id,
+      title: "Claim Legacy",
+      format: "Mixed Doubles",
+      startsAt: at(14),
+      endsAt: at(16),
+      location: "Court 1",
+      capacity: 1,
+      adhocFee: 120,
+      maxGuestsPerMember: 0,
+      rsvpCloseAt: at(6),
+      allocationMode: "tiered",
+      bookingPolicy: "legacy",
+    });
+
+    // PassHolder (tier 1) confirms at close; Invited (tier 2) is waitlisted; then PassHolder late-cancels -> Invited gets offered.
+    await t.db.insert(rsvp).values([
+      {
+        id: "rsv_claim_v2_p",
+        eventId: evtV2.id,
+        memberId: p.passHolder.id,
+        status: "confirmed",
+        tier: 1,
+        requestedAt: at(-2),
+        confirmedAt: at(-2),
+      },
+      {
+        id: "rsv_claim_v2_w",
+        eventId: evtV2.id,
+        memberId: p.invited.id,
+        status: "requested",
+        tier: 2,
+        requestedAt: at(-1),
+      },
+      {
+        id: "rsv_claim_leg_p",
+        eventId: evtLegacy.id,
+        memberId: p.passHolder.id,
+        status: "confirmed",
+        tier: 1,
+        requestedAt: at(-2),
+        confirmedAt: at(-2),
+      },
+      {
+        id: "rsv_claim_leg_w",
+        eventId: evtLegacy.id,
+        memberId: p.invited.id,
+        status: "requested",
+        tier: 2,
+        requestedAt: at(-1),
+      },
+    ]);
+
+    clock.set(at(7));
+    expect(await closeEvent(t.db, clock, evtV2.id)).toBe(true);
+    expect(await closeEvent(t.db, clock, evtLegacy.id)).toBe(true);
+
+    // Late-cancel PassHolder on v2 -> Invited receives offerId.
+    expect(
+      (
+        await api(p.passHolder, "POST", `/events/${evtV2.id}/rsvp/late-cancel`, {
+          v2: true,
+          body: { action: "late_cancel" },
+        })
+      ).status,
+    ).toBe(200);
+    const [offeredV2] = await t.db
+      .select()
+      .from(rsvp)
+      .where(and(eq(rsvp.eventId, evtV2.id), eq(rsvp.memberId, p.invited.id)));
+    expect(offeredV2?.status).toBe("offered");
+    expect(offeredV2?.offerId).toMatch(/^off_/);
+
+    const claimV2 = await api(p.invited, "POST", `/events/${evtV2.id}/claim`, {
+      v2: true,
+      body: { offerId: offeredV2!.offerId, expectedFeeSek: 120 },
+    });
+    expect(claimV2.status).toBe(200);
+    expect((claimV2.json.rsvp as { status: string }).status).toBe("confirmed");
+
+    // Late-cancel PassHolder on legacy (past cutoff) -> Invited receives offer; claim succeeds.
+    clock.set(at(12));
+    expect(
+      (await api(p.passHolder, "POST", `/events/${evtLegacy.id}/rsvp/late-cancel`, { body: {} }))
+        .status,
+    ).toBe(200);
+    const [offeredLeg] = await t.db
+      .select()
+      .from(rsvp)
+      .where(and(eq(rsvp.eventId, evtLegacy.id), eq(rsvp.memberId, p.invited.id)));
+    expect(offeredLeg?.status).toBe("offered");
+
+    const claimLeg = await api(p.invited, "POST", `/events/${evtLegacy.id}/claim`, { body: {} });
+    expect(claimLeg.status).toBe(200);
+    expect((claimLeg.json.rsvp as { status: string }).status).toBe("confirmed");
   });
 
   it("keeps public /e/:slug and /s/:slug OG previews free of private names and drafts inaccessible", async () => {

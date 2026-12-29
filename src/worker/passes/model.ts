@@ -266,6 +266,7 @@ export async function listOffersAndPasses(
   db: Db,
   actorOrMemberId: CurrentMember | string,
   clock: Clock,
+  options: { includeRestricted?: boolean } = {},
 ): Promise<{ offers: PassOfferView[]; passes: MemberPassView[] }> {
   const now = clock.now();
   const memberId = typeof actorOrMemberId === "string" ? actorOrMemberId : actorOrMemberId.id;
@@ -288,12 +289,22 @@ export async function listOffersAndPasses(
     .where(inArray(term.status, [...SALE_TERM_STATUSES]))
     .orderBy(asc(term.startsOn), asc(series.weekday), asc(series.startTime), asc(series.name));
 
-  const visibleSeries = await filterAccessibleSeries(
-    db,
-    actor,
-    allSeriesRows.map((r) => ({ id: r.series.id, accessMode: r.series.accessMode, row: r })),
-  );
-  const seriesRows = visibleSeries.map((v) => v.row);
+  const seriesRows =
+    options.includeRestricted === true
+      ? actor && actor.status === "active"
+        ? allSeriesRows
+        : []
+      : (
+          await filterAccessibleSeries(
+            db,
+            actor,
+            allSeriesRows.map((r) => ({
+              id: r.series.id,
+              accessMode: r.series.accessMode,
+              row: r,
+            })),
+          )
+        ).map((v) => v.row);
 
   const seriesIds = seriesRows.map((r) => r.series.id);
   const events =

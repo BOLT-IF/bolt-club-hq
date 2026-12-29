@@ -440,4 +440,51 @@ describe("AttendanceHistoryPage (/history, S8.2)", () => {
       expect(screen.getByText(/No attendance history yet/i)).toBeTruthy();
     });
   });
+
+  it("Gate C: uses Event roster is restricted subtitle for member-only restricted items and scrolls deep link into view", async () => {
+    const scrollIntoViewMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    const historyData: MemberAttendanceHistory = {
+      items: [
+        {
+          eventId: "evt_member_restricted",
+          title: "Restricted Member Session",
+          startsAt: "2027-03-10T18:00:00.000Z",
+          endsAt: "2027-03-10T19:30:00.000Z",
+          location: "Hall R",
+          shareSlug: "restricted-member",
+          eventStatus: "closed",
+          adhocFee: 85,
+          kind: "series",
+          bookingPolicy: "v2",
+          isUpcoming: false,
+          canOpenEvent: false,
+          rsvp: {
+            id: "r_mr",
+            status: "confirmed",
+            tier: 2,
+            requestedAt: "2027-03-09T10:00:00.000Z",
+            confirmedAt: "2027-03-09T12:00:00.000Z",
+            cancelledAt: null,
+            firstLateCancelledAt: null,
+            refilled: false,
+            attendance: "attended",
+            effectiveAttendance: "attended",
+          },
+          guests: [],
+          ledgerEntries: [],
+          netChargedSek: 85,
+          why: "Confirmed spot — 85 kr drop-in fee.",
+        },
+      ],
+    };
+
+    configureApiClient({ fetch: vi.fn(() => Promise.resolve(json(historyData))) });
+    renderHistory("/history?eventId=evt_member_restricted");
+    await screen.findByText("Restricted Member Session");
+    expect(screen.getByText("Event roster is restricted")).toBeTruthy();
+    expect(screen.queryByText(/Guest billing record/i)).toBeNull();
+    expect(scrollIntoViewMock).toHaveBeenCalledWith({ block: "nearest" });
+  });
 });

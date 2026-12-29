@@ -38,7 +38,12 @@ import { configureRsvpDeps } from "./deps";
 import { closeEvent } from "./close";
 import { BOOKING_CONTRACT_HEADER } from "./contracts";
 import rsvpRoutes from "./routes";
-import { createTestDatabase, type TestDatabase } from "../test-support/database";
+import { organizerAddGuest, organizerAddMember } from "./organizer";
+import {
+  createTestDatabase,
+  type TestDatabase,
+  waitForBlockedTransaction,
+} from "../test-support/database";
 import { makeMember } from "../test-support/factories";
 import { FakePrepaid, FakePublishOg } from "../test-support/fakes";
 import type { AppEnv } from "../types";
@@ -955,5 +960,396 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
     for (const row of await t.db.select().from(idempotencyRecord)) {
       expect(row.responseBody ?? "").not.toContain("Sensitive Guest PII");
     }
+  });
+
+  it("Gate C: playing payers (confirmed and waitlisted) with an independent guest receive independent-guest notice on material event change", async () => {
+    const admin = await makeMember(t.db, { role: "admin", displayName: "Admin Ann" });
+    const captain = await makeMember(t.db, { displayName: "Captain Bea" });
+    const playingPayer = await makeMember(t.db, { displayName: "Playing Pat" });
+    const waitingPayer = await makeMember(t.db, { displayName: "Waiting Will" });
+    const { seriesId, ev } = await seedRestrictedSeriesEvent(admin.id, { capacity: 8 });
+    await t.db.insert(seriesCaptain).values({ seriesId, memberId: captain.id });
+    await t.db.insert(seriesInvitedMember).values([
+      { seriesId, memberId: playingPayer.id, invitedBy: admin.id },
+      { seriesId, memberId: waitingPayer.id, invitedBy: admin.id },
+    ]);
+
+    await t.db.insert(rsvp).values([
+      {
+        id: "rsvp_play_payer",
+        eventId: ev.id,
+        memberId: playingPayer.id,
+        status: "confirmed",
+        tier: 2,
+        requestedAt: new Date(T_SETUP),
+        confirmedAt: new Date(T_CLOSE),
+      },
+      {
+        id: "rsvp_wait_payer",
+        eventId: ev.id,
+        memberId: waitingPayer.id,
+        status: "waitlisted",
+        tier: 2,
+        requestedAt: new Date(T_SETUP),
+      },
+    ]);
+
+    clock.set(new Date(T_CLOSE));
+    await closeEvent(t.db, clock, ev.id);
+
+    clock.set(new Date(T_ADD));
+    await addGuestViaApi(captain.clerkUserId, ev.id, playingPayer.id, "Maya");
+    await addGuestViaApi(captain.clerkUserId, ev.id, waitingPayer.id, "Niko");
+
+    clock.set(new Date(T_CHANGE));
+    const changeRes = await send("PATCH", `/events/${ev.id}`, admin.clerkUserId, {
+      body: { location: "Hall Z" },
+    });
+    expect(changeRes.status).toBe(200);
+
+    const playingNotifs = await t.db
+      .select()
+      .from(notification)
+      .where(
+        and(
+          eq(notification.memberId, playingPayer.id),
+          like(notification.idempotencyKey, `event-change-notify:${ev.id}:%`),
+        ),
+      );
+    expect(playingNotifs).toHaveLength(1);
+    expect(playingNotifs[0]?.body).toContain("Maya");
+    expect(playingNotifs[0]?.body).toContain(`${String(FEE)} kr`);
+    expect(playingNotifs[0]?.body).toContain("Captain Bea");
+
+    const waitingNotifs = await t.db
+      .select()
+      .from(notification)
+      .where(
+        and(
+          eq(notification.memberId, waitingPayer.id),
+          like(notification.idempotencyKey, `event-change-notify:${ev.id}:%`),
+        ),
+      );
+    expect(waitingNotifs).toHaveLength(1);
+    expect(waitingNotifs[0]?.body).toContain("Niko");
+    expect(waitingNotifs[0]?.body).toContain(`${String(FEE)} kr`);
+    expect(waitingNotifs[0]?.body).toContain("Captain Bea");
+  });
+
+  it("Gate C: GDPR erasure scrubs erased captain displayName (including period) from org-add-guest and event-change contact lists", async () => {
+    configureClerkErase(async () => {});
+    const admin = await makeMember(t.db, { role: "admin", displayName: "Admin Ann" });
+    const captainA = await makeMember(t.db, { displayName: "Captain Aaron" });
+    const captainB = await makeMember(t.db, { displayName: "Dr. Alice" });
+    const payer = await makeMember(t.db, { displayName: "Payer Pia" });
+    const player = await makeMember(t.db, { displayName: "Player Leo" });
+    const { seriesId, ev } = await seedRestrictedSeriesEvent(admin.id, { capacity: 8 });
+    await t.db.insert(seriesCaptain).values([
+      { seriesId, memberId: captainA.id },
+      { seriesId, memberId: captainB.id },
+    ]);
+    await t.db
+      .insert(seriesInvitedMember)
+      .values({ seriesId, memberId: player.id, invitedBy: admin.id });
+    await t.db.insert(rsvp).values({
+      id: "rsvp_leo",
+      eventId: ev.id,
+      memberId: player.id,
+      status: "confirmed",
+      tier: 2,
+      requestedAt: new Date(T_SETUP),
+      confirmedAt: new Date(T_CLOSE),
+    });
+
+    clock.set(new Date(T_CLOSE));
+    await closeEvent(t.db, clock, ev.id);
+
+    // Captain A adds the guest, while Captain B ("Dr. Alice") appears in Contact list.
+    clock.set(new Date(T_ADD));
+    await addGuestViaApi(captainA.clerkUserId, ev.id, payer.id, "Guest Gina");
+
+    // Material change creates event-change-notify rows listing Captain A and Dr. Alice.
+    clock.set(new Date(T_CHANGE));
+    const changeRes = await send("PATCH", `/events/${ev.id}`, admin.clerkUserId, {
+      body: { location: "Hall C" },
+    });
+    expect(changeRes.status).toBe(200);
+
+    // Erase Captain B ("Dr. Alice") — NOT the actor who added the guest.
+    const eraseRes = await eraseMember(t.db, clock, testEnv, {
+      targetId: captainB.id,
+      actor: { id: admin.id, role: "admin", status: "active", seriesIds: [] },
+    });
+    expect(eraseRes.ok).toBe(true);
+
+    const addGuestNotifs = await t.db
+      .select()
+      .from(notification)
+      .where(like(notification.idempotencyKey, `org-add-guest-notify:${ev.id}:%`));
+    expect(addGuestNotifs).toHaveLength(1);
+    expect(addGuestNotifs[0]?.body).not.toContain("Dr. Alice");
+    expect(addGuestNotifs[0]?.body).toContain(formerMemberName());
+    expect(addGuestNotifs[0]?.body).toContain("Captain Aaron");
+    expect(addGuestNotifs[0]?.body).toContain("Guest Gina");
+
+    const changeNotifs = await t.db
+      .select()
+      .from(notification)
+      .where(like(notification.idempotencyKey, `event-change-notify:${ev.id}:%`));
+    expect(changeNotifs.length).toBeGreaterThanOrEqual(2);
+    for (const n of changeNotifs) {
+      expect(n.body).not.toContain("Dr. Alice");
+      expect(n.body).toContain(formerMemberName());
+      expect(n.body).toContain("Captain Aaron");
+    }
+  });
+
+  it("Gate C: organizerAddGuest and organizerAddMember serialize with concurrent member erasure/deactivation via FOR SHARE lock", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const payer = await makeMember(t.db, { displayName: "Erasing Eli" });
+    const memberToDeactivate = await makeMember(t.db, { displayName: "Leaving Liv" });
+    const { seriesId, ev } = await seedRestrictedSeriesEvent(admin.id, { capacity: 8 });
+    await t.db
+      .insert(seriesInvitedMember)
+      .values({ seriesId, memberId: memberToDeactivate.id, invitedBy: admin.id });
+
+    clock.set(new Date(T_CLOSE));
+    await closeEvent(t.db, clock, ev.id);
+
+    clock.set(new Date(T_ADD));
+    const prevRes = await send(
+      "POST",
+      `/events/${ev.id}/roster/add-guest/preview`,
+      admin.clerkUserId,
+      { body: { hostMemberId: payer.id, guestName: "Race Guest" } },
+    );
+    expect(prevRes.status).toBe(200);
+    const preview = (await prevRes.json<AddGuestPreviewDto>()).preview;
+
+    const adminActor = { id: admin.id, role: "admin" as const, status: "active" as const, seriesIds: [] };
+
+    // 1. Concurrent erasure holds member FOR UPDATE while organizerAddGuest runs.
+    let pendingAddGuest!: ReturnType<typeof organizerAddGuest>;
+    let addGuestSettled = false;
+    await t.db.transaction(async (tx) => {
+      await tx.select().from(member).where(eq(member.id, payer.id)).for("update");
+      pendingAddGuest = organizerAddGuest(t.db, clock, {
+        eventId: ev.id,
+        actor: adminActor,
+        hostMemberId: payer.id,
+        guestName: "Race Guest",
+        expected: preview.expected,
+      }).then((res) => {
+        addGuestSettled = true;
+        return res;
+      });
+      await waitForBlockedTransaction(tx);
+      expect(addGuestSettled).toBe(false);
+      await tx.update(member).set({ status: "erased" }).where(eq(member.id, payer.id));
+    });
+    const addGuestRes = await pendingAddGuest;
+    expect(addGuestRes).toMatchObject({ ok: false, error: "member_inactive" });
+    expect(await t.db.select().from(guest).where(eq(guest.eventId, ev.id))).toHaveLength(0);
+    expect(
+      await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.memberId, payer.id)),
+    ).toHaveLength(0);
+    expect(
+      await t.db.select().from(notification).where(eq(notification.memberId, payer.id)),
+    ).toHaveLength(0);
+
+    // 2. Concurrent deactivation holds member FOR UPDATE while organizerAddMember runs.
+    let addMemberSettled = false;
+    let pendingAddMember!: ReturnType<typeof organizerAddMember>;
+    await t.db.transaction(async (tx) => {
+      await tx.select().from(member).where(eq(member.id, memberToDeactivate.id)).for("update");
+      pendingAddMember = organizerAddMember(t.db, clock, prepaid, {
+        eventId: ev.id,
+        actor: adminActor,
+        memberId: memberToDeactivate.id,
+      }).then((res) => {
+        addMemberSettled = true;
+        return res;
+      });
+      await waitForBlockedTransaction(tx);
+      expect(addMemberSettled).toBe(false);
+      await tx
+        .update(member)
+        .set({ status: "inactive" })
+        .where(eq(member.id, memberToDeactivate.id));
+    });
+    const addMemberRes = await pendingAddMember;
+    expect(addMemberRes).toMatchObject({ ok: false, error: "member_inactive" });
+    expect(
+      await t.db
+        .select()
+        .from(rsvp)
+        .where(and(eq(rsvp.eventId, ev.id), eq(rsvp.memberId, memberToDeactivate.id))),
+    ).toHaveLength(0);
+  });
+
+  it("Gate C: v2 remove omits guest.name from response and legacy add/remove store zero guest names in idempotency_record", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const payer = await makeMember(t.db, { displayName: "Payer" });
+    const { ev } = await seedRestrictedSeriesEvent(admin.id, { capacity: 8 });
+
+    clock.set(new Date(T_CLOSE));
+    await closeEvent(t.db, clock, ev.id);
+
+    clock.set(new Date(T_ADD));
+    const added = await addGuestViaApi(admin.clerkUserId, ev.id, payer.id, "Hidden Name");
+
+    const remPrevRes = await send(
+      "POST",
+      `/events/${ev.id}/roster/remove/preview`,
+      admin.clerkUserId,
+      { body: { memberId: payer.id, guestId: added.body.guest.id, reason: "admin_correction" } },
+    );
+    const remPrev = (await remPrevRes.json<RemovePreviewDto>()).preview;
+    const remRes = await send("POST", `/events/${ev.id}/roster/remove`, admin.clerkUserId, {
+      key: "v2-rem-pii-check",
+      body: {
+        memberId: payer.id,
+        guestId: added.body.guest.id,
+        reason: "admin_correction",
+        note: "Wrong guest",
+        expected: remPrev.expected,
+      },
+    });
+    expect(remRes.status).toBe(200);
+    const remJson = await remRes.text();
+    expect(remJson).not.toContain("Hidden Name");
+
+    // Replay also omits guest.name.
+    const remReplay = await send("POST", `/events/${ev.id}/roster/remove`, admin.clerkUserId, {
+      key: "v2-rem-pii-check",
+      body: {
+        memberId: payer.id,
+        guestId: added.body.guest.id,
+        reason: "admin_correction",
+        note: "Wrong guest",
+        expected: remPrev.expected,
+      },
+    });
+    expect(remReplay.status).toBe(200);
+    expect(await remReplay.text()).not.toContain("Hidden Name");
+
+    // Legacy event add + remove with linked guest stores zero guest names in idempotency_record.
+    const legacyEv = await createEvent(
+      { db: t.db, clock, publishOg: new FakePublishOg() },
+      {
+        kind: "admin_oneoff",
+        title: "Legacy Oneoff",
+        format: "Doubles",
+        startsAt: new Date(T_STARTS),
+        endsAt: new Date(T_ENDS),
+        location: "Hall L",
+        capacity: 8,
+        adhocFee: FEE,
+        maxGuestsPerMember: 1,
+        rsvpCloseAt: new Date("2027-03-26T09:00:00Z"),
+        allocationMode: "instant",
+        createdBy: admin.id,
+        bookingPolicy: "legacy",
+      },
+    );
+    const legacyHost = await makeMember(t.db, { displayName: "Legacy Host" });
+    await t.db.insert(rsvp).values({
+      id: "rsvp_leg_host",
+      eventId: legacyEv.id,
+      memberId: legacyHost.id,
+      status: "confirmed",
+      tier: 2,
+      requestedAt: new Date(T_SETUP),
+      confirmedAt: new Date(T_SETUP),
+    });
+    await t.db.insert(guest).values({
+      id: "gst_leg_1",
+      rsvpId: "rsvp_leg_host",
+      eventId: legacyEv.id,
+      hostMemberId: legacyHost.id,
+      name: "Secret Legacy Guest",
+      status: "confirmed",
+      tier: 3,
+      requestedAt: new Date(T_SETUP),
+    });
+
+    const legRem = await send("POST", `/events/${legacyEv.id}/roster/remove`, admin.clerkUserId, {
+      key: "leg-rem-pii-check",
+      body: { memberId: legacyHost.id, guestId: "gst_leg_1" },
+    });
+    expect(legRem.status).toBe(200);
+    for (const row of await t.db.select().from(idempotencyRecord)) {
+      expect(row.responseBody ?? "").not.toContain("Secret Legacy Guest");
+    }
+    const legRemReplay = await send(
+      "POST",
+      `/events/${legacyEv.id}/roster/remove`,
+      admin.clerkUserId,
+      {
+        key: "leg-rem-pii-check",
+        body: { memberId: legacyHost.id, guestId: "gst_leg_1" },
+      },
+    );
+    expect(legRemReplay.status).toBe(200);
+    expect(legRemReplay.headers.get("Idempotent-Replayed")).toBe("true");
+  });
+
+  it("Gate C: isCapacityRestoreAttributableAndSafe is immune to MVCC ctid shifts from erasure at the same timestamp", async () => {
+    configureClerkErase(async () => {});
+    const admin = await makeMember(t.db, { role: "admin" });
+    const captain = await makeMember(t.db, { displayName: "Temp Captain" });
+    const payer = await makeMember(t.db, { displayName: "Payer" });
+    const { seriesId, ev } = await seedRestrictedSeriesEvent(admin.id, { capacity: 1 });
+    await t.db.insert(seriesCaptain).values({ seriesId, memberId: captain.id });
+    const filler = await makeMember(t.db, { displayName: "Filler" });
+    await t.db.insert(rsvp).values({
+      id: "rsvp_fill_ctid",
+      eventId: ev.id,
+      memberId: filler.id,
+      status: "confirmed",
+      tier: 2,
+      requestedAt: new Date(T_SETUP),
+      confirmedAt: new Date(T_CLOSE),
+    });
+
+    clock.set(new Date(T_CLOSE));
+    await closeEvent(t.db, clock, ev.id);
+
+    // Same exact timestamp for both bump add-guest AND a subsequent capacity edit (2 -> 3 -> 2).
+    clock.set(new Date(T_ADD));
+    const added = await addGuestViaApi(captain.clerkUserId, ev.id, payer.id, "Bump Guest", {
+      bumpCapacity: true,
+    });
+    expect(added.body.capacityAfter).toBe(2);
+
+    // Directly insert a capacity mutation audit row at the exact same timestamp.
+    await t.db.insert(auditLog).values({
+      id: "aud_cap_same_ts",
+      actorId: admin.id,
+      action: "event.capacity",
+      entity: "event",
+      entityId: ev.id,
+      before: JSON.stringify({ capacity: 2 }),
+      after: JSON.stringify({ capacity: 2 }),
+      at: new Date(T_ADD),
+      idempotencyKey: "cap-same-ts-1",
+    });
+
+    // Erase captain so the earlier event.roster_add_guest row is updated in place (getting a higher ctid!).
+    const eraseCapRes = await eraseMember(t.db, clock, testEnv, {
+      targetId: captain.id,
+      actor: { id: admin.id, role: "admin", status: "active", seriesIds: [] },
+    });
+    expect(eraseCapRes.ok).toBe(true);
+
+    const remPrevRes = await send(
+      "POST",
+      `/events/${ev.id}/roster/remove/preview`,
+      admin.clerkUserId,
+      { body: { memberId: payer.id, guestId: added.body.guest.id, reason: "admin_correction" } },
+    );
+    expect(remPrevRes.status).toBe(200);
+    const remPrev = (await remPrevRes.json<RemovePreviewDto>()).preview;
+    expect(remPrev.canRestoreCapacity).toBe(false);
   });
 });

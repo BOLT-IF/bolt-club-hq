@@ -7,6 +7,7 @@ import type { EventDetail, EventViewer } from "../../api/events";
 import { AttendeesPanel } from "../rsvp/AttendeesPanel";
 import { CapacityPanel } from "../rsvp/claim-capacity";
 import { AddMemberSheet } from "./AddMemberSheet";
+import { RosterRemoveSheet } from "./RosterRemoveSheet";
 
 const v2Event = (over: Partial<EventDetail> = {}): EventDetail => ({
   id: "evt_v2",
@@ -936,5 +937,240 @@ describe("S16.2 AddPlayerSheet (Member/Guest tabs, full 8/8 bump, closedTerm, st
         bumpCapacity: true,
       });
     });
+  });
+
+  it("Gate C: RosterRemoveSheet exposes Restore Capacity switch for attributable admin_correction and resets on stale_action", async () => {
+    const previewCalls: Array<Record<string, unknown>> = [];
+    const removeCalls: Array<Record<string, unknown>> = [];
+    let removeAttempt = 0;
+
+    configureApiClient({
+      fetch: vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = reqPath(input);
+        const body = parseBody(init);
+        if (path === "/events/evt_v2/roster/remove/preview") {
+          previewCalls.push(body);
+          const restoring = body.restoreCapacity === true;
+          return Promise.resolve(
+            json(200, {
+              preview: {
+                policy: "v2",
+                eventStatus: "closed",
+                isAdmin: true,
+                canAdminCorrect: true,
+                canRestoreCapacity: true,
+                targetKind: "guest",
+                targetStatus: "confirmed",
+                isSimpleRemoval: false,
+                reason: "admin_correction",
+                payerMemberId: "m_payer",
+                payerDisplayName: "Ashok",
+                reversedSek: 85,
+                retainedSek: 0,
+                reviewNeededCount: 0,
+                hasReusedCharge: false,
+                currentConfirmed: 9,
+                capacityBefore: 9,
+                capacityAfter: restoring ? 8 : 9,
+                canReduceHeadcount: true,
+                cannotReduceToZero: false,
+                affectedSeats: [{ seatId: "g_1", kind: "guest", displayName: "Ravi (Ashok)" }],
+                withdrawnOfferCount: 0,
+                expected: {
+                  reason: "admin_correction",
+                  reversedSek: 85,
+                  retainedSek: 0,
+                  reviewNeededCount: 0,
+                  finalCapacity: restoring ? 8 : 9,
+                  affectedSeatIds: ["g_1"],
+                  withdrawnOfferCount: 0,
+                },
+              },
+            }),
+          );
+        }
+        if (path === "/events/evt_v2/roster/remove") {
+          removeAttempt++;
+          removeCalls.push(body);
+          if (removeAttempt === 1) {
+            return Promise.resolve(
+              json(409, {
+                error: "stale_action",
+                reason: "consequence_changed",
+                preview: {
+                  policy: "v2",
+                  eventStatus: "closed",
+                  isAdmin: true,
+                  canAdminCorrect: true,
+                  canRestoreCapacity: false,
+                  targetKind: "guest",
+                  targetStatus: "confirmed",
+                  isSimpleRemoval: false,
+                  reason: "admin_correction",
+                  payerMemberId: "m_payer",
+                  payerDisplayName: "Ashok",
+                  reversedSek: 85,
+                  retainedSek: 0,
+                  reviewNeededCount: 0,
+                  hasReusedCharge: false,
+                  currentConfirmed: 9,
+                  capacityBefore: 9,
+                  capacityAfter: 9,
+                  canReduceHeadcount: true,
+                  cannotReduceToZero: false,
+                  affectedSeats: [{ seatId: "g_1", kind: "guest", displayName: "Ravi (Ashok)" }],
+                  withdrawnOfferCount: 0,
+                  expected: {
+                    reason: "admin_correction",
+                    reversedSek: 85,
+                    retainedSek: 0,
+                    reviewNeededCount: 0,
+                    finalCapacity: 9,
+                    affectedSeatIds: ["g_1"],
+                    withdrawnOfferCount: 0,
+                  },
+                },
+              }),
+            );
+          }
+          return Promise.resolve(
+            json(200, {
+              guest: { id: "g_1", status: "cancelled" },
+              capacityBefore: 9,
+              capacityAfter: 9,
+            }),
+          );
+        }
+        return Promise.resolve(json(404, {}));
+      }),
+    });
+
+    const onRemoved = vi.fn();
+    render(
+      <RosterRemoveSheet
+        open
+        event={v2Event({ status: "closed", capacity: 9 })}
+        target={{
+          memberId: "m_payer",
+          guestId: "g_1",
+          label: "Ravi · Guest of Ashok",
+          status: "confirmed",
+        }}
+        onClose={() => {}}
+        onRemoved={onRemoved}
+      />,
+    );
+
+    const toggle = await screen.findByRole<HTMLInputElement>("switch", {
+      name: /Restore Capacity \(9 → 8\)/i,
+    });
+    expect(toggle.checked).toBe(false);
+    expect(screen.getByText("9 → 9")).toBeTruthy();
+
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(screen.getByText("9 → 8")).toBeTruthy();
+      expect(previewCalls.at(-1)).toMatchObject({
+        reason: "admin_correction",
+        restoreCapacity: true,
+      });
+    });
+
+    fireEvent.change(screen.getByPlaceholderText(/Describe the mistaken entry/i), {
+      target: { value: "Wrong payer" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply Fix" }));
+
+    // First submit returns stale_action with canRestoreCapacity: false -> toggle hides and resets.
+    await waitFor(() => {
+      expect(removeCalls[0]).toMatchObject({
+        reason: "admin_correction",
+        restoreCapacity: true,
+      });
+      expect(screen.queryByRole("switch", { name: /Restore Capacity/i })).toBeNull();
+      expect(screen.getByText("9 → 9")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply Fix" }));
+    await waitFor(() => {
+      expect(removeCalls[1]).toBeTruthy();
+      expect(removeCalls[1]?.restoreCapacity).toBeUndefined();
+      expect(onRemoved).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("Gate C: AddPlayerSheet shows attendees loading/error retry, selected payer cue when filtered out, and tab arrow-key switching", async () => {
+    const onRetryAttendees = vi.fn();
+    configureApiClient({
+      fetch: vi.fn((input: RequestInfo | URL) => {
+        if (reqPath(input) === "/members") {
+          return Promise.resolve(
+            json(200, {
+              members: [
+                { id: "m_1", displayName: "Ashok Rao" },
+                { id: "m_2", displayName: "Beatrice Lind" },
+              ],
+            }),
+          );
+        }
+        return Promise.resolve(json(404, {}));
+      }),
+    });
+
+    const { rerender } = render(
+      <AddMemberSheet
+        open
+        event={v2Event({ status: "closed", capacity: 8 })}
+        attendees={[]}
+        confirmedSpots={0}
+        capacity={8}
+        attendeesLoading
+        onClose={() => {}}
+        onRetryAttendees={onRetryAttendees}
+      />,
+    );
+
+    expect(screen.getByText(/Loading roster/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Ashok Rao/i })).toBeNull();
+
+    rerender(
+      <AddMemberSheet
+        open
+        event={v2Event({ status: "closed", capacity: 8 })}
+        attendees={[]}
+        confirmedSpots={0}
+        capacity={8}
+        attendeesError="Couldn't load roster. Please try again."
+        onClose={() => {}}
+        onRetryAttendees={onRetryAttendees}
+      />,
+    );
+    expect(screen.getByRole("alert").textContent).toMatch(/Couldn't load roster/i);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetryAttendees).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <AddMemberSheet
+        open
+        event={v2Event({ status: "closed", capacity: 8 })}
+        attendees={[]}
+        confirmedSpots={0}
+        capacity={8}
+        onClose={() => {}}
+      />,
+    );
+
+    const memberTab = screen.getByRole("tab", { name: "Member" });
+    memberTab.focus();
+    fireEvent.keyDown(memberTab, { key: "ArrowRight" });
+    const guestTab = screen.getByRole("tab", { name: "Guest" });
+    expect(guestTab.getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.click(await screen.findByRole("button", { name: /Ashok Rao/i }));
+    fireEvent.change(screen.getByLabelText("Search payers"), { target: { value: "Beatrice" } });
+    expect(screen.getByText(/Selected payer: Ashok Rao/i)).toBeTruthy();
+
+    fireEvent.keyDown(guestTab, { key: "ArrowLeft" });
+    expect(screen.getByRole("tab", { name: "Member" }).getAttribute("aria-selected")).toBe("true");
   });
 });

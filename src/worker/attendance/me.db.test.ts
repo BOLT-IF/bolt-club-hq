@@ -533,4 +533,68 @@ describe("member attendance & why history (S8.2)", () => {
     expect(item.netChargedSek).toBe(170);
     expect(item.why).toBe("Confirmed spot — 85 kr share.");
   });
+
+  it("Gate C: explainEventWhy reflects non-zero independent guest charges when member cancelled own RSVP", async () => {
+    const admin = await makeMember(t.db, { id: "mem_adm_gc", role: "admin" });
+    const m = await makeMember(t.db, { id: "mem_gc_payer", displayName: "Payer Pat" });
+    const ledger = createLedgerService({ db: t.db, clock });
+
+    await t.db.insert(event).values({
+      id: "evt_gc_cancel_plus_guest",
+      kind: "admin_oneoff",
+      createdBy: admin.id,
+      title: "Mixed Doubles Gate C",
+      format: "Mixed Doubles",
+      startsAt: new Date("2027-04-02T09:00:00Z"),
+      endsAt: new Date("2027-04-02T10:30:00Z"),
+      location: "Hall A",
+      capacity: 8,
+      adhocFee: 85,
+      adhocFeeMode: "per_player",
+      maxGuestsPerMember: 1,
+      rsvpCloseAt: new Date("2027-04-01T20:00:00Z"),
+      allocationMode: "tiered",
+      bookingPolicy: "v2",
+      status: "closed",
+      shareSlug: "mixed-gc",
+      closedProcessedAt: new Date("2027-04-01T20:00:00Z"),
+    });
+    await t.db.insert(rsvp).values({
+      id: "rsvp_gc_cancelled",
+      eventId: "evt_gc_cancel_plus_guest",
+      memberId: m.id,
+      status: "cancelled",
+      tier: 2,
+      requestedAt: new Date("2027-04-01T10:00:00Z"),
+      cancelledAt: new Date("2027-04-01T11:00:00Z"),
+    });
+    await t.db.insert(guest).values({
+      id: "gst_gc_ind",
+      rsvpId: null,
+      eventId: "evt_gc_cancel_plus_guest",
+      hostMemberId: m.id,
+      name: "Ravi",
+      status: "confirmed",
+      tier: 3,
+      requestedAt: new Date("2027-04-01T21:00:00Z"),
+    });
+    await ledger.charge({
+      memberId: m.id,
+      amountSek: 85,
+      reason: "guest",
+      eventId: "evt_gc_cancel_plus_guest",
+      guestId: "gst_gc_ind",
+      idempotencyKey: "org-add-guest:evt_gc_cancel_plus_guest:gst_gc_ind",
+    });
+
+    const res = await getHistory(m.clerkUserId);
+    expect(res.status).toBe(200);
+    const body = await res.json<{
+      items: Array<{ eventId: string; netChargedSek: number; why: string }>;
+    }>();
+    const item = body.items.find((i) => i.eventId === "evt_gc_cancel_plus_guest")!;
+    expect(item.netChargedSek).toBe(85);
+    expect(item.why).toContain("85 kr");
+    expect(item.why.toLowerCase()).not.toContain("no charge");
+  });
 });

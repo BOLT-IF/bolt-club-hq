@@ -363,4 +363,42 @@ describe("AttendancePanel (S8.1)", () => {
       expect(putCalls[1]?.key).not.toBe(putCalls[0]?.key);
     });
   });
+
+  it("Gate C: shows Unsaved (N) instead of Locked after 7 days when admin can edit", async () => {
+    configureApiClient({
+      fetch: () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              eventId: "evt_1",
+              lockedForOrganizer: true,
+              canEdit: true,
+              hasUnmarked: true,
+              rosterVersion: "m:rsvp_1",
+              attendees: [
+                {
+                  kind: "member",
+                  id: "rsvp_1",
+                  memberId: "mem_1",
+                  name: "Alice",
+                  tier: 1,
+                  attendance: "unknown",
+                  effectiveAttendance: "attended",
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        ),
+    });
+
+    render(<AttendancePanel event={baseEvent} viewer={managerViewer} />);
+    await screen.findByText("Alice");
+    expect(screen.queryByText("Locked after 7 days")).toBeNull();
+    expect(screen.getByText("Default: Attended")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Alice: Attended/i }));
+    expect(screen.getByText("Unsaved (1)")).toBeTruthy();
+    expect(screen.queryByText("Locked after 7 days")).toBeNull();
+  });
 });

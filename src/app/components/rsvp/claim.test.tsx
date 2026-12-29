@@ -284,8 +284,11 @@ describe("CapacityPanel & RsvpSlot claim (S4.4b)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Preview Change" }));
 
     expect(
-      await screen.findByText(/Remove independent guests before reducing capacity below 2\./i),
+      await screen.findByText(
+        /Remove independent guests from Attendees before reducing capacity below 2\./i,
+      ),
     ).toBeTruthy();
+    expect(screen.queryByText(/Moved to waitlist:/i)).toBeNull();
     expect(screen.getByRole<HTMLButtonElement>("button", { name: /override/i }).disabled).toBe(
       true,
     );

@@ -325,4 +325,191 @@ describe("OrganizerToolsHub & integrated AttendeesPanel roster controls", () => 
     fireEvent.click(btn);
     expect(await screen.findByRole("dialog", { name: "Invited Players" })).toBeTruthy();
   });
+
+  it("S16.2: preserves unsaved no_show marks across + Add Player -> Back, error, and successful add (with reload)", async () => {
+    let addedGuest = false;
+    let previewShouldFail = true;
+
+    configureApiClient({
+      fetch: vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const path = url.replace(/^\/api\/v1/, "");
+        const method = init?.method ?? "GET";
+
+        if (method === "GET" && path === "/events/evt_1/attendance") {
+          return Promise.resolve(
+            json(200, {
+              eventId: "evt_1",
+              rosterVersion: addedGuest ? "g:gst_new,m:rsvp_1" : "m:rsvp_1",
+              lockedForOrganizer: false,
+              canEdit: true,
+              canAddPlayer: true,
+              closedTerm: false,
+              hasUnmarked: true,
+              attendees: addedGuest
+                ? [
+                    {
+                      kind: "member",
+                      id: "rsvp_1",
+                      memberId: "m_1",
+                      name: "Ada Lovelace",
+                      tier: 1,
+                      attendance: "unknown",
+                      effectiveAttendance: "attended",
+                    },
+                    {
+                      kind: "guest",
+                      id: "gst_new",
+                      hostMemberId: "m_1",
+                      hostName: "Ada Lovelace",
+                      isIndependent: true,
+                      name: "Ravi",
+                      tier: 3,
+                      attendance: "unknown",
+                      effectiveAttendance: "attended",
+                    },
+                  ]
+                : [
+                    {
+                      kind: "member",
+                      id: "rsvp_1",
+                      memberId: "m_1",
+                      name: "Ada Lovelace",
+                      tier: 1,
+                      attendance: "unknown",
+                      effectiveAttendance: "attended",
+                    },
+                  ],
+            }),
+          );
+        }
+        if (method === "GET" && path === "/events/evt_1/attendees") {
+          return Promise.resolve(
+            json(200, {
+              eventId: "evt_1",
+              capacity: 2,
+              attendees: [
+                {
+                  memberId: "m_1",
+                  displayName: "Ada Lovelace",
+                  status: "confirmed",
+                  guestCount: 0,
+                  requestedAt: "2027-04-01T10:00:00Z",
+                },
+              ],
+              independentGuests: addedGuest
+                ? [
+                    {
+                      id: "gst_new",
+                      hostMemberId: "m_1",
+                      hostDisplayName: "Ada Lovelace",
+                      status: "confirmed",
+                      requestedAt: "2027-04-01T19:05:00Z",
+                    },
+                  ]
+                : [],
+              declined: [],
+            }),
+          );
+        }
+        if (method === "GET" && path === "/members") {
+          return Promise.resolve(
+            json(200, {
+              members: [{ id: "m_1", displayName: "Ada Lovelace", rosterName: "Ada" }],
+            }),
+          );
+        }
+        if (method === "POST" && path === "/events/evt_1/roster/add-guest/preview") {
+          if (previewShouldFail) {
+            previewShouldFail = false;
+            return Promise.resolve(json(500, { error: "server_error" }));
+          }
+          return Promise.resolve(
+            json(200, {
+              preview: {
+                policy: "v2",
+                eventStatus: "closed",
+                guestName: "Ravi",
+                payerMemberId: "m_1",
+                payerDisplayName: "Ada Lovelace",
+                payerHasRsvp: true,
+                chargeSek: 120,
+                currentConfirmed: 1,
+                currentCapacity: 2,
+                isFull: false,
+                finalConfirmed: 2,
+                finalCapacity: 2,
+                requiresCapacityBump: false,
+                beforeStart: false,
+                closedTerm: false,
+                eligibleQueueCount: 0,
+                requiresOverride: false,
+                displacedOfferCount: 0,
+                displacedSeats: [],
+                expected: {
+                  chargeSek: 120,
+                  currentCapacity: 2,
+                  finalCapacity: 2,
+                  currentConfirmed: 1,
+                  displacedOfferCount: 0,
+                  displacedSeatIds: [],
+                },
+              },
+            }),
+          );
+        }
+        if (method === "POST" && path === "/events/evt_1/roster/add-guest") {
+          addedGuest = true;
+          return Promise.resolve(
+            json(200, {
+              guest: { id: "gst_new", hostMemberId: "m_1", status: "confirmed" },
+              chargedSek: 120,
+              capacityBefore: 2,
+              capacityAfter: 2,
+            }),
+          );
+        }
+        return Promise.resolve(json(404, {}));
+      }),
+    });
+
+    render(<OrganizerToolsHub event={{ ...EVENT, bookingPolicy: "v2" }} viewer={managerViewer} />);
+
+    // Open Attendance and mark Ada Lovelace as No-Show (unsaved).
+    fireEvent.click(screen.getByRole("button", { name: /Attendance/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Ada Lovelace: Attended/i }));
+    expect(screen.getByRole("button", { name: /Ada Lovelace: No-Show/i })).toBeTruthy();
+
+    // 1. Click + Add Player -> swaps to Add Player sheet -> Back reopens Attendance with No-Show intact.
+    fireEvent.click(screen.getByRole("button", { name: /\+ Add Player/i }));
+    expect(await screen.findByRole("dialog", { name: "Add Player" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("dialog", { name: "Attendance" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Ada Lovelace: No-Show/i })).toBeTruthy();
+
+    // 2. Click + Add Player -> Guest tab -> trigger preview error -> Back still keeps No-Show intact.
+    fireEvent.click(screen.getByRole("button", { name: /\+ Add Player/i }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Guest" }));
+    fireEvent.change(screen.getByLabelText(/Guest Name/i), { target: { value: "Ravi" } });
+    fireEvent.click(await screen.findByRole("button", { name: /Ada Lovelace/i }));
+    fireEvent.click(screen.getByRole("switch", { name: /Payer Agreed to Cover Fee/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Review & Add" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("button", { name: /Ada Lovelace: No-Show/i })).toBeTruthy();
+
+    // 3. Click + Add Player -> Guest tab -> successful add reopens Attendance with live Ravi row AND Ada still No-Show!
+    fireEvent.click(screen.getByRole("button", { name: /\+ Add Player/i }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Guest" }));
+    fireEvent.change(screen.getByLabelText(/Guest Name/i), { target: { value: "Ravi" } });
+    fireEvent.click(await screen.findByRole("button", { name: /Ada Lovelace/i }));
+    fireEvent.click(screen.getByRole("switch", { name: /Payer Agreed to Cover Fee/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Review & Add" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add Guest" }));
+
+    expect(await screen.findByRole("dialog", { name: "Attendance" })).toBeTruthy();
+    expect(await screen.findByText("Ravi")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Ada Lovelace: No-Show/i })).toBeTruthy();
+  });
 });

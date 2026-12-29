@@ -163,19 +163,10 @@ export async function fillInstant(tx: Tx, clock: Clock, e: EventRow, exceptRsvpI
     .select()
     .from(rsvp)
     .where(and(eq(rsvp.eventId, e.id), inArray(rsvp.status, ["confirmed", "waitlisted"])));
-  const memberIds = members.map((m) => m.id);
-  const guests =
-    memberIds.length === 0
-      ? []
-      : await tx
-          .select()
-          .from(guest)
-          .where(
-            and(
-              inArray(guest.rsvpId, memberIds),
-              inArray(guest.status, ["confirmed", "waitlisted"]),
-            ),
-          );
+  const guests = await tx
+    .select()
+    .from(guest)
+    .where(and(eq(guest.eventId, e.id), inArray(guest.status, ["confirmed", "waitlisted"])));
 
   const toCandidate = (status: string) => (status === "confirmed" ? "confirmed" : "waitlist");
   const roster = {
@@ -192,6 +183,7 @@ export async function fillInstant(tx: Tx, clock: Clock, e: EventRow, exceptRsvpI
     });
   }
   for (const g of guests) {
+    if (g.status !== "confirmed" && g.rsvpId === null) continue;
     roster[toCandidate(g.status)].push({
       kind: "guest",
       id: g.id,
@@ -328,6 +320,8 @@ export async function putRsvp(
         added.map((name, i) => ({
           id: `gst_${String(active.length + i).padStart(2, "0")}_${crypto.randomUUID()}`,
           rsvpId: row.id,
+          eventId: e.id,
+          hostMemberId: input.memberId,
           name,
           status: newGuestStatus,
           tier: 3,
@@ -510,10 +504,19 @@ export interface DeclinedMemberView {
   respondedAt: string;
 }
 
+export interface IndependentGuestView {
+  id?: string;
+  hostMemberId: string;
+  hostDisplayName: string;
+  status: (typeof ACTIVE_STATUSES)[number];
+  requestedAt: string;
+}
+
 export interface EventAttendeesView {
   eventId: string;
   capacity: number;
   attendees: EventAttendeeView[];
+  independentGuests: IndependentGuestView[];
   declined: DeclinedMemberView[];
 }
 
@@ -550,27 +553,37 @@ export async function getEventAttendees(
         .where(and(eq(rsvp.eventId, eventId), inArray(rsvp.status, activeStatuses)))
         .orderBy(asc(rsvp.requestedAt), asc(rsvp.id));
 
-      const rsvpIds = rsvpRows.map((r) => r.rsvpId);
-      const guestRows =
-        rsvpIds.length > 0
-          ? await tx
-              .select({
-                id: guest.id,
-                rsvpId: guest.rsvpId,
-                status: guest.status,
-                requestedAt: guest.requestedAt,
-              })
-              .from(guest)
-              .where(and(inArray(guest.rsvpId, rsvpIds), inArray(guest.status, activeStatuses)))
-              .orderBy(asc(guest.requestedAt), asc(guest.id))
-          : [];
+      const guestRows = await tx
+        .select({
+          id: guest.id,
+          rsvpId: guest.rsvpId,
+          hostMemberId: guest.hostMemberId,
+          hostDisplayName: member.displayName,
+          status: guest.status,
+          requestedAt: guest.requestedAt,
+        })
+        .from(guest)
+        .innerJoin(member, eq(member.id, guest.hostMemberId))
+        .where(and(eq(guest.eventId, eventId), inArray(guest.status, activeStatuses)))
+        .orderBy(asc(guest.requestedAt), asc(guest.id));
 
       // Match guestsOf order so guest numbers agree with the host's form.
       // Keep names private; include guest IDs only for organizers who can manage the event.
       const includeGuestIds = options?.includeGuestIds === true;
       const guestsByRsvp = new Map<string, EventAttendeeView["guests"]>();
+      const independentGuests: IndependentGuestView[] = [];
       for (const g of guestRows) {
         if (!isActive(g.status)) continue;
+        if (g.rsvpId === null) {
+          independentGuests.push({
+            ...(includeGuestIds ? { id: g.id } : {}),
+            hostMemberId: g.hostMemberId,
+            hostDisplayName: g.hostDisplayName,
+            status: g.status,
+            requestedAt: g.requestedAt.toISOString(),
+          });
+          continue;
+        }
         const guests = guestsByRsvp.get(g.rsvpId) ?? [];
         guests.push({
           ...(includeGuestIds ? { id: g.id } : {}),
@@ -648,6 +661,7 @@ export async function getEventAttendees(
         eventId: e.id,
         capacity: e.capacity,
         attendees: [...confirmed, ...offered, ...requested, ...waitlisted],
+        independentGuests,
         declined,
       };
     },

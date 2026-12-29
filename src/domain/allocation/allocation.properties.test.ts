@@ -88,7 +88,7 @@ describe("allocation properties", () => {
         const roster = allocate({ mode, capacity, candidates });
         const hosts = confirmedMemberIds(roster);
         for (const c of roster.confirmed) {
-          if (c.kind === "guest") expect(hosts.has(c.hostId)).toBe(true);
+          if (c.kind === "guest") expect(c.hostId !== null && hosts.has(c.hostId)).toBe(true);
         }
       }),
       { numRuns: RUNS },
@@ -194,10 +194,10 @@ describe("allocation properties", () => {
         expect(result.roster.confirmed.length).toBeLessThanOrEqual(capacity);
         const hosts = confirmedMemberIds(result.roster);
         for (const c of result.roster.confirmed) {
-          if (c.kind === "guest") expect(hosts.has(c.hostId)).toBe(true);
+          if (c.kind === "guest") expect(c.hostId !== null && hosts.has(c.hostId)).toBe(true);
         }
         const eligibleWaiting = result.roster.waitlist.some(
-          (c) => c.kind === "member" || hosts.has(c.hostId),
+          (c) => c.kind === "member" || (c.hostId !== null && hosts.has(c.hostId)),
         );
         if (eligibleWaiting) expect(result.roster.confirmed.length).toBe(capacity);
       }),

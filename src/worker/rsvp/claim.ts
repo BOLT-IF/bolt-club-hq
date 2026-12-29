@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 
 import { event, guest, rsvp } from "../../../db/schema";
@@ -87,12 +87,7 @@ async function guestsOf(tx: Tx, rsvpId: string): Promise<GuestRow[]> {
     .orderBy(asc(guest.requestedAt), asc(guest.id));
 }
 
-async function clearRemainingOffersIfFull(
-  tx: Tx,
-  clock: Clock,
-  e: EventRow,
-  rsvpIds: readonly string[],
-): Promise<void> {
+async function clearRemainingOffersIfFull(tx: Tx, clock: Clock, e: EventRow): Promise<void> {
   // Capture who is about to lose their offer BEFORE the update, so they can be
   // told (F-I1-006): a losing claim race previously demoted them to waitlisted
   // with no signal at all — they found out on their next app open.
@@ -100,26 +95,20 @@ async function clearRemainingOffersIfFull(
     .select({ id: rsvp.id, memberId: rsvp.memberId })
     .from(rsvp)
     .where(and(eq(rsvp.eventId, e.id), eq(rsvp.status, "offered")));
-  const losingGuests =
-    rsvpIds.length > 0
-      ? await tx
-          .select({ id: guest.id, name: guest.name, memberId: rsvp.memberId })
-          .from(guest)
-          .innerJoin(rsvp, eq(guest.rsvpId, rsvp.id))
-          .where(and(inArray(guest.rsvpId, [...rsvpIds]), eq(guest.status, "offered")))
-      : [];
+  const losingGuests = await tx
+    .select({ id: guest.id, name: guest.name, hostMemberId: guest.hostMemberId })
+    .from(guest)
+    .where(and(eq(guest.eventId, e.id), eq(guest.status, "offered")));
 
   await tx
     .update(rsvp)
     .set({ status: "waitlisted" })
     .where(and(eq(rsvp.eventId, e.id), eq(rsvp.status, "offered")));
 
-  if (rsvpIds.length > 0) {
-    await tx
-      .update(guest)
-      .set({ status: "waitlisted" })
-      .where(and(inArray(guest.rsvpId, [...rsvpIds]), eq(guest.status, "offered")));
-  }
+  await tx
+    .update(guest)
+    .set({ status: "waitlisted" })
+    .where(and(eq(guest.eventId, e.id), eq(guest.status, "offered")));
 
   const notify = createNotifyPort({ db: tx, clock });
   const atMs = String(clock.now().getTime());
@@ -135,7 +124,7 @@ async function clearRemainingOffersIfFull(
   }
   for (const g of losingGuests) {
     await notify.notify({
-      memberId: g.memberId,
+      memberId: g.hostMemberId,
       category: "rsvp_status",
       title: "Guest spot no longer available",
       body: `The open spot for your guest ${g.name} at ${e.title} was claimed by someone else; they are back on the waitlist.`,
@@ -223,7 +212,7 @@ export async function claimSpot(
         : ({ ok: false, error: "not_offered" } as const);
     }
 
-    const { roster, rsvpIds } = await loadRoster(tx, e);
+    const { roster } = await loadRoster(tx, e);
 
     if (input.guestId) {
       const currentGuests = await guestsOf(tx, row.id);
@@ -282,7 +271,7 @@ export async function claimSpot(
         const newConfirmedCount = decision.roster.confirmed.length;
         await afterSeatsFilled(tx, clock, e, 1);
         if (newConfirmedCount >= e.capacity) {
-          await clearRemainingOffersIfFull(tx, clock, e, rsvpIds);
+          await clearRemainingOffersIfFull(tx, clock, e);
         }
       }
 
@@ -368,7 +357,7 @@ export async function claimSpot(
       const newConfirmedCount = decision.roster.confirmed.length;
       await afterSeatsFilled(tx, clock, e, 1);
       if (newConfirmedCount >= e.capacity) {
-        await clearRemainingOffersIfFull(tx, clock, e, rsvpIds);
+        await clearRemainingOffersIfFull(tx, clock, e);
       }
     }
 

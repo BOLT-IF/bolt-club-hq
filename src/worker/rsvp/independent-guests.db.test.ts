@@ -8,7 +8,6 @@ import {
   clubSettings,
   event,
   guest,
-  ledgerEntry,
   notification,
   rsvp,
   series,
@@ -17,7 +16,7 @@ import {
 import { runAttendanceAlertTick } from "../attendance/alert-tick";
 import attendanceRoutes from "../attendance/routes";
 import { FixedClock } from "../core/clock";
-import { configureRequestDeps } from "../core/context";
+import { configureRequestDeps, contextMiddleware } from "../core/context";
 import { TEST_IDENTITY_HEADER } from "../core/test-identity";
 import { configureEventsDeps } from "../events/deps";
 import { createEvent } from "../events/model";
@@ -70,6 +69,7 @@ describe("S16.1 independent guests & 0018 migration (C01, C05)", () => {
   const app = () =>
     new Hono<AppEnv>()
       .use("*", requestIdMiddleware({ now: () => clock.now().getTime() }))
+      .use("*", contextMiddleware())
       .route("/", rsvpRoutes)
       .route("/", attendanceRoutes)
       .route("/", rosterLinkRoutes)
@@ -775,7 +775,7 @@ describe("S16.1 independent guests & 0018 migration (C01, C05)", () => {
     const [waiterAfterExit] = await t.db.select().from(rsvp).where(eq(rsvp.id, "rsv_closed_wait"));
     expect(waiterAfterExit?.status).toBe("offered");
 
-    configureClerkErase(() => Promise.resolve());
+    configureClerkErase({ deleteUser: () => Promise.resolve() });
     const eraseRes = await eraseMember(t.db, clock, testEnv, {
       targetId: absentPayer.id,
       actor: { id: admin.id, role: "admin", status: "active", seriesIds: [] },
@@ -1208,7 +1208,7 @@ describe("S16.1 independent guests & 0018 migration (C01, C05)", () => {
     );
     expect(await ledger.balance(absentPayer.id)).toBe(300);
 
-    // 3b. reduce_headcount -> cancelled, charge reversed, capacity 5 -> 4
+    // 3b. reduce_headcount -> cancelled, charge reversed, capacity 5 -> 1 (remaining confirmed)
     const p2 = await send("POST", `/events/${ev.id}/roster/remove/preview`, admin.clerkUserId, {
       body: { memberId: absentPayer.id, guestId: "gst_rem_2", reason: "reduce_headcount" },
     });
@@ -1225,10 +1225,10 @@ describe("S16.1 independent guests & 0018 migration (C01, C05)", () => {
     expect((await t.db.select().from(guest).where(eq(guest.id, "gst_rem_2")))[0]?.status).toBe(
       "cancelled",
     );
-    expect((await t.db.select().from(event).where(eq(event.id, ev.id)))[0]?.capacity).toBe(4);
+    expect((await t.db.select().from(event).where(eq(event.id, ev.id)))[0]?.capacity).toBe(1);
     expect(await ledger.balance(absentPayer.id)).toBe(200);
 
-    // 3c. admin_correction -> cancelled, charge reversed, capacity stays 4, PII-free booking_action & clean replay
+    // 3c. admin_correction -> cancelled, charge reversed, capacity stays 1, PII-free booking_action & clean replay
     const p3 = await send("POST", `/events/${ev.id}/roster/remove/preview`, admin.clerkUserId, {
       body: { memberId: absentPayer.id, guestId: "gst_rem_3", reason: "admin_correction" },
     });

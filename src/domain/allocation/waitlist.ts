@@ -18,7 +18,8 @@ export function fillFromWaitlist(
   const promoted: Candidate[] = [];
 
   for (const candidate of ordered) {
-    const eligible = candidate.kind === "member" || hostIds.has(candidate.hostId);
+    const eligible =
+      candidate.kind === "member" || (candidate.hostId !== null && hostIds.has(candidate.hostId));
     if (eligible && confirmed.length < roster.capacity) {
       confirmed.push(candidate);
       promoted.push(candidate);
@@ -43,7 +44,10 @@ export function claimOffer(input: { roster: Roster; candidateId: string }): Clai
   const candidate = roster.waitlist.find((item) => item.id === candidateId);
   if (!candidate) return { status: "rejected", reason: "not_offered" };
 
-  if (candidate.kind === "guest" && !confirmedHostIds(roster.confirmed).has(candidate.hostId)) {
+  if (
+    candidate.kind === "guest" &&
+    (candidate.hostId === null || !confirmedHostIds(roster.confirmed).has(candidate.hostId))
+  ) {
     return { status: "rejected", reason: "host_not_confirmed" };
   }
   if (roster.confirmed.length >= roster.capacity) {

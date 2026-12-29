@@ -445,8 +445,7 @@ export default new Hono<AppEnv>()
           const [guestCountRow] = await tx
             .select({ n: count() })
             .from(guest)
-            .innerJoin(rsvp, eq(guest.rsvpId, rsvp.id))
-            .where(and(eq(rsvp.eventId, eventId), eq(guest.status, "confirmed")));
+            .where(and(eq(guest.eventId, eventId), eq(guest.status, "confirmed")));
           const confirmedCount = (memberCountRow?.n ?? 0) + (guestCountRow?.n ?? 0);
           if (patch.capacity < confirmedCount) {
             return fail(409, "capacity_below_confirmed", {

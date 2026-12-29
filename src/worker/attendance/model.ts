@@ -34,7 +34,9 @@ export interface AttendanceRowView {
   readonly id: string;
   readonly memberId?: string;
   readonly rsvpId?: string;
+  readonly hostMemberId?: string;
   readonly hostName?: string;
+  readonly isIndependent?: boolean;
   readonly name: string;
   readonly tier: number;
   readonly attendance: StoredAttendance;
@@ -88,6 +90,7 @@ async function loadAttendanceView(
     .select({
       id: guest.id,
       rsvpId: guest.rsvpId,
+      hostMemberId: guest.hostMemberId,
       hostName: member.displayName,
       name: guest.name,
       tier: guest.tier,
@@ -95,9 +98,8 @@ async function loadAttendanceView(
       requestedAt: guest.requestedAt,
     })
     .from(guest)
-    .innerJoin(rsvp, eq(rsvp.id, guest.rsvpId))
-    .innerJoin(member, eq(member.id, rsvp.memberId))
-    .where(and(eq(rsvp.eventId, eventRow.id), eq(guest.status, "confirmed")));
+    .innerJoin(member, eq(member.id, guest.hostMemberId))
+    .where(and(eq(guest.eventId, eventRow.id), eq(guest.status, "confirmed")));
 
   const attendees: AttendanceRowView[] = [
     ...memberRows.map((row) => ({
@@ -113,8 +115,10 @@ async function loadAttendanceView(
     ...guestRows.map((row) => ({
       kind: "guest" as const,
       id: row.id,
-      rsvpId: row.rsvpId,
+      ...(row.rsvpId !== null ? { rsvpId: row.rsvpId } : {}),
+      hostMemberId: row.hostMemberId,
       hostName: row.hostName,
+      isIndependent: row.rsvpId === null,
       name: row.name,
       tier: row.tier,
       attendance: row.attendance,
@@ -176,8 +180,7 @@ export async function putAttendance(
     const confirmedGuests = await tx
       .select({ id: guest.id, attendance: guest.attendance })
       .from(guest)
-      .innerJoin(rsvp, eq(rsvp.id, guest.rsvpId))
-      .where(and(eq(rsvp.eventId, eventId), eq(guest.status, "confirmed")));
+      .where(and(eq(guest.eventId, eventId), eq(guest.status, "confirmed")));
 
     const rsvpMap = new Map(confirmedRsvps.map((r) => [r.id, r.attendance]));
     const guestMap = new Map(confirmedGuests.map((g) => [g.id, g.attendance]));

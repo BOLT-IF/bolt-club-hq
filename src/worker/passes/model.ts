@@ -153,6 +153,7 @@ function calculateOffer(
   };
 }
 
+/** Counts only guests linked to the member's RSVP; independent guests are unaffected by pass downgrades. */
 async function countActiveGuests(tx: Tx, rsvpId: string): Promise<number> {
   const [{ n } = { n: 0 }] = await tx
     .select({ n: count() })

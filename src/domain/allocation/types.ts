@@ -17,7 +17,7 @@ export interface MemberCandidate {
 export interface GuestCandidate {
   readonly kind: "guest";
   readonly id: string;
-  readonly hostId: string;
+  readonly hostId: string | null;
   readonly tier: 3;
   readonly requestedAt: number;
 }

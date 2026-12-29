@@ -265,6 +265,8 @@ describe("event capacity changes (S4.4b)", () => {
     await t.db.insert(guest).values({
       id: "gst_offered_1",
       rsvpId: m1Rsvp!.id,
+      eventId: e.id,
+      hostMemberId: m1.id,
       name: "Offered Guest",
       status: "offered",
       tier: 3,

@@ -22,14 +22,11 @@ export async function loadRoster(tx: Tx, e: EventRow) {
     .orderBy(asc(rsvp.requestedAt), asc(rsvp.id));
 
   const rsvpIds = members.map((m) => m.id);
-  const guests: GuestRow[] =
-    rsvpIds.length === 0
-      ? []
-      : await tx
-          .select()
-          .from(guest)
-          .where(and(inArray(guest.rsvpId, rsvpIds), inArray(guest.status, [...ACTIVE_STATUSES])))
-          .orderBy(asc(guest.requestedAt), asc(guest.id));
+  const guests: GuestRow[] = await tx
+    .select()
+    .from(guest)
+    .where(and(eq(guest.eventId, e.id), inArray(guest.status, [...ACTIVE_STATUSES])))
+    .orderBy(asc(guest.requestedAt), asc(guest.id));
 
   const confirmed: Candidate[] = [];
   const waitlist: Candidate[] = [];
@@ -54,7 +51,7 @@ export async function loadRoster(tx: Tx, e: EventRow) {
       requestedAt: g.requestedAt.getTime(),
     };
     if (g.status === "confirmed") confirmed.push(candidate);
-    else waitlist.push(candidate);
+    else if (g.rsvpId !== null) waitlist.push(candidate);
   }
 
   return {

@@ -3,6 +3,7 @@ import {
   boolean,
   check,
   date,
+  foreignKey,
   index,
   integer,
   pgEnum,
@@ -257,25 +258,46 @@ export const rsvp = pgTable(
     ),
     activeChargeReused: boolean("active_charge_reused").notNull().default(false),
   },
-  (t) => [uniqueIndex("rsvp_event_member_unique").on(t.eventId, t.memberId)],
+  (t) => [
+    uniqueIndex("rsvp_event_member_unique").on(t.eventId, t.memberId),
+    unique("rsvp_id_event_member_unique").on(t.id, t.eventId, t.memberId),
+  ],
 );
 
-export const guest = pgTable("guest", {
-  id: text("id").primaryKey(),
-  rsvpId: text("rsvp_id")
-    .notNull()
-    .references(() => rsvp.id),
-  name: text("name").notNull(),
-  status: rsvpStatus("status").notNull(),
-  tier: integer("tier").notNull().default(3),
-  requestedAt: timestamp("requested_at", { withTimezone: true }).notNull(),
-  cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
-  refilled: boolean("refilled").notNull().default(false),
-  attendance: attendance("attendance").notNull().default("unknown"),
-  firstLateCancelledAt: timestamp("first_late_cancelled_at", { withTimezone: true }),
-  offerId: text("offer_id"),
-  activeChargeEntryId: text("active_charge_entry_id").references((): AnyPgColumn => ledgerEntry.id),
-});
+export const guest = pgTable(
+  "guest",
+  {
+    id: text("id").primaryKey(),
+    rsvpId: text("rsvp_id"),
+    eventId: text("event_id")
+      .notNull()
+      .references(() => event.id),
+    hostMemberId: text("host_member_id")
+      .notNull()
+      .references(() => member.id),
+    name: text("name").notNull(),
+    status: rsvpStatus("status").notNull(),
+    tier: integer("tier").notNull().default(3),
+    requestedAt: timestamp("requested_at", { withTimezone: true }).notNull(),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    refilled: boolean("refilled").notNull().default(false),
+    attendance: attendance("attendance").notNull().default("unknown"),
+    firstLateCancelledAt: timestamp("first_late_cancelled_at", { withTimezone: true }),
+    offerId: text("offer_id"),
+    activeChargeEntryId: text("active_charge_entry_id").references(
+      (): AnyPgColumn => ledgerEntry.id,
+    ),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.rsvpId, t.eventId, t.hostMemberId],
+      foreignColumns: [rsvp.id, rsvp.eventId, rsvp.memberId],
+      name: "guest_rsvp_event_host_fk",
+    }),
+    index("guest_event_status_idx").on(t.eventId, t.status),
+    index("guest_host_member_idx").on(t.hostMemberId),
+  ],
+);
 
 /** Durable booking action log for retry recovery independent of HTTP idempotency cache (S14.0). Store IDs/statuses/amounts only — never PII. */
 export const bookingAction = pgTable(

@@ -785,7 +785,7 @@ async function simulate(cfg: WeekCfg): Promise<WeekResult> {
       if (statusOf("M2")?.refilled !== true)
         lateCancelViolations.push(`${ev.date}: M2 not marked refilled`);
       const evRsvpIds = new Set(rsvpRows.filter((r) => r.eventId === ev.id).map((r) => r.id));
-      for (const g of guestRows.filter((x) => evRsvpIds.has(x.rsvpId))) {
+      for (const g of guestRows.filter((x) => x.rsvpId !== null && evRsvpIds.has(x.rsvpId))) {
         if (g.status !== "waitlisted")
           lateCancelViolations.push(
             `${ev.date}: guest ${g.name} status ${g.status} expected waitlisted`,

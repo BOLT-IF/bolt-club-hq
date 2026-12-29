@@ -487,6 +487,8 @@ describe("recurrence, skip-dates, occurrence edits (S3.2)", () => {
       await t.db.insert(guest).values({
         id: "g1",
         rsvpId: "r1",
+        eventId: first!.id,
+        hostMemberId: memberA.id,
         name: "Guest One",
         status: "confirmed",
         tier: 3,

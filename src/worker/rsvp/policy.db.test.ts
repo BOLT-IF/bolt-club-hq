@@ -195,6 +195,8 @@ describe("booking policy & rollout (S14.0 / A01)", () => {
     await t.db.insert(guest).values({
       id: "gst_prot",
       rsvpId: "rsv_guest_host",
+      eventId: withGuest.id,
+      hostMemberId: p1.id,
       name: "Guest A",
       status: "late_cancelled",
       tier: 3,

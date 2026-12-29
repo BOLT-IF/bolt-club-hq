@@ -15,7 +15,6 @@ import {
   paymentClaim,
   pushSubscription,
   receipt,
-  rsvp,
   seriesCaptain,
   seriesDiscountEligible,
   seriesInvitedMember,
@@ -165,14 +164,7 @@ export async function eraseMember(
       await tx.delete(idempotencyRecord).where(eq(idempotencyRecord.actorId, targetId));
       await tx.delete(bookingAction).where(eq(bookingAction.actorId, targetId));
 
-      const memberRsvps = await tx
-        .select({ id: rsvp.id })
-        .from(rsvp)
-        .where(eq(rsvp.memberId, targetId));
-      const rsvpIds = memberRsvps.map((r) => r.id);
-      if (rsvpIds.length > 0) {
-        await tx.update(guest).set({ name: "Guest" }).where(inArray(guest.rsvpId, rsvpIds));
-      }
+      await tx.update(guest).set({ name: "Guest" }).where(eq(guest.hostMemberId, targetId));
 
       await tx.update(paymentClaim).set({ note: null }).where(eq(paymentClaim.memberId, targetId));
 

@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 
 import { clubSettings, event, guest, rsvp } from "../../../db/schema";
@@ -143,7 +143,7 @@ async function applyPromoted(
       count++;
     } else {
       const g = guestById.get(p.id);
-      if (!g) continue;
+      if (!g || g.rsvpId === null) continue;
       const host = memberById.get(g.rsvpId);
       if (!host) continue;
       await tx.update(guest).set({ status: "confirmed" }).where(eq(guest.id, g.id));
@@ -152,14 +152,14 @@ async function applyPromoted(
           tx,
           clock,
           e,
-          host.memberId,
+          g.hostMemberId,
           host.tier,
           g.id,
           `guest:${g.id}:${String(now.getTime())}`,
         );
       }
       await notify.notify({
-        memberId: host.memberId,
+        memberId: g.hostMemberId,
         category: "rsvp_status",
         title: "Guest confirmed",
         body: `Your guest ${g.name} for ${e.title} has been confirmed from the waitlist.`,
@@ -197,6 +197,11 @@ export type CapacityResult =
         | "idempotency_key_payload_mismatch";
     }
   | { ok: false; error: "capacity_below_confirmed"; confirmedCount: number; capacity: number }
+  | {
+      ok: false;
+      error: "independent_guest_blocks_reduction";
+      independentGuestCount: number;
+    }
   | {
       ok: false;
       error: "stale_action";
@@ -278,6 +283,13 @@ export async function changeEventCapacity(
     if (isV2) {
       if (!input.expected) return { ok: false, error: "invalid_body" } as const;
       v2Preview = await computeCapacityPreview(tx, clock, e, input.actor, input.capacity, now);
+      if (v2Preview.blockedByIndependentGuests) {
+        return {
+          ok: false,
+          error: "independent_guest_blocks_reduction",
+          independentGuestCount: v2Preview.independentGuestCount,
+        } as const;
+      }
       if (input.capacity < v2Preview.confirmedCount) {
         if (!input.override) {
           return {
@@ -324,6 +336,16 @@ export async function changeEventCapacity(
     // Lowering capacity
     if (input.capacity < e.capacity) {
       const confirmedCount = roster.confirmed.length;
+      const independentConfirmedCount = roster.confirmed.filter(
+        (c) => c.kind === "guest" && c.hostId === null,
+      ).length;
+      if (input.capacity < independentConfirmedCount) {
+        return {
+          ok: false,
+          error: "independent_guest_blocks_reduction",
+          independentGuestCount: independentConfirmedCount,
+        } as const;
+      }
       let waitlistedCount = 0;
       const bumpedSeatIds: string[] = [];
 
@@ -403,13 +425,11 @@ export async function changeEventCapacity(
             waitlistedCount++;
           } else {
             const g = guestById.get(target.id);
-            if (!g) continue;
-            const host = memberById.get(g.rsvpId);
-            if (!host) continue;
+            if (!g || g.rsvpId === null) continue;
 
             await reverseMemberEventCharges(tx, clock, {
               eventId: e.id,
-              memberId: host.memberId,
+              memberId: g.hostMemberId,
               guestId: g.id,
               actorId: input.actor.id,
               keyPrefix: "capacity",
@@ -420,7 +440,7 @@ export async function changeEventCapacity(
               .where(eq(guest.id, g.id));
 
             await notify.notify({
-              memberId: host.memberId,
+              memberId: g.hostMemberId,
               category: "rsvp_status",
               title: "Guest moved to waitlist",
               body: `Capacity for ${e.title} was reduced, so your guest ${g.name} has been moved to the waitlist.`,
@@ -453,13 +473,10 @@ export async function changeEventCapacity(
           .update(rsvp)
           .set({ status: "waitlisted" })
           .where(and(eq(rsvp.eventId, e.id), eq(rsvp.status, "offered")));
-        const eventRsvpIds = [...memberById.keys()];
-        if (eventRsvpIds.length > 0) {
-          await tx
-            .update(guest)
-            .set({ status: "waitlisted" })
-            .where(and(inArray(guest.rsvpId, eventRsvpIds), eq(guest.status, "offered")));
-        }
+        await tx
+          .update(guest)
+          .set({ status: "waitlisted" })
+          .where(and(eq(guest.eventId, e.id), eq(guest.status, "offered")));
       }
 
       await audit(
@@ -571,12 +588,10 @@ export async function changeEventCapacity(
               offeredCount++;
             } else {
               const g = guestById.get(candidate.id);
-              if (!g || g.status === "offered") continue;
-              const host = memberById.get(g.rsvpId);
-              if (!host) continue;
+              if (!g || g.rsvpId === null || g.status === "offered") continue;
               await tx.update(guest).set({ status: "offered" }).where(eq(guest.id, g.id));
               await notify.notify({
-                memberId: host.memberId,
+                memberId: g.hostMemberId,
                 category: "rsvp_status",
                 title: "Spot available for guest",
                 body: `A spot opened up for your guest ${g.name} at ${e.title}. Tap to claim it.`,
@@ -735,6 +750,15 @@ export default new Hono<AppEnv>()
             error: result.error,
             confirmedCount: result.confirmedCount,
             capacity: result.capacity,
+          },
+          409,
+        );
+      }
+      if (result.error === "independent_guest_blocks_reduction") {
+        return c.json(
+          {
+            error: result.error,
+            independentGuestCount: result.independentGuestCount,
           },
           409,
         );

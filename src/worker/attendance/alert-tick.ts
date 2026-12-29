@@ -18,8 +18,7 @@ function hasUnmarkedAttendanceSql() {
     )`,
     sql`EXISTS (
       SELECT 1 FROM ${guest}
-      INNER JOIN ${rsvp} ON ${rsvp.id} = ${guest.rsvpId}
-      WHERE ${rsvp.eventId} = ${event.id}
+      WHERE ${guest.eventId} = ${event.id}
         AND ${guest.status} = 'confirmed'
         AND ${guest.attendance} = 'unknown'
     )`,

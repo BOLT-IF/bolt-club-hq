@@ -25,7 +25,8 @@ export function allocate(input: AllocateInput): Roster {
   const hostIds = new Set<string>();
 
   for (const candidate of ordered) {
-    const eligible = candidate.kind === "member" || hostIds.has(candidate.hostId);
+    const eligible =
+      candidate.kind === "member" || (candidate.hostId !== null && hostIds.has(candidate.hostId));
     if (eligible && confirmed.length < capacity) {
       confirmed.push(candidate);
       if (candidate.kind === "member") hostIds.add(candidate.id);

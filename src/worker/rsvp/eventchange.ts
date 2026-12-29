@@ -140,11 +140,10 @@ export async function reverseMemberEventCharges(
       const guestRows = await tx
         .select({ id: guest.id, activeChargeEntryId: guest.activeChargeEntryId })
         .from(guest)
-        .innerJoin(rsvp, eq(guest.rsvpId, rsvp.id))
         .where(
           and(
-            eq(rsvp.eventId, input.eventId),
-            eq(rsvp.memberId, input.memberId),
+            eq(guest.eventId, input.eventId),
+            eq(guest.hostMemberId, input.memberId),
             inArray(guest.id, guestIds),
           ),
         );
@@ -378,17 +377,24 @@ export async function cancelEvent(
       .from(rsvp)
       .where(and(eq(rsvp.eventId, e.id), inArray(rsvp.status, [...ACTIVE_STATUSES])));
 
+    const activeGuests = await tx
+      .select({ id: guest.id, hostMemberId: guest.hostMemberId })
+      .from(guest)
+      .where(and(eq(guest.eventId, e.id), inArray(guest.status, [...ACTIVE_STATUSES])));
+
     const rsvpIds = activeRsvps.map((r) => r.id);
     if (rsvpIds.length > 0) {
       await tx
         .update(rsvp)
         .set({ status: "cancelled", cancelledAt: now })
         .where(inArray(rsvp.id, rsvpIds));
+    }
 
+    if (activeGuests.length > 0) {
       await tx
         .update(guest)
         .set({ status: "cancelled" })
-        .where(and(inArray(guest.rsvpId, rsvpIds), inArray(guest.status, [...ACTIVE_STATUSES])));
+        .where(and(eq(guest.eventId, e.id), inArray(guest.status, [...ACTIVE_STATUSES])));
     }
 
     const reversal = alias(ledgerEntry, "reversal");
@@ -441,6 +447,7 @@ export async function cancelEvent(
 
     const notifyMemberIds = new Set<string>([
       ...activeRsvps.map((r) => r.memberId),
+      ...activeGuests.map((g) => g.hostMemberId),
       ...unreversed.map((u) => u.memberId),
     ]);
     const notify = createNotifyPort({ db: tx, clock });

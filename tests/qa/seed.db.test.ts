@@ -708,6 +708,8 @@ describe.skipIf(!enabled)("qa seed dataset", () => {
       await db.insert(guest).values({
         id: "qa-guest-1",
         rsvpId: "qa-rsvp-0325-captain",
+        eventId: "qa-thu-0325",
+        hostMemberId: "qa-p4-captain",
         name: "Guest Anders",
         status: "confirmed",
         tier: 3,

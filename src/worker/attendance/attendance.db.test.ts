@@ -234,6 +234,8 @@ describe("attendance marking (S8.1)", () => {
       .values({
         id: "gst_1",
         rsvpId: rHost!.id,
+        eventId: evt.id,
+        hostMemberId: hostMember.id,
         name: "Guest Gus",
         status: "requested",
         tier: 3,

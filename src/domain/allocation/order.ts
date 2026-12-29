@@ -19,7 +19,9 @@ export function sortCandidates(
   const byId = new Map(pool.map((candidate) => [candidate.id, candidate]));
 
   const effectiveTime = (candidate: Candidate): number => {
-    if (mode === "tiered" || candidate.kind === "member") return candidate.requestedAt;
+    if (mode === "tiered" || candidate.kind === "member" || candidate.hostId === null) {
+      return candidate.requestedAt;
+    }
     const host = byId.get(candidate.hostId);
     return host ? Math.max(candidate.requestedAt, host.requestedAt) : candidate.requestedAt;
   };

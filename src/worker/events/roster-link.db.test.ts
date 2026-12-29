@@ -137,6 +137,8 @@ describe("roster-link route (S8.3)", () => {
     await t.db.insert(guest).values({
       id: `gst_${String(++seq)}`,
       rsvpId: rsvp1Id,
+      eventId: created.id,
+      hostMemberId: m1.id,
       name: "Hugo Dahl",
       status: "confirmed",
       tier: 3,

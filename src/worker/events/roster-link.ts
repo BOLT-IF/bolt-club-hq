@@ -53,8 +53,7 @@ export default new Hono<AppEnv>().get(
         requestedAt: guest.requestedAt,
       })
       .from(guest)
-      .innerJoin(rsvp, eq(rsvp.id, guest.rsvpId))
-      .where(and(eq(rsvp.eventId, row.id), eq(guest.status, "confirmed")));
+      .where(and(eq(guest.eventId, row.id), eq(guest.status, "confirmed")));
 
     const inputs: RosterPlayerInput[] = [
       ...memberRows.map((m) => ({

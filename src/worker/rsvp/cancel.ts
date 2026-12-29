@@ -1,17 +1,21 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, ne } from "drizzle-orm";
 
-import { rsvp } from "../../../db/schema";
+import { event, guest, rsvp } from "../../../db/schema";
+import { FixedClock } from "../core/clock";
 import type { RsvpCancelPort } from "../members/rsvp-cancel";
-import { cancelMemberRsvps } from "./model";
-import { lateCancelRsvp } from "./postclose";
+import { isInMaterialChangeWindow, reverseMemberEventCharges } from "./eventchange";
+import { cancelMemberRsvps, fillInstant } from "./model";
+import { lockBookingEvent } from "./offers";
+import { lateCancelRsvp, runPromotionAndRefill } from "./postclose";
 
 export { cancelMemberRsvps };
 
 const ACTIVE = ["requested", "confirmed", "waitlisted", "offered"] as const;
 
 /**
- * Production `rsvp.cancel` port (PLAN §6.7, S2.1/S4.2/S4.4a): cancels pre-close RSVPs for free
- * and runs post-close late-cancel (with guest cascade, promotion, and refill) on future closed events.
+ * Production `rsvp.cancel` port (PLAN §6.7, S2.1/S4.2/S4.4a): cancels pre-close RSVPs for free,
+ * runs post-close late-cancel (with guest cascade, promotion, and refill) on future closed events,
+ * and cancels future independent guests owned by the member.
  */
 export const realRsvpCancel: RsvpCancelPort = {
   cancelFutureRsvps: async (input) => {
@@ -25,6 +29,95 @@ export const realRsvpCancel: RsvpCancelPort = {
         eventId,
         memberId: input.memberId,
         enforceAccess: false,
+      });
+    }
+
+    const indepRows = await input.db
+      .select({ eventId: guest.eventId })
+      .from(guest)
+      .innerJoin(event, eq(event.id, guest.eventId))
+      .where(
+        and(
+          eq(guest.hostMemberId, input.memberId),
+          isNull(guest.rsvpId),
+          inArray(guest.status, [...ACTIVE]),
+          gt(event.startsAt, input.at),
+          ne(event.status, "cancelled"),
+        ),
+      );
+
+    const eventIds = [...new Set(indepRows.map((row) => row.eventId))];
+    if (eventIds.length === 0) return;
+
+    const atClock = new FixedClock(input.at);
+    for (const eventId of eventIds) {
+      await input.db.transaction(async (tx) => {
+        const e = await lockBookingEvent(tx, eventId);
+        if (!e || e.status === "cancelled" || e.startsAt <= input.at) return;
+
+        const activeIndep = await tx
+          .select()
+          .from(guest)
+          .where(
+            and(
+              eq(guest.eventId, e.id),
+              eq(guest.hostMemberId, input.memberId),
+              isNull(guest.rsvpId),
+              inArray(guest.status, [...ACTIVE]),
+            ),
+          );
+        if (activeIndep.length === 0) return;
+
+        if (e.status === "scheduled") {
+          let freedInstant = false;
+          for (const g of activeIndep) {
+            if (g.status === "confirmed") freedInstant = true;
+            await tx
+              .update(guest)
+              .set({
+                status: "cancelled",
+                cancelledAt: input.at,
+                offerId: null,
+                activeChargeEntryId: null,
+              })
+              .where(eq(guest.id, g.id));
+          }
+          if (e.allocationMode === "instant" && freedInstant) {
+            await fillInstant(tx, atClock, e);
+          }
+          return;
+        }
+
+        if (e.status === "closed") {
+          const freeWindow = isInMaterialChangeWindow(e, input.at);
+          let freedConfirmed = false;
+          for (const g of activeIndep) {
+            const wasConfirmed = g.status === "confirmed";
+            if (wasConfirmed && freeWindow) {
+              await reverseMemberEventCharges(tx, atClock, {
+                eventId: e.id,
+                memberId: input.memberId,
+                guestId: g.id,
+                keyPrefix: "free-cancel",
+              });
+            }
+            const isLate = wasConfirmed && !freeWindow;
+            await tx
+              .update(guest)
+              .set({
+                status: isLate ? "late_cancelled" : "cancelled",
+                cancelledAt: input.at,
+                ...(isLate ? { firstLateCancelledAt: g.firstLateCancelledAt ?? input.at } : {}),
+                offerId: null,
+                activeChargeEntryId: null,
+              })
+              .where(eq(guest.id, g.id));
+            if (wasConfirmed) freedConfirmed = true;
+          }
+          if (freedConfirmed) {
+            await runPromotionAndRefill(tx, atClock, e);
+          }
+        }
       });
     }
   },

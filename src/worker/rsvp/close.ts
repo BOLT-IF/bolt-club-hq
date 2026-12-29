@@ -109,15 +109,16 @@ export async function closeEventLocked(
     effectiveRsvps.push(...activeRsvps);
   }
 
-  const rsvpIds = effectiveRsvps.map((r) => r.id);
-  const activeGuests: GuestRow[] =
-    rsvpIds.length === 0
-      ? []
-      : await tx
-          .select()
-          .from(guest)
-          .where(and(inArray(guest.rsvpId, rsvpIds), inArray(guest.status, [...ACTIVE_STATUSES])))
-          .orderBy(asc(guest.requestedAt), asc(guest.id));
+  const activeGuests: GuestRow[] = await tx
+    .select()
+    .from(guest)
+    .where(and(eq(guest.eventId, e.id), inArray(guest.status, [...ACTIVE_STATUSES])))
+    .orderBy(asc(guest.requestedAt), asc(guest.id));
+
+  const independentConfirmed = activeGuests.filter(
+    (g) => g.rsvpId === null && g.status === "confirmed",
+  );
+  const linkedGuests = activeGuests.filter((g) => g.rsvpId !== null);
 
   const candidates: Candidate[] = [
     ...effectiveRsvps.map((r) => ({
@@ -127,7 +128,7 @@ export async function closeEventLocked(
       tier: e.kind === "series" && r.tier === 1 ? (1 as const) : (2 as const),
       requestedAt: r.requestedAt.getTime(),
     })),
-    ...activeGuests.map((g) => ({
+    ...linkedGuests.map((g) => ({
       kind: "guest" as const,
       id: g.id,
       hostId: g.rsvpId,
@@ -136,7 +137,11 @@ export async function closeEventLocked(
     })),
   ];
 
-  const roster = allocate({ mode: e.allocationMode, capacity: e.capacity, candidates });
+  const roster = allocate({
+    mode: e.allocationMode,
+    capacity: Math.max(0, e.capacity - independentConfirmed.length),
+    candidates,
+  });
 
   const confirmedMemberIds = new Set(
     roster.confirmed.filter((c) => c.kind === "member").map((c) => c.id),
@@ -155,14 +160,15 @@ export async function closeEventLocked(
     tx,
     now,
     effectiveRsvps,
-    activeGuests,
+    linkedGuests,
     confirmedMemberIds,
     waitlistedMemberIds,
     confirmedGuestIds,
     waitlistedGuestIds,
   );
 
-  const confirmedSeats = confirmedMemberIds.size + confirmedGuestIds.size;
+  const confirmedSeats =
+    confirmedMemberIds.size + confirmedGuestIds.size + independentConfirmed.length;
   const settledShareSek =
     e.adhocFeeMode === "total" && confirmedSeats > 0
       ? splitTotalCost(e.adhocFee, confirmedSeats).shareSek
@@ -184,9 +190,9 @@ export async function closeEventLocked(
     clock,
     closedEvent,
     effectiveRsvps,
-    activeGuests,
+    [...linkedGuests, ...independentConfirmed],
     confirmedMemberIds,
-    confirmedGuestIds,
+    new Set([...confirmedGuestIds, ...independentConfirmed.map((g) => g.id)]),
   );
 
   await notifyParticipants(
@@ -194,7 +200,7 @@ export async function closeEventLocked(
     clock,
     closedEvent,
     effectiveRsvps,
-    activeGuests,
+    linkedGuests,
     confirmedMemberIds,
     confirmedGuestIds,
     chargedByMember,
@@ -206,7 +212,7 @@ export async function closeEventLocked(
     payload: {
       eventId: e.id,
       closedAt: now.toISOString(),
-      confirmedCount: roster.confirmed.length,
+      confirmedCount: confirmedSeats,
       waitlistedCount: roster.waitlist.length,
     },
   });
@@ -317,7 +323,6 @@ async function chargeConfirmed(
   }
 
   const ledger = createLedgerService({ db: tx, clock });
-  const rsvpById = new Map(activeRsvps.map((r) => [r.id, r]));
 
   for (const r of activeRsvps) {
     if (!confirmedMemberIds.has(r.id)) continue;
@@ -341,12 +346,11 @@ async function chargeConfirmed(
 
   for (const g of activeGuests) {
     if (!confirmedGuestIds.has(g.id)) continue;
-    const host = rsvpById.get(g.rsvpId);
-    if (!host) continue;
+    if (g.rsvpId === null && g.activeChargeEntryId !== null) continue;
 
     // Guests are always charged to their host, even when the host is prepaid (PLAN §6.4).
     const res = await ledger.charge({
-      memberId: host.memberId,
+      memberId: g.hostMemberId,
       amountSek: unitFee,
       reason: "guest",
       eventId: e.id,
@@ -354,7 +358,7 @@ async function chargeConfirmed(
       idempotencyKey: `close:${e.id}:guest:${g.id}`,
     });
     await tx.update(guest).set({ activeChargeEntryId: res.entryId }).where(eq(guest.id, g.id));
-    chargedByMember.set(host.memberId, (chargedByMember.get(host.memberId) ?? 0) + unitFee);
+    chargedByMember.set(g.hostMemberId, (chargedByMember.get(g.hostMemberId) ?? 0) + unitFee);
   }
 
   return chargedByMember;
@@ -373,6 +377,7 @@ async function notifyParticipants(
   const notify = createNotifyPort({ db: tx, clock });
   const guestsByRsvp = new Map<string, GuestRow[]>();
   for (const g of activeGuests) {
+    if (g.rsvpId === null) continue;
     const list = guestsByRsvp.get(g.rsvpId);
     if (list) list.push(g);
     else guestsByRsvp.set(g.rsvpId, [g]);

@@ -6,6 +6,7 @@ import {
   auditLog,
   event,
   guest,
+  idempotencyRecord,
   ledgerEntry,
   notification,
   pass,
@@ -610,5 +611,187 @@ describe("attendance marking (S8.1)", () => {
         })
       ).status,
     ).toBe(404);
+  });
+
+  it("S16.2: GET /attendance returns rosterVersion, canAddPlayer, closedTerm, eventStatus, capacity, confirmedCount", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const captain = await makeMember(t.db);
+    const p1 = await makeMember(t.db, { displayName: "Player One" });
+    const { ser, evt } = await seedSeriesEvent(admin.id, { capacity: 12, status: "closed" });
+    await t.db.insert(seriesCaptain).values({ seriesId: ser.id, memberId: captain.id });
+    await t.db.insert(rsvp).values({
+      id: "rsvp_meta_1",
+      eventId: evt.id,
+      memberId: p1.id,
+      status: "confirmed",
+      tier: 1,
+      requestedAt: RSVP_CLOSE_AT,
+      confirmedAt: RSVP_CLOSE_AT,
+    });
+    await t.db.insert(guest).values({
+      id: "gst_meta_1",
+      rsvpId: null,
+      eventId: evt.id,
+      hostMemberId: p1.id,
+      name: "Walkin Guest",
+      status: "confirmed",
+      tier: 3,
+      requestedAt: RSVP_CLOSE_AT,
+    });
+
+    const res = await send("GET", `/events/${evt.id}/attendance`, captain.clerkUserId);
+    expect(res.status).toBe(200);
+    const body = await res.json<{
+      rosterVersion: string;
+      canAddPlayer: boolean;
+      closedTerm: boolean;
+      eventStatus: string;
+      capacity: number;
+      confirmedCount: number;
+    }>();
+    expect(body).toMatchObject({
+      rosterVersion: "g:gst_meta_1,m:rsvp_meta_1",
+      canAddPlayer: true,
+      closedTerm: false,
+      eventStatus: "closed",
+      capacity: 12,
+      confirmedCount: 2,
+    });
+    expect(body.rosterVersion).not.toContain("Player One");
+    expect(body.rosterVersion).not.toContain("Walkin Guest");
+
+    // Closed term surfaces closedTerm: true.
+    await t.db.update(term).set({ status: "closed" }).where(eq(term.id, "trm_1"));
+    const closedTermRes = await send("GET", `/events/${evt.id}/attendance`, captain.clerkUserId);
+    expect(await closedTermRes.json()).toMatchObject({ closedTerm: true, canAddPlayer: true });
+
+    // Past 7 days: captain canAddPlayer is false, admin canAddPlayer is true.
+    clock.set(new Date(ENDS_AT.getTime() + 7 * DAY));
+    expect(
+      await (await send("GET", `/events/${evt.id}/attendance`, captain.clerkUserId)).json(),
+    ).toMatchObject({ canAddPlayer: false });
+    expect(
+      await (await send("GET", `/events/${evt.id}/attendance`, admin.clerkUserId)).json(),
+    ).toMatchObject({ canAddPlayer: true });
+  });
+
+  it("S16.2: PUT /attendance with stale expectedRosterVersion returns 409 roster_changed with fresh attendance view", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const p1 = await makeMember(t.db, { displayName: "Player A" });
+    const p2 = await makeMember(t.db, { displayName: "Player B" });
+    const { evt } = await seedSeriesEvent(admin.id, { capacity: 12, status: "closed" });
+    await t.db.insert(rsvp).values({
+      id: "rsvp_stale_1",
+      eventId: evt.id,
+      memberId: p1.id,
+      status: "confirmed",
+      tier: 2,
+      requestedAt: RSVP_CLOSE_AT,
+      confirmedAt: RSVP_CLOSE_AT,
+    });
+
+    const initial = await (
+      await send("GET", `/events/${evt.id}/attendance`, admin.clerkUserId)
+    ).json<{ rosterVersion: string }>();
+
+    // Roster changes behind the scenes (p2 added).
+    await t.db.insert(rsvp).values({
+      id: "rsvp_stale_2",
+      eventId: evt.id,
+      memberId: p2.id,
+      status: "confirmed",
+      tier: 2,
+      requestedAt: ENDS_AT,
+      confirmedAt: ENDS_AT,
+    });
+
+    const stalePut = await send("PUT", `/events/${evt.id}/attendance`, admin.clerkUserId, {
+      body: {
+        expectedRosterVersion: initial.rosterVersion,
+        rsvps: [{ id: "rsvp_stale_1", attendance: "no_show" }],
+        guests: [],
+      },
+    });
+    expect(stalePut.status).toBe(409);
+    const staleBody = await stalePut.json<{
+      error: string;
+      attendance: {
+        rosterVersion: string;
+        confirmedCount: number;
+        attendees: Array<{ id: string }>;
+      };
+    }>();
+    expect(staleBody.error).toBe("roster_changed");
+    expect(staleBody.attendance.confirmedCount).toBe(2);
+    expect(staleBody.attendance.rosterVersion).toBe("m:rsvp_stale_1,m:rsvp_stale_2");
+    expect(staleBody.attendance.attendees.map((a) => a.id).sort()).toEqual([
+      "rsvp_stale_1",
+      "rsvp_stale_2",
+    ]);
+
+    // Attendance row was NOT modified.
+    const [row] = await t.db.select().from(rsvp).where(eq(rsvp.id, "rsvp_stale_1"));
+    expect(row?.attendance).toBe("unknown");
+  });
+
+  it("S16.2: PUT /attendance idempotency_record stores only { eventId } (zero PII) and rebuilds live attendance on replay", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const p1 = await makeMember(t.db, { displayName: "Secret Player Name" });
+    const { evt } = await seedSeriesEvent(admin.id, { capacity: 12, status: "closed" });
+    await t.db.insert(rsvp).values({
+      id: "rsvp_idem_1",
+      eventId: evt.id,
+      memberId: p1.id,
+      status: "confirmed",
+      tier: 2,
+      requestedAt: RSVP_CLOSE_AT,
+      confirmedAt: RSVP_CLOSE_AT,
+    });
+    await t.db.insert(guest).values({
+      id: "gst_idem_1",
+      rsvpId: null,
+      eventId: evt.id,
+      hostMemberId: p1.id,
+      name: "Secret Guest Name",
+      status: "confirmed",
+      tier: 3,
+      requestedAt: RSVP_CLOSE_AT,
+    });
+
+    const first = await send("PUT", `/events/${evt.id}/attendance`, admin.clerkUserId, {
+      body: {
+        rsvps: [{ id: "rsvp_idem_1", attendance: "no_show" }],
+        guests: [{ id: "gst_idem_1", attendance: "attended" }],
+      },
+      key: "att-nopii-1",
+    });
+    expect(first.status).toBe(200);
+
+    const records = await t.db.select().from(idempotencyRecord);
+    expect(records).toHaveLength(1);
+    expect(records[0]?.responseBody).toBe(JSON.stringify({ eventId: evt.id }));
+    expect(records[0]?.responseBody).not.toContain("Secret Player Name");
+    expect(records[0]?.responseBody).not.toContain("Secret Guest Name");
+
+    // Mutate guest in DB (e.g. removed via admin_correction) -> replay rebuilds live view!
+    await t.db.update(guest).set({ status: "cancelled" }).where(eq(guest.id, "gst_idem_1"));
+
+    const replay = await send("PUT", `/events/${evt.id}/attendance`, admin.clerkUserId, {
+      body: {
+        rsvps: [{ id: "rsvp_idem_1", attendance: "no_show" }],
+        guests: [{ id: "gst_idem_1", attendance: "attended" }],
+      },
+      key: "att-nopii-1",
+    });
+    expect(replay.status).toBe(200);
+    expect(replay.headers.get("Idempotent-Replayed")).toBe("true");
+    const replayBody = await replay.json<{
+      confirmedCount: number;
+      attendees: Array<{ id: string; attendance: string }>;
+    }>();
+    expect(replayBody.confirmedCount).toBe(1);
+    expect(replayBody.attendees).toEqual([
+      expect.objectContaining({ id: "rsvp_idem_1", attendance: "no_show" }),
+    ]);
   });
 });

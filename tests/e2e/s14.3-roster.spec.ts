@@ -312,7 +312,7 @@ test("S14.3 organizer sheets render cleanly with axe & screenshots at 320/375/12
     await expect(page.getByRole("heading", { name: "Thursday Competitive Doubles" })).toBeVisible();
 
     // 1. AddMemberSheet picker + displacement preview
-    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await page.getByRole("button", { name: "Add Player", exact: true }).click();
     await expect(page.getByRole("button", { name: /Lina Holm/ })).toBeDisabled();
     await expect(page.getByText("Must claim own spot")).toBeVisible();
     await expectCleanA11yAndNoOverflow(page, `add-picker-${vp.name}`);

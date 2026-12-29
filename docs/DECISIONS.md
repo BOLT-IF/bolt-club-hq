@@ -4,6 +4,13 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2026-12-29: S16.2 court-side Add Player, authority windows, and lifted attendance draft
+
+- **Unified `Add Player` sheet (`Member` | `Guest`):** Pre-close events render the Member picker only; post-close events add the `Guest` tab (`POST /events/:id/roster/add-guest/preview` + `/add-guest` under `X-Booking-Contract: 2`). Full post-close events confirm explicit capacity bumps (`Raise to N & Add`, `bumpCapacity: true` + `expected`), and post-start events unlock waitlisted/offered members so captains can record who actually played.
+- **Authority windows & closed-term warnings:** `CAPTAIN_ADD_WINDOW_MS` (`endsAt + 7d`) governs captain `Add Player` (`assertCanAdd` / `organizerCapabilities.canAdd` / `AttendanceView.canAddPlayer`); captain removals stop at `endsAt` (`canRemove`), while admins can manage non-cancelled dates with `admin_correction` after end (`canAdminCorrect`). Closed-term writes stay allowed with explicit amber `Closed Term` notices.
+- **Lifted attendance draft & `rosterVersion` concurrency guard:** `OrganizerToolsHub` holds unsaved `attendanceDraft` keyed by seat ID across sheet swaps (`Attendance` ↔ `Add Player`), `Back`, errors, and reloads. `PUT /events/:id/attendance` checks `expectedRosterVersion` and returns `409 { error: "roster_changed", attendance }` so unsaved `no_show` marks survive concurrent adds.
+- **PII-free durable replay & audit:** `booking_action` stores `{ guest: { id, hostMemberId, status }, chargedSek, capacityBefore, capacityAfter }` (no `guestName`, recovered via `hydrateGuestAddActionResponse`); `event.roster_add_guest` audit records omit `guestName`, and `idempotency_record` is skipped via `X-Skip-Idempotency-Store: 1`.
+
 ## 2026-12-29: S16.1 independent guest storage, compatibility trigger, and contract guards
 
 - **`0018_independent_guests` compatibility trigger & composite FK:** `guest` gains `NOT NULL` `event_id` and `host_member_id` while `rsvp_id` becomes nullable with composite FK `guest_rsvp_event_host_fk (rsvp_id, event_id, host_member_id) -> rsvp(id, event_id, member_id)` and indexes `guest_event_status_idx` / `guest_host_member_idx`. A `BEFORE INSERT` trigger (`guest_fill_event_and_host_from_rsvp`) populates `event_id` and `host_member_id` from `rsvp` **only** when `rsvp_id IS NOT NULL AND event_id IS NULL AND host_member_id IS NULL`, keeping pre-S16.1 linked-guest writers compatible while letting buggy partial writes fail `NOT NULL` fast.

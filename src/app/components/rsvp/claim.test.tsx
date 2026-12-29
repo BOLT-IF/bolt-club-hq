@@ -228,4 +228,66 @@ describe("CapacityPanel & RsvpSlot claim (S4.4b)", () => {
     expect(charges).toHaveLength(2);
     expect(screen.queryByText(/200 kr/)).toBeNull();
   });
+
+  it("S16.2: blocks capacity reduction below independentGuestCount in preview and maps 409 error", async () => {
+    configureApiClient({
+      fetch: (input) => {
+        if (input.endsWith("/capacity/preview")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                preview: {
+                  policy: "v2",
+                  currentCapacity: 4,
+                  finalCapacity: 1,
+                  confirmedCount: 2,
+                  bumpedSeats: [],
+                  bumpedSeatCount: 0,
+                  reversedSek: 0,
+                  retainedSek: 0,
+                  reviewNeededCount: 0,
+                  withdrawnOfferCount: 0,
+                  offersToIssueCount: 0,
+                  freeSpotsAfter: 0,
+                  requiresOverride: true,
+                  canOverride: true,
+                  blockedByIndependentGuests: true,
+                  independentGuestCount: 2,
+                  expected: {
+                    currentCapacity: 4,
+                    finalCapacity: 1,
+                    bumpedSeatCount: 0,
+                    bumpedSeatIds: [],
+                    reversedSek: 0,
+                    reviewNeededCount: 0,
+                    withdrawnOfferCount: 0,
+                  },
+                },
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ error: "not_found" }), { status: 404 }),
+        );
+      },
+    });
+
+    render(
+      <CapacityPanel
+        event={closedEvent({ capacity: 4, bookingPolicy: "v2" })}
+        viewer={managerViewer}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText(/new capacity/i), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Preview Change" }));
+
+    expect(
+      await screen.findByText(/Remove independent guests before reducing capacity below 2\./i),
+    ).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /override/i }).disabled).toBe(
+      true,
+    );
+  });
 });

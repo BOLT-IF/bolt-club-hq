@@ -6,6 +6,7 @@ import { configureApiClient } from "../../api/client";
 import type { EventDetail, EventViewer } from "../../api/events";
 import { AttendeesPanel } from "../rsvp/AttendeesPanel";
 import { CapacityPanel } from "../rsvp/claim-capacity";
+import { AddMemberSheet } from "./AddMemberSheet";
 
 const v2Event = (over: Partial<EventDetail> = {}): EventDetail => ({
   id: "evt_v2",
@@ -188,7 +189,7 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
     render(<AttendeesPanel event={v2Event({ capacity: 2 })} viewer={managerViewer} />);
     await screen.findByText("Confirmed Carl");
 
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add Player" }));
 
     // Waiting player disabled before start with clear cue.
     const waiterBtn = await screen.findByRole<HTMLButtonElement>("button", {
@@ -548,7 +549,7 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
       />,
     );
     await screen.findByText(/0 \/ 8/);
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add Player" }));
 
     const outsiderBtn = await screen.findByRole("button", { name: /Outside Otto/i });
     expect(outsiderBtn.textContent).toContain("This Event Only");
@@ -575,6 +576,364 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
           displacedSeatIds: [],
           currentConfirmed: 0,
         },
+      });
+    });
+  });
+});
+
+describe("S16.2 AddPlayerSheet (Member/Guest tabs, full 8/8 bump, closedTerm, stale & network retry, post-start)", () => {
+  afterEach(() => {
+    cleanup();
+    configureApiClient({});
+    vi.restoreAllMocks();
+  });
+
+  it("pre-close event renders Member picker only (no Guest tab)", async () => {
+    configureApiClient({
+      fetch: vi.fn((input: RequestInfo | URL) => {
+        const path = reqPath(input);
+        if (path === "/members") {
+          return Promise.resolve(
+            json(200, { members: [{ id: "m_1", displayName: "Alice", rosterName: "Alice" }] }),
+          );
+        }
+        return Promise.resolve(json(404, {}));
+      }),
+    });
+
+    render(
+      <AddMemberSheet
+        open
+        event={v2Event({
+          status: "scheduled",
+          rsvpCloseAt: "2099-04-01T09:00:00.000Z",
+          startsAt: "2099-04-01T18:00:00.000Z",
+        })}
+        attendees={[]}
+        confirmedSpots={0}
+        capacity={8}
+        onClose={() => {}}
+      />,
+    );
+
+    expect(await screen.findByRole("dialog", { name: "Add Player" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Alice/i })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Guest" })).toBeNull();
+  });
+
+  it("post-close Guest flow on full 8/8 event shows payer cues, switch, confirmation, closedTerm banner, 409 stale_action refresh, and preserves key on network retry", async () => {
+    const guestAddCalls: Array<{ body: Record<string, unknown>; key: string | null }> = [];
+    let attempt = 0;
+
+    configureApiClient({
+      fetch: vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = reqPath(input);
+        const method = init?.method ?? "GET";
+        if (method === "GET" && path === "/members") {
+          return Promise.resolve(
+            json(200, {
+              members: [
+                { id: "m_play", displayName: "Playing Petra", rosterName: "Petra" },
+                { id: "m_absent", displayName: "Ashok", rosterName: "Ashok" },
+              ],
+            }),
+          );
+        }
+        if (method === "POST" && path === "/events/evt_v2/roster/add-guest/preview") {
+          return Promise.resolve(
+            json(200, {
+              preview: {
+                policy: "v2",
+                eventStatus: "closed",
+                guestName: "Ravi",
+                payerMemberId: "m_absent",
+                payerDisplayName: "Ashok",
+                payerHasRsvp: false,
+                chargeSek: 85,
+                currentConfirmed: 8,
+                currentCapacity: 8,
+                isFull: true,
+                finalConfirmed: 9,
+                finalCapacity: 9,
+                requiresCapacityBump: true,
+                beforeStart: true,
+                closedTerm: true,
+                eligibleQueueCount: 0,
+                requiresOverride: false,
+                displacedOfferCount: 0,
+                displacedSeats: [],
+                expected: {
+                  chargeSek: 85,
+                  currentCapacity: 8,
+                  finalCapacity: 9,
+                  currentConfirmed: 8,
+                  displacedOfferCount: 0,
+                  displacedSeatIds: [],
+                },
+              },
+            }),
+          );
+        }
+        if (method === "POST" && path === "/events/evt_v2/roster/add-guest") {
+          attempt++;
+          const headers = new Headers(init?.headers);
+          guestAddCalls.push({
+            body: parseBody(init),
+            key: headers.get("Idempotency-Key"),
+          });
+          if (attempt === 1) {
+            return Promise.resolve(
+              json(409, {
+                error: "stale_action",
+                reason: "consequence_changed",
+                preview: {
+                  policy: "v2",
+                  eventStatus: "closed",
+                  guestName: "Ravi",
+                  payerMemberId: "m_absent",
+                  payerDisplayName: "Ashok",
+                  payerHasRsvp: false,
+                  chargeSek: 85,
+                  currentConfirmed: 9,
+                  currentCapacity: 9,
+                  isFull: true,
+                  finalConfirmed: 10,
+                  finalCapacity: 10,
+                  requiresCapacityBump: true,
+                  beforeStart: true,
+                  closedTerm: true,
+                  eligibleQueueCount: 0,
+                  requiresOverride: false,
+                  displacedOfferCount: 0,
+                  displacedSeats: [],
+                  expected: {
+                    chargeSek: 85,
+                    currentCapacity: 9,
+                    finalCapacity: 10,
+                    currentConfirmed: 9,
+                    displacedOfferCount: 0,
+                    displacedSeatIds: [],
+                  },
+                },
+              }),
+            );
+          }
+          if (attempt === 2) {
+            return Promise.reject(new TypeError("Failed to fetch"));
+          }
+          return Promise.resolve(
+            json(200, {
+              guest: { id: "gst_1", hostMemberId: "m_absent", status: "confirmed" },
+              chargedSek: 85,
+              capacityBefore: 9,
+              capacityAfter: 10,
+            }),
+          );
+        }
+        return Promise.resolve(json(404, {}));
+      }),
+    });
+
+    const onAdded = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <AddMemberSheet
+        open
+        event={v2Event({ capacity: 8, status: "closed" })}
+        attendees={[
+          {
+            memberId: "m_play",
+            displayName: "Playing Petra",
+            status: "confirmed",
+            guestCount: 0,
+            requestedAt: "2026-12-29T10:00:00Z",
+          },
+        ]}
+        confirmedSpots={8}
+        capacity={8}
+        onClose={onClose}
+        onAdded={onAdded}
+      />,
+    );
+
+    expect(await screen.findByRole("dialog", { name: "Add Player" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Member" })).toBeTruthy();
+    const guestTab = screen.getByRole("tab", { name: "Guest" });
+    fireEvent.click(guestTab);
+
+    expect(
+      await screen.findByText(/This first name will be shown on the event roster\./i),
+    ).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText(/Guest Name/i), { target: { value: "Ravi" } });
+
+    const absentPayerBtn = await screen.findByRole("button", { name: /Ashok/i });
+    expect(absentPayerBtn.textContent).toContain("Not playing");
+    const playingPayerBtn = screen.getByRole("button", { name: /Playing Petra/i });
+    expect(playingPayerBtn.textContent).not.toContain("Not playing");
+
+    fireEvent.click(absentPayerBtn);
+
+    const switchEl = screen.getByRole("switch", { name: /Payer Agreed to Cover Fee/i });
+    expect(switchEl.getAttribute("aria-checked")).toBe("false");
+    const reviewBtn = screen.getByRole<HTMLButtonElement>("button", { name: "Review & Add" });
+    expect(reviewBtn.disabled).toBe(true);
+
+    fireEvent.click(switchEl);
+    expect(switchEl.getAttribute("aria-checked")).toBe("true");
+    expect(reviewBtn.disabled).toBe(false);
+
+    fireEvent.click(reviewBtn);
+
+    expect(await screen.findByText(/Ravi · Guest of Ashok/)).toBeTruthy();
+    expect(screen.getByText(/Ashok will be charged 85 kr now\./)).toBeTruthy();
+    expect(screen.getByText(/8\/8 → 9\/9/)).toBeTruthy();
+    expect(screen.getByText("Closed Term")).toBeTruthy();
+
+    const raiseNineBtn = screen.getByRole("button", { name: "Raise to 9 & Add" });
+    fireEvent.click(raiseNineBtn);
+
+    // 409 stale_action -> refreshes preview in place to 9/9 -> 10/10 and rotates key.
+    expect(await screen.findByText(/9\/9 → 10\/10/)).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toMatch(/roster changed/i);
+    const raiseTenBtn = screen.getByRole("button", { name: "Raise to 10 & Add" });
+
+    // Network error -> preserves the SAME idempotency key for retry!
+    fireEvent.click(raiseTenBtn);
+    expect(await screen.findByText(/Connection lost/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Raise to 10 & Add" }));
+    await waitFor(() => {
+      expect(guestAddCalls).toHaveLength(3);
+      expect(guestAddCalls[0]?.key).toBeTruthy();
+      expect(guestAddCalls[1]?.key).not.toBe(guestAddCalls[0]?.key);
+      expect(guestAddCalls[2]?.key).toBe(guestAddCalls[1]?.key);
+      expect(guestAddCalls[2]?.body).toMatchObject({
+        hostMemberId: "m_absent",
+        guestName: "Ravi",
+        bumpCapacity: true,
+        expected: { currentCapacity: 9, finalCapacity: 10, currentConfirmed: 9 },
+      });
+      expect(onAdded).toHaveBeenCalled();
+      expect(onClose).toHaveBeenCalled();
+    });
+  });
+
+  it("post-start Member tab enables waitlisted and offered players", async () => {
+    const addCalls: Record<string, unknown>[] = [];
+    configureApiClient({
+      fetch: vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = reqPath(input);
+        const method = init?.method ?? "GET";
+        if (method === "GET" && path === "/members") {
+          return Promise.resolve(
+            json(200, {
+              members: [
+                { id: "m_wait", displayName: "Waiting Wendy", rosterName: "Wendy" },
+                { id: "m_off", displayName: "Offered Otto", rosterName: "Otto" },
+              ],
+            }),
+          );
+        }
+        if (method === "POST" && path === "/events/evt_v2/roster/add/preview") {
+          return Promise.resolve(
+            json(200, {
+              preview: {
+                policy: "v2",
+                eventStatus: "closed",
+                memberId: "m_wait",
+                memberDisplayName: "Waiting Wendy",
+                existingStatus: "waitlisted",
+                alreadyConfirmed: false,
+                payerMemberId: "m_wait",
+                payerDisplayName: "Waiting Wendy",
+                chargeSek: 85,
+                coveredByPass: false,
+                hasRetainedCharge: false,
+                currentConfirmed: 8,
+                currentCapacity: 8,
+                finalConfirmed: 9,
+                finalCapacity: 9,
+                isFull: true,
+                requiresCapacityBump: true,
+                beforeStart: false,
+                closedTerm: false,
+                requiresWaiterClaim: false,
+                eligibleQueueCount: 1,
+                requiresOverride: false,
+                displacedOfferCount: 0,
+                displacedSeats: [],
+                expected: {
+                  chargeSek: 85,
+                  currentCapacity: 8,
+                  finalCapacity: 9,
+                  displacedOfferCount: 0,
+                  displacedSeatIds: [],
+                  currentConfirmed: 8,
+                },
+              },
+            }),
+          );
+        }
+        if (method === "POST" && path === "/events/evt_v2/roster/add") {
+          addCalls.push(parseBody(init));
+          return Promise.resolve(
+            json(200, { rsvp: { id: "r_w", status: "confirmed", tier: 2, guests: [] } }),
+          );
+        }
+        return Promise.resolve(json(404, {}));
+      }),
+    });
+
+    render(
+      <AddMemberSheet
+        open
+        event={v2Event({
+          startsAt: "2020-04-01T18:00:00.000Z",
+          endsAt: "2099-04-01T19:30:00.000Z",
+          status: "closed",
+          capacity: 8,
+        })}
+        attendees={[
+          {
+            memberId: "m_wait",
+            displayName: "Waiting Wendy",
+            status: "waitlisted",
+            guestCount: 0,
+            requestedAt: "2020-04-01T08:00:00Z",
+          },
+          {
+            memberId: "m_off",
+            displayName: "Offered Otto",
+            status: "offered",
+            guestCount: 0,
+            requestedAt: "2020-04-01T08:01:00Z",
+          },
+        ]}
+        confirmedSpots={8}
+        capacity={8}
+        onClose={() => {}}
+      />,
+    );
+
+    const wendyBtn = await screen.findByRole<HTMLButtonElement>("button", {
+      name: /Waiting Wendy/i,
+    });
+    const ottoBtn = screen.getByRole<HTMLButtonElement>("button", { name: /Offered Otto/i });
+    expect(wendyBtn.disabled).toBe(false);
+    expect(ottoBtn.disabled).toBe(false);
+    expect(screen.queryByText(/Must claim own spot/i)).toBeNull();
+
+    fireEvent.click(wendyBtn);
+    const raiseBtn = await screen.findByRole("button", { name: "Raise to 9 & Add" });
+    fireEvent.click(raiseBtn);
+
+    await waitFor(() => {
+      expect(addCalls).toHaveLength(1);
+      expect(addCalls[0]).toMatchObject({
+        memberId: "m_wait",
+        bumpCapacity: true,
       });
     });
   });

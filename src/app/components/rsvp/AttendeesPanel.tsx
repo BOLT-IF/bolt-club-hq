@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, apiFetch, newIdempotencyKey } from "../../api/client";
 import { formatRsvpAt } from "../../routes/events/format";
 import type { SlotProps } from "../../routes/events/slots";
-import { AddMemberSheet } from "../organizer/AddMemberSheet";
+import { AddPlayerSheet } from "../organizer/AddMemberSheet";
 import { RosterRemoveSheet } from "../organizer/RosterRemoveSheet";
 import {
   Button,
@@ -15,11 +15,13 @@ import {
   type StatusTone,
 } from "../ui";
 import {
+  countConfirmedSpotsFromView,
   getEventAttendees,
   notifyRsvpUpdated,
   RSVP_UPDATED_EVENT,
   type EventAttendeeView,
   type EventAttendeesView,
+  type IndependentGuestView,
 } from "./api";
 import "./rsvp.css";
 
@@ -37,7 +39,8 @@ type RemoveTarget =
   | { readonly kind: "member"; readonly member: EventAttendeeView }
   | {
       readonly kind: "guest";
-      readonly host: EventAttendeeView;
+      readonly hostMemberId: string;
+      readonly hostDisplayName: string;
       readonly guestId: string;
       readonly label: string;
       readonly status: EventAttendeeView["status"];
@@ -75,9 +78,9 @@ function hostGuestSummary(member: EventAttendeeView): string | null {
 function removeDescription(target: RemoveTarget, eventTitle: string): string {
   if (target.kind === "guest") {
     if (target.status === "confirmed") {
-      return `Remove ${target.label} from ${eventTitle}? ${target.host.displayName} keeps their spot. This releases 1 confirmed spot and reverses any charge for this guest.`;
+      return `Remove ${target.label} from ${eventTitle}? ${target.hostDisplayName} keeps their spot. This releases 1 confirmed spot and reverses any charge for this guest.`;
     }
-    return `Remove ${target.label} from ${eventTitle}? ${target.host.displayName} keeps their spot and this guest is removed from the waitlist.`;
+    return `Remove ${target.label} from ${eventTitle}? ${target.hostDisplayName} keeps their spot and this guest is removed from the waitlist.`;
   }
   const member = target.member;
   if (member.guests === undefined && member.guestCount > 0) {
@@ -110,26 +113,46 @@ function removeDescription(target: RemoveTarget, eventTitle: string): string {
 }
 
 // Each seat has its own status. Organizers can remove a member or an individual guest with an id.
-function rosterSeats(attendees: readonly EventAttendeeView[], instant: boolean) {
+function rosterSeats(
+  attendees: readonly EventAttendeeView[],
+  independentGuests: readonly IndependentGuestView[],
+  instant: boolean,
+) {
   const members = attendees.map((member) => ({
     key: member.memberId,
     member,
     host: null,
+    independentHost: null,
+    isIndependent: false,
     guestId: null,
     displayName: member.displayName,
     status: member.status,
     requestedAt: member.requestedAt,
   }));
-  const guests = attendees.flatMap((host) =>
+  const linkedGuests = attendees.flatMap((host) =>
     (host.guests ?? []).map((guest, index) => ({
       ...guest,
       key: `guest:${host.memberId}:${guest.id ?? String(index)}`,
       member: null,
       host,
+      independentHost: null,
+      isIndependent: false,
       guestId: guest.id ?? null,
       displayName: `Guest ${String(index + 1)} of ${host.displayName}`,
     })),
   );
+  const indepGuests = independentGuests.map((guest, index) => ({
+    key: `indep:${guest.id ?? `${guest.hostMemberId}:${String(index)}`}`,
+    member: null,
+    host: null,
+    independentHost: { memberId: guest.hostMemberId, displayName: guest.hostDisplayName },
+    isIndependent: true,
+    guestId: guest.id ?? null,
+    displayName: `Guest of ${guest.hostDisplayName}`,
+    status: guest.status,
+    requestedAt: guest.requestedAt,
+  }));
+  const guests = [...linkedGuests, ...indepGuests];
   const byTime = (a: { requestedAt: string }, b: { requestedAt: string }) =>
     a.requestedAt.localeCompare(b.requestedAt);
   return instant ? [...members, ...guests].sort(byTime) : [...members, ...guests.sort(byTime)];
@@ -267,11 +290,15 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
 
   const readyData = state.kind === "ready" ? state.data : null;
   const attendees = useMemo(() => readyData?.attendees ?? [], [readyData]);
+  const independentGuests = useMemo(() => readyData?.independentGuests ?? [], [readyData]);
   const declined = useMemo(() => readyData?.declined ?? [], [readyData]);
+  const caps = readyData?.organizerCapabilities;
+  const canAdd = caps ? caps.canAdd : canManageRoster;
+  const canRemove = caps ? caps.canRemove || caps.canAdminCorrect : canManageRoster;
 
   const seats = useMemo(
-    () => rosterSeats(attendees, event.allocationMode === "instant"),
-    [attendees, event.allocationMode],
+    () => rosterSeats(attendees, independentGuests, event.allocationMode === "instant"),
+    [attendees, independentGuests, event.allocationMode],
   );
 
   const confirmedRows = useMemo(
@@ -366,7 +393,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
 
   const { data } = state;
   const capacity = data.capacity || event.capacity;
-  const confirmedSpots = confirmedRows.length;
+  const confirmedSpots = countConfirmedSpotsFromView(data);
   const hasIncompleteGuestData = attendees.some((a) => a.guestCount > 0 && a.guests === undefined);
 
   const showTabs = availableTabs.length > 1;
@@ -409,7 +436,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
     try {
       const body =
         target.kind === "guest"
-          ? { memberId: target.host.memberId, guestId: target.guestId }
+          ? { memberId: target.hostMemberId, guestId: target.guestId }
           : { memberId: target.member.memberId };
       await apiFetch(`/events/${encodeURIComponent(event.id)}/roster/remove`, {
         method: "POST",
@@ -460,7 +487,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
             </span>
           </StatusChip>
         </div>
-        {canManageRoster ? (
+        {canAdd ? (
           <button
             type="button"
             className="bcq-attendees__add-btn"
@@ -472,7 +499,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
             }}
           >
             <UserPlusIcon />
-            <span>Add</span>
+            <span>Add Player</span>
           </button>
         ) : null}
       </div>
@@ -587,19 +614,29 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
                   const timestamp = formatRsvpAt(row.requestedAt);
                   const guestSummary = row.member ? hostGuestSummary(row.member) : null;
                   const chip = ATTENDEE_CHIP[row.status];
-                  const rowRemoveTarget: RemoveTarget | null = !canManageRoster
+                  const rowRemoveTarget: RemoveTarget | null = !canRemove
                     ? null
                     : row.member
                       ? { kind: "member", member: row.member }
-                      : row.guestId !== null
+                      : row.guestId !== null && row.host
                         ? {
                             kind: "guest",
-                            host: row.host,
+                            hostMemberId: row.host.memberId,
+                            hostDisplayName: row.host.displayName,
                             guestId: row.guestId,
                             label: row.displayName,
                             status: row.status,
                           }
-                        : null;
+                        : row.guestId !== null && row.independentHost
+                          ? {
+                              kind: "guest",
+                              hostMemberId: row.independentHost.memberId,
+                              hostDisplayName: row.independentHost.displayName,
+                              guestId: row.guestId,
+                              label: row.displayName,
+                              status: row.status,
+                            }
+                          : null;
                   return (
                     <li key={row.key} className="bcq-attendees__item">
                       <div className="bcq-attendees__left">
@@ -612,13 +649,21 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
                           >
                             {row.displayName}
                           </span>
-                          {timestamp || guestSummary ? (
+                          {timestamp || guestSummary || row.isIndependent ? (
                             <span className="bcq-attendees__meta">
                               {timestamp ? (
                                 <time dateTime={row.requestedAt}>{timestamp}</time>
                               ) : null}
                               {timestamp && guestSummary ? " · " : null}
                               {guestSummary}
+                              {row.isIndependent ? (
+                                <>
+                                  {timestamp || guestSummary ? " · " : null}
+                                  <span className="bcq-chip bcq-chip--neutral bcq-attendees__indep-chip">
+                                    Independent
+                                  </span>
+                                </>
+                              ) : null}
                             </span>
                           ) : null}
                         </div>
@@ -712,10 +757,10 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
         )}
       </div>
 
-      {canManageRoster ? (
+      {canAdd || canRemove ? (
         <>
-          {addOpen ? (
-            <AddMemberSheet
+          {canAdd && addOpen ? (
+            <AddPlayerSheet
               open
               event={event}
               attendees={attendees}
@@ -729,51 +774,54 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
               }}
             />
           ) : null}
-          {event.bookingPolicy === "v2" ? (
-            removeTarget ? (
-              <RosterRemoveSheet
-                key={
-                  removeTarget.kind === "guest"
-                    ? `${removeTarget.host.memberId}:${removeTarget.guestId}`
-                    : removeTarget.member.memberId
-                }
-                open
-                event={event}
-                target={
-                  removeTarget.kind === "guest"
-                    ? {
-                        memberId: removeTarget.host.memberId,
-                        guestId: removeTarget.guestId,
-                        label: removeTarget.label,
-                        status: removeTarget.status,
-                      }
-                    : {
-                        memberId: removeTarget.member.memberId,
-                        label: removeTarget.member.displayName,
-                        status: removeTarget.member.status,
-                      }
-                }
-                onClose={() => {
+          {canRemove ? (
+            event.bookingPolicy === "v2" ? (
+              removeTarget ? (
+                <RosterRemoveSheet
+                  key={
+                    removeTarget.kind === "guest"
+                      ? `${removeTarget.hostMemberId}:${removeTarget.guestId}`
+                      : removeTarget.member.memberId
+                  }
+                  open
+                  event={event}
+                  closedTerm={Boolean(caps?.closedTerm)}
+                  target={
+                    removeTarget.kind === "guest"
+                      ? {
+                          memberId: removeTarget.hostMemberId,
+                          guestId: removeTarget.guestId,
+                          label: removeTarget.label,
+                          status: removeTarget.status,
+                        }
+                      : {
+                          memberId: removeTarget.member.memberId,
+                          label: removeTarget.member.displayName,
+                          status: removeTarget.member.status,
+                        }
+                  }
+                  onClose={() => {
+                    setRemoveTarget(null);
+                  }}
+                  onRemoved={(label) => {
+                    setRosterNotice(`Removed ${label}.`);
+                  }}
+                />
+              ) : null
+            ) : (
+              <ConfirmDialog
+                open={removeTarget !== null}
+                title={removeTarget?.kind === "guest" ? "Remove guest" : "Remove member"}
+                description={removeTarget ? removeDescription(removeTarget, event.title) : ""}
+                confirmLabel="Confirm Remove"
+                destructive
+                onCancel={() => {
                   setRemoveTarget(null);
                 }}
-                onRemoved={(label) => {
-                  setRosterNotice(`Removed ${label}.`);
-                }}
+                onConfirm={() => void handleConfirmRemove()}
               />
-            ) : null
-          ) : (
-            <ConfirmDialog
-              open={removeTarget !== null}
-              title={removeTarget?.kind === "guest" ? "Remove guest" : "Remove member"}
-              description={removeTarget ? removeDescription(removeTarget, event.title) : ""}
-              confirmLabel="Confirm Remove"
-              destructive
-              onCancel={() => {
-                setRemoveTarget(null);
-              }}
-              onConfirm={() => void handleConfirmRemove()}
-            />
-          )}
+            )
+          ) : null}
         </>
       ) : null}
     </section>

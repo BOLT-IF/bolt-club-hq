@@ -22,6 +22,7 @@ export interface RosterRemoveSheetProps {
   readonly open: boolean;
   readonly event: EventDetail;
   readonly target: RosterRemoveTarget | null;
+  readonly closedTerm?: boolean;
   readonly onClose: () => void;
   readonly onRemoved: (label: string) => void;
 }
@@ -46,10 +47,16 @@ export function RosterRemoveSheet({
   open,
   event,
   target,
+  closedTerm,
   onClose,
   onRemoved,
 }: RosterRemoveSheetProps) {
-  const [reason, setReason] = useState<RosterRemoveReason>("player_cancelled");
+  const [nowMs] = useState(() => Date.now());
+  const completedOrEnded =
+    event.status === "completed" || new Date(event.endsAt).getTime() <= nowMs;
+  const [reason, setReason] = useState<RosterRemoveReason>(
+    completedOrEnded ? "admin_correction" : "player_cancelled",
+  );
   const [note, setNote] = useState("");
   const [preview, setPreview] = useState<RemoveMemberPreview | null>(null);
   const [loading, setLoading] = useState(open && target !== null);
@@ -90,6 +97,7 @@ export function RosterRemoveSheet({
     previewRosterRemove(event.id, {
       memberId: target.memberId,
       ...(target.guestId !== undefined ? { guestId: target.guestId } : {}),
+      ...(completedOrEnded ? { reason: "admin_correction" as const } : {}),
     })
       .then((next) => {
         if (ref.current !== seq) return;
@@ -108,7 +116,7 @@ export function RosterRemoveSheet({
     return () => {
       ref.current++;
     };
-  }, [open, event.id, target]);
+  }, [open, event.id, target, completedOrEnded]);
 
   const selectReason = (next: RosterRemoveReason) => {
     if (submitting || next === reason) return;
@@ -205,6 +213,16 @@ export function RosterRemoveSheet({
       <div className="bcq-roster-preview">
         {target ? <p className="bcq-roster-target">{target.label}</p> : null}
 
+        {closedTerm ? (
+          <div className="bcq-roster-card bcq-roster-card--amber" role="status">
+            <p className="bcq-roster-card__title">Closed Term</p>
+            <p className="bcq-rsvp__hint">
+              This event belongs to a closed term. Confirming will adjust the ledger for a closed
+              term.
+            </p>
+          </div>
+        ) : null}
+
         {staleNotice ? (
           <div className="bcq-roster-card bcq-roster-card--amber" role="alert">
             <p className="bcq-roster-card__title">{staleNotice}</p>
@@ -223,48 +241,58 @@ export function RosterRemoveSheet({
           <>
             {!preview.isSimpleRemoval ? (
               <div className="bcq-roster-choices" role="group" aria-label="Removal Reason">
-                <button
-                  type="button"
-                  className={
-                    preview.reason === "player_cancelled"
-                      ? "bcq-roster-choice bcq-roster-choice--selected"
-                      : "bcq-roster-choice"
-                  }
-                  aria-pressed={preview.reason === "player_cancelled"}
-                  disabled={submitting}
-                  onClick={() => {
-                    selectReason("player_cancelled");
-                  }}
-                >
-                  <span className="bcq-roster-choice__title">Player Cancelled</span>
-                  <span className="bcq-roster-choice__sub">
-                    Applies normal cancellation rules and offers any pre-start vacancy.
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className={
-                    preview.reason === "reduce_headcount"
-                      ? "bcq-roster-choice bcq-roster-choice--selected"
-                      : "bcq-roster-choice"
-                  }
-                  aria-pressed={preview.reason === "reduce_headcount"}
-                  disabled={submitting || preview.cannotReduceToZero}
-                  onClick={() => {
-                    selectReason("reduce_headcount");
-                  }}
-                >
-                  <span className="bcq-roster-choice__title">Reduce Headcount</span>
-                  <span className="bcq-roster-choice__sub">
-                    {preview.cannotReduceToZero
-                      ? "Cannot remove the last remaining confirmed seat."
-                      : "Reverses applicable current charges and lowers capacity to remaining confirmed seats."}
-                  </span>
-                </button>
+                {completedOrEnded || preview.eventStatus === "completed" ? (
+                  <p className="bcq-rsvp__hint">
+                    Event has ended. Only Admin Correction is available.
+                  </p>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className={
+                        preview.reason === "player_cancelled"
+                          ? "bcq-roster-choice bcq-roster-choice--selected"
+                          : "bcq-roster-choice"
+                      }
+                      aria-pressed={preview.reason === "player_cancelled"}
+                      disabled={submitting}
+                      onClick={() => {
+                        selectReason("player_cancelled");
+                      }}
+                    >
+                      <span className="bcq-roster-choice__title">Player Cancelled</span>
+                      <span className="bcq-roster-choice__sub">
+                        Applies normal cancellation rules and offers any pre-start vacancy.
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className={
+                        preview.reason === "reduce_headcount"
+                          ? "bcq-roster-choice bcq-roster-choice--selected"
+                          : "bcq-roster-choice"
+                      }
+                      aria-pressed={preview.reason === "reduce_headcount"}
+                      disabled={submitting || preview.cannotReduceToZero}
+                      onClick={() => {
+                        selectReason("reduce_headcount");
+                      }}
+                    >
+                      <span className="bcq-roster-choice__title">Reduce Headcount</span>
+                      <span className="bcq-roster-choice__sub">
+                        {preview.cannotReduceToZero
+                          ? "Cannot remove the last remaining confirmed seat."
+                          : "Reverses applicable current charges and lowers capacity to remaining confirmed seats."}
+                      </span>
+                    </button>
+                  </>
+                )}
 
                 {preview.canAdminCorrect ? (
                   <>
-                    <hr className="bcq-roster-divider" />
+                    {!(completedOrEnded || preview.eventStatus === "completed") ? (
+                      <hr className="bcq-roster-divider" />
+                    ) : null}
                     <button
                       type="button"
                       className={

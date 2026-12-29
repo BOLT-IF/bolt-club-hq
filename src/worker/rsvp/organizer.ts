@@ -1,7 +1,7 @@
 import { and, asc, eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 
-import { event, guest, member, rsvp, series } from "../../../db/schema";
+import { event, guest, member, rsvp, series, seriesCaptain } from "../../../db/schema";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
@@ -12,7 +12,7 @@ import { requireActor, requireGuard } from "../core/permissions";
 import type { CurrentMember, PrepaidPort } from "../core/ports";
 import { canAccessEvent } from "../events/audience";
 import { isEventInDraftTerm } from "../events/model";
-import { canManageEventInTx, isReadOnly } from "../events/rules";
+import { canManageEventInTx } from "../events/rules";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { closeDueEvents } from "./close";
@@ -38,24 +38,31 @@ import {
 import {
   buildBookingActionKey,
   checkBookingContract,
-  hydrateBookingActionResponse,
   lockBookingEvent,
   reconcilePaidOffers,
-  replayBookingAction,
-  toStoredBookingSnapshot,
 } from "./offers";
 import {
+  CAPTAIN_ADD_WINDOW_MS,
   computeAddPreview,
+  computeGuestAddPreview,
   computeRemovePreview,
   countConfirmedSpots,
   expectedAddMatches,
+  expectedGuestAddMatches,
   expectedRemoveMatches,
+  hydrateAddActionResponse,
+  hydrateGuestAddActionResponse,
   hydrateRemoveActionResponse,
   isActiveStatus,
   parseAddExpected,
+  parseGuestAddExpected,
   parseRemoveExpected,
+  toStoredAddSnapshot,
+  toStoredGuestAddSnapshot,
   toStoredRemoveSnapshot,
   withBookingActionRecovery,
+  type AddGuestExpected,
+  type AddGuestPreview,
   type AddMemberExpected,
   type AddMemberPreview,
   type RemoveMemberExpected,
@@ -73,10 +80,13 @@ import {
 
 const ADD_PATH = "/events/:id/roster/add";
 const ADD_PREVIEW_PATH = "/events/:id/roster/add/preview";
+const ADD_GUEST_PATH = "/events/:id/roster/add-guest";
+const ADD_GUEST_PREVIEW_PATH = "/events/:id/roster/add-guest/preview";
 const REMOVE_PATH = "/events/:id/roster/remove";
 const REMOVE_PREVIEW_PATH = "/events/:id/roster/remove/preview";
 
 const MAX_NOTE_LEN = 500;
+const MAX_GUEST_NAME_LEN = 80;
 const actorOf = (c: Context<AppEnv>): CurrentMember => requireActor(c);
 const isRemoveReason = (v: unknown): v is RemoveReason =>
   v === "simple" ||
@@ -91,31 +101,82 @@ function parseAddBody(
   memberId: string;
   overrideQueue?: boolean;
   singleEventAccess?: boolean;
+  bumpCapacity?: boolean;
   expected?: AddMemberExpected;
 } | null {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
   const obj = body as Record<string, unknown>;
   const allowed = allowExpected
-    ? new Set(["memberId", "overrideQueue", "singleEventAccess", "expected"])
-    : new Set(["memberId", "overrideQueue", "singleEventAccess"]);
+    ? new Set(["memberId", "overrideQueue", "singleEventAccess", "bumpCapacity", "expected"])
+    : new Set(["memberId", "overrideQueue", "singleEventAccess", "bumpCapacity"]);
   if (Object.keys(obj).some((k) => !allowed.has(k))) return null;
   if (typeof obj.memberId !== "string" || obj.memberId.trim() === "") return null;
   if (obj.overrideQueue !== undefined && typeof obj.overrideQueue !== "boolean") return null;
   if (obj.singleEventAccess !== undefined && typeof obj.singleEventAccess !== "boolean") {
     return null;
   }
+  if (obj.bumpCapacity !== undefined && typeof obj.bumpCapacity !== "boolean") return null;
   const out: {
     memberId: string;
     overrideQueue?: boolean;
     singleEventAccess?: boolean;
+    bumpCapacity?: boolean;
     expected?: AddMemberExpected;
   } = {
     memberId: obj.memberId.trim(),
   };
   if (obj.overrideQueue !== undefined) out.overrideQueue = obj.overrideQueue;
   if (obj.singleEventAccess !== undefined) out.singleEventAccess = obj.singleEventAccess;
+  if (obj.bumpCapacity !== undefined) out.bumpCapacity = obj.bumpCapacity;
   if (allowExpected && obj.expected !== undefined) {
     const exp = parseAddExpected(obj.expected);
+    if (!exp) return null;
+    out.expected = exp;
+  }
+  return out;
+}
+
+function parseGuestAddBody(
+  body: unknown,
+  allowExpected: boolean,
+): {
+  hostMemberId: string;
+  guestName: string;
+  bumpCapacity?: boolean;
+  overrideQueue?: boolean;
+  expected?: AddGuestExpected;
+} | null {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
+  const obj = body as Record<string, unknown>;
+  const allowed = allowExpected
+    ? new Set(["hostMemberId", "guestName", "bumpCapacity", "overrideQueue", "expected"])
+    : new Set(["hostMemberId", "guestName", "bumpCapacity"]);
+  if (Object.keys(obj).some((k) => !allowed.has(k))) return null;
+  if (typeof obj.hostMemberId !== "string" || obj.hostMemberId.trim() === "") return null;
+  if (typeof obj.guestName !== "string") return null;
+  const trimmedName = obj.guestName.trim();
+  if (trimmedName.length < 1 || trimmedName.length > MAX_GUEST_NAME_LEN) return null;
+  if (obj.bumpCapacity !== undefined && typeof obj.bumpCapacity !== "boolean") return null;
+  if (allowExpected && obj.overrideQueue !== undefined && typeof obj.overrideQueue !== "boolean") {
+    return null;
+  }
+  const out: {
+    hostMemberId: string;
+    guestName: string;
+    bumpCapacity?: boolean;
+    overrideQueue?: boolean;
+    expected?: AddGuestExpected;
+  } = {
+    hostMemberId: obj.hostMemberId.trim(),
+    guestName: trimmedName,
+  };
+  if (obj.bumpCapacity !== undefined) out.bumpCapacity = obj.bumpCapacity;
+  if (allowExpected) {
+    if (obj.overrideQueue !== undefined) {
+      if (typeof obj.overrideQueue !== "boolean") return null;
+      out.overrideQueue = obj.overrideQueue;
+    }
+    const exp = parseGuestAddExpected(obj.expected);
     if (!exp) return null;
     out.expected = exp;
   }
@@ -205,6 +266,7 @@ export type OrganizerRosterError =
   | "invalid_body"
   | "note_required"
   | "event_read_only"
+  | "rsvp_not_closed"
   | "event_not_settled"
   | "member_not_found"
   | "member_inactive"
@@ -220,9 +282,10 @@ export type OrganizerRosterError =
 export type OrganizerRosterResult =
   | {
       ok: true;
-      rsvp: RsvpView | null;
-      guest?: { id: string; name?: string; status: RsvpStatus };
+      rsvp?: RsvpView | null;
+      guest?: { id: string; name?: string; hostMemberId?: string; status: RsvpStatus };
       isV2?: boolean;
+      skipIdempotencyStore?: boolean;
       capacityBefore?: number;
       capacityAfter?: number;
       reversedSek?: number;
@@ -230,14 +293,31 @@ export type OrganizerRosterResult =
       withdrawnOfferCount?: number;
       chargedSek?: number;
     }
-  | { ok: true; replayed: true; statusCode: number; body: Record<string, unknown> }
-  | { ok: false; error: OrganizerRosterError }
-  | { ok: false; error: "override_required"; preview: AddMemberPreview }
+  | {
+      ok: true;
+      replayed: true;
+      statusCode: number;
+      body: Record<string, unknown>;
+      skipIdempotencyStore?: boolean;
+    }
+  | {
+      ok: false;
+      error: OrganizerRosterError;
+      preview?: AddMemberPreview | AddGuestPreview;
+      skipIdempotencyStore?: boolean;
+    }
+  | {
+      ok: false;
+      error: "override_required";
+      preview: AddMemberPreview | AddGuestPreview;
+      skipIdempotencyStore?: boolean;
+    }
   | {
       ok: false;
       error: "stale_action";
       reason: "consequence_changed";
-      preview: AddMemberPreview | RemoveMemberPreview | null;
+      preview: AddMemberPreview | AddGuestPreview | RemoveMemberPreview | null;
+      skipIdempotencyStore?: boolean;
     };
 
 async function lockEventForOrganizer(
@@ -251,11 +331,34 @@ async function lockEventForOrganizer(
   return { ok: true, event: e };
 }
 
-function assertEventEditable(
+function assertCanAdd(
   e: EventRow,
+  actor: CurrentMember,
   now: Date,
-): { ok: true } | { ok: false; error: OrganizerRosterError } {
-  if (isReadOnly(e, now) || e.status === "cancelled" || e.status === "completed") {
+): { ok: true } | { ok: false; error: "event_read_only" } {
+  if (e.status === "cancelled") return { ok: false, error: "event_read_only" };
+  if (actor.role !== "admin" && now.getTime() >= e.endsAt.getTime() + CAPTAIN_ADD_WINDOW_MS) {
+    return { ok: false, error: "event_read_only" };
+  }
+  return { ok: true };
+}
+
+function assertCanRemove(
+  e: EventRow,
+  actor: CurrentMember,
+  reason: RemoveReason | undefined,
+  now: Date,
+  options: { isPreview?: boolean } = {},
+): { ok: true } | { ok: false; error: "event_read_only" | "admin_required" } {
+  if (e.status === "cancelled") return { ok: false, error: "event_read_only" };
+  if (reason === "admin_correction") {
+    if (actor.role === "admin") return { ok: true };
+    if (options.isPreview && e.status !== "completed" && e.endsAt > now) {
+      return { ok: true };
+    }
+    return { ok: false, error: "admin_required" };
+  }
+  if (e.status === "completed" || e.endsAt <= now) {
     return { ok: false, error: "event_read_only" };
   }
   return { ok: true };
@@ -328,10 +431,11 @@ export async function previewOrganizerAddMember(
     const locked = await lockEventForOrganizer(tx, input.eventId, input.actor);
     if (!locked.ok) return locked;
     const now = clock.now();
-    const editable = assertEventEditable(locked.event, now);
+    const editable = assertCanAdd(locked.event, input.actor, now);
     if (!editable.ok) return editable;
     const e = locked.event;
-    if (e.status === "closed" && isUnsettledTotalEvent(e)) {
+    const isPostClose = e.status === "closed" || e.status === "completed";
+    if (isPostClose && isUnsettledTotalEvent(e)) {
       return { ok: false, error: "event_not_settled" } as const;
     }
     const [target] = await tx.select().from(member).where(eq(member.id, input.memberId));
@@ -372,7 +476,9 @@ export async function previewOrganizerRemoveMember(
     const locked = await lockEventForOrganizer(tx, input.eventId, input.actor);
     if (!locked.ok) return locked;
     const now = clock.now();
-    const editable = assertEventEditable(locked.event, now);
+    const editable = assertCanRemove(locked.event, input.actor, input.reason, now, {
+      isPreview: true,
+    });
     if (!editable.ok) return editable;
     const e = locked.event;
     const [row] = await tx
@@ -427,9 +533,46 @@ export async function previewOrganizerRemoveMember(
   });
 }
 
+async function replayAddAction(tx: Tx, key: BookingActionKey | undefined) {
+  if (!key) return null;
+  const found = await findBookingAction(tx, key);
+  if (found === "miss") return null;
+  if (found.kind === "mismatch") {
+    return { ok: false, error: "idempotency_key_payload_mismatch" } as const;
+  }
+  return {
+    ok: true,
+    replayed: true,
+    statusCode: found.statusCode,
+    body: await hydrateAddActionResponse(tx, found.responseJson),
+    skipIdempotencyStore: true,
+  } as const;
+}
+
+async function replayGuestAddAction(tx: Tx, key: BookingActionKey | undefined) {
+  if (!key) return null;
+  const found = await findBookingAction(tx, key);
+  if (found === "miss") return null;
+  if (found.kind === "mismatch") {
+    return {
+      ok: false,
+      error: "idempotency_key_payload_mismatch",
+      skipIdempotencyStore: true,
+    } as const;
+  }
+  return {
+    ok: true,
+    replayed: true,
+    statusCode: found.statusCode,
+    body: await hydrateGuestAddActionResponse(tx, found.responseJson),
+    skipIdempotencyStore: true,
+  } as const;
+}
+
 /**
- * Organizer adds or confirms a member on an event (requires an open spot: confirmedSpots < capacity).
- * On closed `v2` events: blocks existing waiters before start (`waiter_must_claim`), requires
+ * Organizer adds or confirms a member on an event (requires an open spot unless `bumpCapacity: true`
+ * on a full `closed`/`completed` event).
+ * On post-close `v2` events: blocks existing waiters before start (`waiter_must_claim`), requires
  * `overrideQueue` ahead of an active queue, validates `expected`, and records a PII-free `booking_action`.
  */
 export async function organizerAddMember(
@@ -442,6 +585,7 @@ export async function organizerAddMember(
     memberId: string;
     overrideQueue?: boolean;
     singleEventAccess?: boolean;
+    bumpCapacity?: boolean;
     expected?: AddMemberExpected;
     bookingAction?: BookingActionKey;
   },
@@ -453,15 +597,17 @@ export async function organizerAddMember(
     if (!locked.ok) return locked;
     const e = locked.event;
     const isV2 = resolveEventBookingPolicy(e) === "v2";
-    // Check durable replay before read-only check so lost responses recover after endsAt.
-    if (isV2) {
-      const replayed = await replayBookingAction(tx, input.bookingAction);
+    const wantsBump = input.bumpCapacity === true;
+    // Check durable replay before read-only check so lost responses recover after endsAt + 7d.
+    if (isV2 || wantsBump) {
+      const replayed = await replayAddAction(tx, input.bookingAction);
       if (replayed) return replayed;
     }
     const now = clock.now();
-    const editable = assertEventEditable(e, now);
+    const editable = assertCanAdd(e, input.actor, now);
     if (!editable.ok) return editable;
-    if (e.status === "closed" && isUnsettledTotalEvent(e)) {
+    const isPostClose = e.status === "closed" || e.status === "completed";
+    if (isPostClose && isUnsettledTotalEvent(e)) {
       return { ok: false, error: "event_not_settled" } as const;
     }
 
@@ -480,14 +626,18 @@ export async function organizerAddMember(
 
     let chargedSek = 0;
     let displacedOfferCount = 0;
+    let requiresCapacityBump = false;
+    let finalCapacity = e.capacity;
+    let closedTerm = false;
     const overrideQueue = input.overrideQueue === true;
     const beforeStart = e.startsAt > now;
     let addAuditReason = beforeStart ? "add" : "post_start_record";
 
-    if (isV2 && e.status === "closed") {
+    if (isV2 && isPostClose) {
       const preview = await computeAddPreview(tx, clock, prepaid, e, target, existing, now, {
         singleEventAccess,
       });
+      closedTerm = preview.closedTerm;
       if (preview.requiresWaiterClaim) {
         return { ok: false, error: "waiter_must_claim" } as const;
       }
@@ -509,11 +659,14 @@ export async function organizerAddMember(
         return {
           ok: true,
           isV2: true,
+          skipIdempotencyStore: true,
           rsvp: toRsvpView(existing, await guestsOf(tx, existing.id)),
           chargedSek: 0,
+          capacityBefore: e.capacity,
+          capacityAfter: e.capacity,
         } as const;
       }
-      if (preview.isFull) {
+      if (preview.isFull && !wantsBump) {
         if (
           input.expected.currentConfirmed !== undefined &&
           input.expected.currentConfirmed !== preview.currentConfirmed
@@ -525,7 +678,7 @@ export async function organizerAddMember(
             preview,
           } as const;
         }
-        return { ok: false, error: "event_full" } as const;
+        return { ok: false, error: "event_full", preview } as const;
       }
       if (preview.requiresOverride && !overrideQueue) {
         return { ok: false, error: "override_required", preview } as const;
@@ -538,6 +691,8 @@ export async function organizerAddMember(
           preview,
         } as const;
       }
+      requiresCapacityBump = preview.requiresCapacityBump;
+      finalCapacity = preview.finalCapacity;
       displacedOfferCount = preview.displacedOfferCount;
       addAuditReason = preview.requiresOverride
         ? "override_add"
@@ -548,21 +703,67 @@ export async function organizerAddMember(
       if (existing?.status === "confirmed") {
         return {
           ok: true,
-          ...(isV2 ? { isV2: true } : {}),
+          ...(isV2 ? { isV2: true, skipIdempotencyStore: true } : {}),
           rsvp: toRsvpView(existing, await guestsOf(tx, existing.id)),
         } as const;
       }
-      if ((await countConfirmedSpots(tx, e.id)) >= e.capacity) {
+      if (isPostClose) {
+        const preview = await computeAddPreview(tx, clock, prepaid, e, target, existing, now, {
+          singleEventAccess,
+        });
+        closedTerm = preview.closedTerm;
+        if (preview.isFull && !wantsBump) {
+          if (
+            input.expected?.currentConfirmed !== undefined &&
+            input.expected.currentConfirmed !== preview.currentConfirmed
+          ) {
+            return {
+              ok: false,
+              error: "stale_action",
+              reason: "consequence_changed",
+              preview,
+            } as const;
+          }
+          return { ok: false, error: "event_full" } as const;
+        }
+        if (wantsBump) {
+          if (!input.expected) {
+            return { ok: false, error: "invalid_body" } as const;
+          }
+          if (!expectedAddMatches(input.expected, preview.expected)) {
+            return {
+              ok: false,
+              error: "stale_action",
+              reason: "consequence_changed",
+              preview,
+            } as const;
+          }
+          requiresCapacityBump = preview.requiresCapacityBump;
+          finalCapacity = preview.finalCapacity;
+        }
+      } else if ((await countConfirmedSpots(tx, e.id)) >= e.capacity) {
         return { ok: false, error: "event_full" } as const;
       }
     }
 
+    const capacityBefore = e.capacity;
+    let updatedEvent = e;
+    if (requiresCapacityBump) {
+      const [evRow] = await tx
+        .update(event)
+        .set({ capacity: finalCapacity })
+        .where(eq(event.id, e.id))
+        .returning();
+      if (!evRow) throw new Error("organizerAddMember: capacity update returned no row");
+      updatedEvent = evRow;
+    }
+
     const isPrepaid =
-      e.kind === "series" &&
-      e.seriesId !== null &&
-      (await prepaid.isPrepaid({ memberId: target.id, eventId: e.id, tx }));
+      updatedEvent.kind === "series" &&
+      updatedEvent.seriesId !== null &&
+      (await prepaid.isPrepaid({ memberId: target.id, eventId: updatedEvent.id, tx }));
     const tier = isPrepaid ? 1 : 2;
-    const confirmNow = e.status === "closed" || e.allocationMode === "instant" || isPrepaid;
+    const confirmNow = isPostClose || updatedEvent.allocationMode === "instant" || isPrepaid;
     const nextStatus: RsvpStatus = confirmNow ? "confirmed" : "requested";
     const confirmedAt = confirmNow ? now : null;
 
@@ -578,6 +779,7 @@ export async function organizerAddMember(
           offerId: null,
           cancelledAt: null,
           cancelledAtCapacity: null,
+          refilled: false,
         })
         .where(eq(rsvp.id, existing.id))
         .returning();
@@ -588,7 +790,7 @@ export async function organizerAddMember(
         .insert(rsvp)
         .values({
           id: `rsvp_${crypto.randomUUID()}`,
-          eventId: e.id,
+          eventId: updatedEvent.id,
           memberId: target.id,
           status: nextStatus,
           tier,
@@ -600,25 +802,31 @@ export async function organizerAddMember(
       saved = inserted;
     }
 
-    if (e.status === "closed" && nextStatus === "confirmed") {
+    if (isPostClose && nextStatus === "confirmed") {
       const chargeRes = await chargeConfirmedCandidate(
         tx,
         clock,
-        e,
+        updatedEvent,
         target.id,
         tier,
         null,
-        isV2 && input.bookingAction
-          ? `org-add:${e.id}:${target.id}:${input.bookingAction.idempotencyKey}`
-          : `org-add:${e.id}:${target.id}:${String(now.getTime())}`,
+        (isV2 || wantsBump) && input.bookingAction
+          ? `org-add:${updatedEvent.id}:${target.id}:${input.bookingAction.idempotencyKey}`
+          : `org-add:${updatedEvent.id}:${target.id}:${String(now.getTime())}`,
         { skipIfAlreadyCharged: true, prepaid },
       );
-      chargedSek = chargeRes.reused || !chargeRes.entryId ? 0 : eventSeatFeeSek(e);
-      if (isV2) {
-        const reconciled = await reconcilePaidOffers(tx, clock, e, { reason: "full" });
+      chargedSek = chargeRes.reused || !chargeRes.entryId ? 0 : eventSeatFeeSek(updatedEvent);
+      if (isV2 && updatedEvent.status === "closed") {
+        const reconciled = await reconcilePaidOffers(tx, clock, updatedEvent, { reason: "full" });
         displacedOfferCount = reconciled.withdrawnCount;
-      } else {
-        await afterSeatsFilled(tx, clock, e, 1);
+      } else if (!isV2 && updatedEvent.status === "closed") {
+        await afterSeatsFilled(
+          tx,
+          clock,
+          updatedEvent,
+          1,
+          requiresCapacityBump ? { fromCapacityRaise: true } : undefined,
+        );
       }
     }
 
@@ -626,23 +834,27 @@ export async function organizerAddMember(
     const activeGuests = currentGuests.filter((g) => isActiveStatus(g.status)).length;
     await emitRsvpChanged(tx, clock, saved, existing?.status ?? null, activeGuests, "rsvp");
 
-    const addAuditAfter = isV2
+    const shouldStoreBookingAction = isV2 || wantsBump;
+    const addAuditAfter = shouldStoreBookingAction
       ? {
           memberId: target.id,
           beneficiaryMemberId: target.id,
           selfBenefiting: input.actor.id === target.id,
           reason: addAuditReason,
           status: nextStatus,
-          capacityBefore: e.capacity,
-          capacityAfter: e.capacity,
+          capacityBefore,
+          capacityAfter: updatedEvent.capacity,
           chargedSek,
           displacedOfferCount,
           overrideQueue,
+          closedTerm,
+          ...(requiresCapacityBump ? { bumpCapacity: true } : {}),
           ...(singleEventAccess ? { singleEventAccess: true } : {}),
         }
       : {
           memberId: target.id,
           status: nextStatus,
+          ...(closedTerm ? { closedTerm: true } : {}),
           ...(singleEventAccess ? { singleEventAccess: true } : {}),
         };
 
@@ -653,7 +865,7 @@ export async function organizerAddMember(
         actorId: input.actor.id,
         action: "event.roster_add",
         entity: "event",
-        entityId: e.id,
+        entityId: updatedEvent.id,
         after: addAuditAfter,
       },
       `aud_${crypto.randomUUID()}`,
@@ -665,25 +877,280 @@ export async function organizerAddMember(
         memberId: target.id,
         category: "rsvp_status",
         title: "You've been added",
-        body: `An organizer added you to ${e.title}.`,
-        link: `/events/${e.shareSlug}`,
-        idempotencyKey: `org-add:${e.id}:${target.id}:${String(now.getTime())}`,
+        body: `An organizer added you to ${updatedEvent.title}.`,
+        link: `/events/${updatedEvent.shareSlug}`,
+        idempotencyKey: `org-add:${updatedEvent.id}:${target.id}:${String(now.getTime())}`,
       });
     }
 
     const view = toRsvpView(saved, currentGuests);
-    if (isV2 && input.bookingAction) {
+    if (shouldStoreBookingAction && input.bookingAction) {
       await recordBookingAction(tx, clock, {
         ...input.bookingAction,
         statusCode: 200,
-        responseJson: toStoredBookingSnapshot(view, chargedSek),
+        responseJson: toStoredAddSnapshot(
+          view,
+          chargedSek,
+          requiresCapacityBump ? capacityBefore : undefined,
+          requiresCapacityBump ? updatedEvent.capacity : undefined,
+        ),
       });
     }
 
     return {
       ok: true,
       ...(isV2 ? { isV2: true, chargedSek } : {}),
+      ...(shouldStoreBookingAction ? { skipIdempotencyStore: true } : {}),
+      ...(requiresCapacityBump ? { capacityBefore, capacityAfter: updatedEvent.capacity } : {}),
       rsvp: view,
+    } as const;
+  });
+}
+
+async function resolveAddGuestContacts(tx: Tx, e: EventRow): Promise<string> {
+  if (e.seriesId !== null) {
+    const captains = await tx
+      .select({ displayName: member.displayName })
+      .from(seriesCaptain)
+      .innerJoin(member, eq(member.id, seriesCaptain.memberId))
+      .where(and(eq(seriesCaptain.seriesId, e.seriesId), eq(member.status, "active")))
+      .orderBy(asc(member.displayName), asc(member.id));
+    if (captains.length > 0) return captains.map((c) => c.displayName).join(", ");
+  }
+  const [creator] = await tx
+    .select({ displayName: member.displayName, status: member.status })
+    .from(member)
+    .where(eq(member.id, e.createdBy))
+    .limit(1);
+  if (creator && creator.status === "active") return creator.displayName;
+  const [anyAdmin] = await tx
+    .select({ displayName: member.displayName })
+    .from(member)
+    .where(and(eq(member.role, "admin"), eq(member.status, "active")))
+    .orderBy(asc(member.displayName), asc(member.id))
+    .limit(1);
+  return anyAdmin?.displayName ?? "a club organizer";
+}
+
+export async function previewOrganizerAddGuest(
+  db: Db,
+  clock: Clock,
+  input: {
+    eventId: string;
+    actor: CurrentMember;
+    hostMemberId: string;
+    guestName: string;
+  },
+): Promise<{ ok: true; preview: AddGuestPreview } | { ok: false; error: OrganizerRosterError }> {
+  await closeDueEvents(db, clock, { targetEventId: input.eventId });
+  return db.transaction(async (tx) => {
+    const locked = await lockEventForOrganizer(tx, input.eventId, input.actor);
+    if (!locked.ok) return locked;
+    const e = locked.event;
+    const now = clock.now();
+    const editable = assertCanAdd(e, input.actor, now);
+    if (!editable.ok) return editable;
+    const isPostClose = e.status === "closed" || e.status === "completed";
+    if (!isPostClose) return { ok: false, error: "rsvp_not_closed" } as const;
+    if (isUnsettledTotalEvent(e)) return { ok: false, error: "event_not_settled" } as const;
+
+    const [payer] = await tx.select().from(member).where(eq(member.id, input.hostMemberId));
+    if (!payer) return { ok: false, error: "member_not_found" } as const;
+    if (payer.status !== "active") return { ok: false, error: "member_inactive" } as const;
+
+    return {
+      ok: true,
+      preview: await computeGuestAddPreview(tx, clock, e, payer, input.guestName, now),
+    } as const;
+  });
+}
+
+export async function organizerAddGuest(
+  db: Db,
+  clock: Clock,
+  input: {
+    eventId: string;
+    actor: CurrentMember;
+    hostMemberId: string;
+    guestName: string;
+    bumpCapacity?: boolean;
+    overrideQueue?: boolean;
+    expected: AddGuestExpected;
+    bookingAction?: BookingActionKey;
+  },
+): Promise<OrganizerRosterResult> {
+  await closeDueEvents(db, clock, { targetEventId: input.eventId });
+
+  return db.transaction(async (tx) => {
+    const locked = await lockEventForOrganizer(tx, input.eventId, input.actor);
+    if (!locked.ok) return { ...locked, skipIdempotencyStore: true };
+    const e = locked.event;
+
+    // Durable replay check FIRST (recover even past endsAt + 7d or after admin_correction).
+    const replayed = await replayGuestAddAction(tx, input.bookingAction);
+    if (replayed) return replayed;
+
+    const now = clock.now();
+    const editable = assertCanAdd(e, input.actor, now);
+    if (!editable.ok) return { ...editable, skipIdempotencyStore: true };
+    const isPostClose = e.status === "closed" || e.status === "completed";
+    if (!isPostClose) {
+      return { ok: false, error: "rsvp_not_closed", skipIdempotencyStore: true } as const;
+    }
+    if (isUnsettledTotalEvent(e)) {
+      return { ok: false, error: "event_not_settled", skipIdempotencyStore: true } as const;
+    }
+
+    const [payer] = await tx.select().from(member).where(eq(member.id, input.hostMemberId));
+    if (!payer) {
+      return { ok: false, error: "member_not_found", skipIdempotencyStore: true } as const;
+    }
+    if (payer.status !== "active") {
+      return { ok: false, error: "member_inactive", skipIdempotencyStore: true } as const;
+    }
+
+    const preview = await computeGuestAddPreview(tx, clock, e, payer, input.guestName, now);
+    if (preview.isFull && !input.bumpCapacity) {
+      return {
+        ok: false,
+        error: "event_full",
+        preview,
+        skipIdempotencyStore: true,
+      } as const;
+    }
+    if (preview.requiresOverride && !input.overrideQueue) {
+      return {
+        ok: false,
+        error: "override_required",
+        preview,
+        skipIdempotencyStore: true,
+      } as const;
+    }
+    if (!expectedGuestAddMatches(input.expected, preview.expected)) {
+      return {
+        ok: false,
+        error: "stale_action",
+        reason: "consequence_changed",
+        preview,
+        skipIdempotencyStore: true,
+      } as const;
+    }
+
+    const capacityBefore = e.capacity;
+    let updatedEvent = e;
+    if (preview.requiresCapacityBump) {
+      const [evRow] = await tx
+        .update(event)
+        .set({ capacity: preview.finalCapacity })
+        .where(eq(event.id, e.id))
+        .returning();
+      if (!evRow) throw new Error("organizerAddGuest: capacity update returned no row");
+      updatedEvent = evRow;
+    }
+
+    const [guestRow] = await tx
+      .insert(guest)
+      .values({
+        id: `gst_${crypto.randomUUID()}`,
+        rsvpId: null,
+        eventId: updatedEvent.id,
+        hostMemberId: payer.id,
+        name: input.guestName,
+        status: "confirmed",
+        tier: 3,
+        requestedAt: now,
+        attendance: "unknown",
+      })
+      .returning();
+    if (!guestRow) throw new Error("organizerAddGuest: insert returned no row");
+
+    const chargeRes = await chargeConfirmedCandidate(
+      tx,
+      clock,
+      updatedEvent,
+      payer.id,
+      3,
+      guestRow.id,
+      `org-add-guest:${updatedEvent.id}:${guestRow.id}`,
+      { skipIfAlreadyCharged: true },
+    );
+    const chargedSek = chargeRes.reused || !chargeRes.entryId ? 0 : eventSeatFeeSek(updatedEvent);
+
+    let displacedOfferCount = preview.displacedOfferCount;
+    const isV2 = resolveEventBookingPolicy(updatedEvent) === "v2";
+    if (isV2 && updatedEvent.status === "closed" && !preview.requiresCapacityBump) {
+      const reconciled = await reconcilePaidOffers(tx, clock, updatedEvent, { reason: "full" });
+      displacedOfferCount = reconciled.withdrawnCount;
+    }
+
+    const [actorRow] = await tx
+      .select({ displayName: member.displayName })
+      .from(member)
+      .where(eq(member.id, input.actor.id))
+      .limit(1);
+    const actorName = actorRow?.displayName ?? "An organizer";
+    const contactNames = await resolveAddGuestContacts(tx, updatedEvent);
+    const notify = createNotifyPort({ db: tx, clock });
+    await notify.notify({
+      memberId: payer.id,
+      category: "rsvp_status",
+      title: "Guest added to event",
+      body: `${actorName} added guest ${input.guestName} to ${updatedEvent.title} under your name (${String(chargedSek)} kr). Contact ${contactNames} if this needs correction.`,
+      link: `/events/${updatedEvent.shareSlug}`,
+      idempotencyKey: `org-add-guest-notify:${updatedEvent.id}:${guestRow.id}`,
+    });
+
+    // PII-free audit (zero guestName).
+    await audit(
+      tx,
+      clock,
+      {
+        actorId: input.actor.id,
+        action: "event.roster_add_guest",
+        entity: "event",
+        entityId: updatedEvent.id,
+        after: {
+          guestId: guestRow.id,
+          hostMemberId: payer.id,
+          beneficiaryMemberId: payer.id,
+          selfBenefiting: input.actor.id === payer.id,
+          chargedSek,
+          capacityBefore,
+          capacityAfter: updatedEvent.capacity,
+          bumpCapacity: preview.requiresCapacityBump,
+          closedTerm: preview.closedTerm,
+          displacedOfferCount,
+        },
+      },
+      `aud_${crypto.randomUUID()}`,
+    );
+
+    const guestPayload = {
+      id: guestRow.id,
+      hostMemberId: payer.id,
+      status: "confirmed" as const,
+    };
+
+    if (input.bookingAction) {
+      await recordBookingAction(tx, clock, {
+        ...input.bookingAction,
+        statusCode: 200,
+        responseJson: toStoredGuestAddSnapshot({
+          guest: guestPayload,
+          chargedSek,
+          capacityBefore,
+          capacityAfter: updatedEvent.capacity,
+        }),
+      });
+    }
+
+    return {
+      ok: true,
+      skipIdempotencyStore: true,
+      guest: guestPayload,
+      chargedSek,
+      capacityBefore,
+      capacityAfter: updatedEvent.capacity,
     } as const;
   });
 }
@@ -738,7 +1205,7 @@ export async function organizerRemoveMember(
       if (replayed) return replayed;
     }
     const now = clock.now();
-    const editable = assertEventEditable(e, now);
+    const editable = assertCanRemove(e, input.actor, input.reason, now);
     if (!editable.ok) return editable;
 
     const [row] = await tx
@@ -802,8 +1269,9 @@ export async function organizerRemoveMember(
     const currentGuests = activeRow ? await guestsOf(tx, activeRow.id) : [];
 
     if (isV2) {
+      const isPostClose = e.status === "closed" || e.status === "completed";
       const targetStatus = targetGuest ? targetGuest.status : (activeRow?.status ?? "cancelled");
-      const requiresChoice = e.status === "closed" && targetStatus === "confirmed";
+      const requiresChoice = isPostClose && targetStatus === "confirmed";
       if (requiresChoice) {
         if (input.reason === undefined || input.reason === "simple") {
           const preview = await computeRemovePreview(
@@ -894,7 +1362,7 @@ export async function organizerRemoveMember(
           targetGuest.status === "confirmed"
         ) {
           await fillInstant(tx, clock, e, activeRow?.id);
-        } else if (e.status === "closed" && targetGuest.status === "confirmed") {
+        } else if (isPostClose && targetGuest.status === "confirmed") {
           const applied = await applyClosedRemovalCapacity(
             tx,
             clock,
@@ -1168,7 +1636,7 @@ export async function organizerRemoveMember(
           .update(guest)
           .set({ status: "cancelled", cancelledAt: now, offerId: null, activeChargeEntryId: null })
           .where(eq(guest.id, targetGuest.id));
-        if (targetGuest.status === "confirmed") {
+        if (targetGuest.status === "confirmed" && e.status === "closed") {
           await runPromotionAndRefill(tx, clock, e, activeRow?.id);
         }
       }
@@ -1269,7 +1737,7 @@ export async function organizerRemoveMember(
           .where(eq(guest.id, g.id));
       }
 
-      if (freedSpot) {
+      if (freedSpot && e.status === "closed") {
         await runPromotionAndRefill(tx, clock, e, cancelled.id);
       }
 
@@ -1307,6 +1775,9 @@ export async function organizerRemoveMember(
 }
 
 function reply(c: Context<AppEnv>, result: OrganizerRosterResult) {
+  if ("skipIdempotencyStore" in result && result.skipIdempotencyStore) {
+    c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
+  }
   if (result.ok && "replayed" in result) {
     c.header("Idempotent-Replayed", "true");
     c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
@@ -1315,7 +1786,7 @@ function reply(c: Context<AppEnv>, result: OrganizerRosterResult) {
   if (result.ok) {
     if (result.isV2) c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
     return c.json({
-      rsvp: result.rsvp,
+      ...(result.rsvp !== undefined ? { rsvp: result.rsvp } : {}),
       ...(result.guest !== undefined ? { guest: result.guest } : {}),
       ...(result.chargedSek !== undefined ? { chargedSek: result.chargedSek } : {}),
       ...(result.capacityBefore !== undefined ? { capacityBefore: result.capacityBefore } : {}),
@@ -1337,6 +1808,12 @@ function reply(c: Context<AppEnv>, result: OrganizerRosterResult) {
   if (result.error === "stale_action") {
     return c.json({ error: "stale_action", reason: result.reason, preview: result.preview }, 409);
   }
+  if (result.error === "event_full") {
+    return c.json(
+      { error: "event_full", ...(result.preview ? { preview: result.preview } : {}) },
+      409,
+    );
+  }
   switch (result.error) {
     case "invalid_body":
     case "note_required":
@@ -1351,9 +1828,9 @@ function reply(c: Context<AppEnv>, result: OrganizerRosterResult) {
     case "not_eligible":
       return c.json({ error: result.error }, 403);
     case "event_read_only":
+    case "rsvp_not_closed":
     case "event_not_settled":
     case "member_inactive":
-    case "event_full":
     case "waiter_must_claim":
     case "cannot_reduce_to_zero":
     case "idempotency_key_payload_mismatch":
@@ -1361,7 +1838,11 @@ function reply(c: Context<AppEnv>, result: OrganizerRosterResult) {
   }
 }
 
-async function contractCheck(c: Context<AppEnv>, eventId: string): Promise<Response | null> {
+async function contractCheck(
+  c: Context<AppEnv>,
+  eventId: string,
+  options: { requireV2Contract?: boolean } = {},
+): Promise<Response | null> {
   const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));
   if (!e || (await isEventInDraftTerm(c.var.db, e))) {
     return c.json({ error: "not_found" }, 404);
@@ -1369,12 +1850,24 @@ async function contractCheck(c: Context<AppEnv>, eventId: string): Promise<Respo
   if (!(await canManageEventInTx(c.var.db, actorOf(c), e))) {
     return c.json({ error: "forbidden" }, 403);
   }
+  if (options.requireV2Contract) {
+    if (c.req.header(BOOKING_CONTRACT_HEADER)?.trim() !== BOOKING_CONTRACT_VERSION) {
+      c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
+      return c.json(
+        { error: "refresh_required", minBookingContract: BOOKING_CONTRACT_VERSION },
+        409,
+      );
+    }
+    return null;
+  }
   return checkBookingContract(c, e);
 }
 
 export default new Hono<AppEnv>()
   .use(ADD_PATH, contextMiddleware())
   .use(ADD_PREVIEW_PATH, contextMiddleware())
+  .use(ADD_GUEST_PATH, contextMiddleware())
+  .use(ADD_GUEST_PREVIEW_PATH, contextMiddleware())
   .use(REMOVE_PATH, contextMiddleware())
   .use(REMOVE_PREVIEW_PATH, contextMiddleware())
   .post(ADD_PREVIEW_PATH, requireGuard("member"), async (c) => {
@@ -1405,7 +1898,7 @@ export default new Hono<AppEnv>()
     withBookingActionRecovery("POST /api/v1/events/:id/roster/add", {
       parse: (body) => parseAddBody(body, true),
       actionOf: () => "roster_add",
-      hydrate: hydrateBookingActionResponse,
+      hydrate: hydrateAddActionResponse,
     }),
     async (c) => {
       const eventId = c.req.param("id");
@@ -1423,7 +1916,53 @@ export default new Hono<AppEnv>()
         ...(parsed.singleEventAccess !== undefined
           ? { singleEventAccess: parsed.singleEventAccess }
           : {}),
+        ...(parsed.bumpCapacity !== undefined ? { bumpCapacity: parsed.bumpCapacity } : {}),
         ...(parsed.expected !== undefined ? { expected: parsed.expected } : {}),
+        ...(bookingAction ? { bookingAction } : {}),
+      });
+      return reply(c, result);
+    },
+  )
+  .post(ADD_GUEST_PREVIEW_PATH, requireGuard("member"), async (c) => {
+    const eventId = c.req.param("id");
+    const err = await contractCheck(c, eventId, { requireV2Contract: true });
+    if (err) return err;
+    const parsed = parseGuestAddBody(await c.req.json().catch(() => null), false);
+    if (!parsed) return c.json({ error: "invalid_body" }, 400);
+    const result = await previewOrganizerAddGuest(c.var.db, c.var.clock, {
+      eventId,
+      actor: actorOf(c),
+      hostMemberId: parsed.hostMemberId,
+      guestName: parsed.guestName,
+    });
+    if (result.ok) return c.json({ preview: result.preview });
+    return reply(c, result);
+  })
+  .post(
+    ADD_GUEST_PATH,
+    requireGuard("member"),
+    withBookingActionRecovery("POST /api/v1/events/:id/roster/add-guest", {
+      parse: (body) => parseGuestAddBody(body, true),
+      actionOf: () => "roster_add",
+      hydrate: hydrateGuestAddActionResponse,
+    }),
+    async (c) => {
+      c.header(SKIP_IDEMPOTENCY_STORE_HEADER, "1");
+      const eventId = c.req.param("id");
+      const err = await contractCheck(c, eventId, { requireV2Contract: true });
+      if (err) return err;
+      const body: unknown = await c.req.json().catch(() => null);
+      const parsed = parseGuestAddBody(body, true);
+      if (!parsed || !parsed.expected) return c.json({ error: "invalid_body" }, 400);
+      const bookingAction = await buildBookingActionKey(c, eventId, "roster_add", parsed);
+      const result = await organizerAddGuest(c.var.db, c.var.clock, {
+        eventId,
+        actor: actorOf(c),
+        hostMemberId: parsed.hostMemberId,
+        guestName: parsed.guestName,
+        ...(parsed.bumpCapacity !== undefined ? { bumpCapacity: parsed.bumpCapacity } : {}),
+        ...(parsed.overrideQueue !== undefined ? { overrideQueue: parsed.overrideQueue } : {}),
+        expected: parsed.expected,
         ...(bookingAction ? { bookingAction } : {}),
       });
       return reply(c, result);

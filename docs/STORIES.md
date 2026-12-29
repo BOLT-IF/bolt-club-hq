@@ -852,7 +852,7 @@ Full spec: [`docs/plans/BOLT-booking-implementation-plan-v3.md`](./plans/BOLT-bo
 
 ### S16.1 Independent guest storage and migration · L · high tier
 - **Depends on:** S14.4 (Gate A) · **Acceptance:** `C01, C05`
-- **Owns:** `db/schema/club.ts`, `db/migrations/`, `src/domain/allocation/`, `src/worker/rsvp/`, `src/worker/events/roster-link*`, `src/worker/attendance/`, `src/worker/passes/model.ts`, `src/worker/privacy/`, `src/worker/terms/recurrence*`, `src/worker/ledger/routes.db.test.ts`, `src/worker/core/db/migration.test.ts`, `docs/plans/BOLT-delivery-checks-v3.md`
+- **Owns:** `db/schema/club.ts`, `db/migrations/`, `src/domain/allocation/`, `src/worker/rsvp/`, `src/worker/events/roster-link*`, `src/worker/attendance/`, `src/worker/passes/model.ts`, `src/worker/privacy/`, `src/worker/terms/recurrence*`, `src/worker/ledger/routes.db.test.ts`, `src/worker/core/db/migration.test.ts`, `tests/qa/`, `docs/plans/BOLT-delivery-checks-v3.md`
 - Staged expand-only migration giving `guest` direct `event_id` and `host_member_id` (optional `rsvp_id` with composite consistency FK); update every guest consumer (allocation, capacity, roster, draw link, attendance, ledger/refill, History, privacy); keep independent guests out of pre-close allocation, automatic bumping, and guest claims.
 - **Tests first:** populated fixtures (cancelled/waiting/confirmed guests, completed events, issued receipts, erased accounts, existing attendance) comparing pre- and post-migration counts and financial totals; absent payer without dummy RSVP; host cancellation leaves independent guest intact; old-client removal cannot delete independent guests; compatible rollback drill.
 

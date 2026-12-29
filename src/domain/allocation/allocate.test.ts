@@ -97,6 +97,16 @@ describe("allocate: waitlist order after close (tiered)", () => {
       confirmed: ["M"],
       waitlist: ["G"],
     },
+    {
+      name: "an independent guest (hostId: null) is never confirmed in pre-close allocation",
+      capacity: 5,
+      candidates: [
+        { kind: "guest" as const, id: "GI", hostId: null, tier: 3 as const, requestedAt: 0 },
+        member("M", 2, 10),
+      ],
+      confirmed: ["M"],
+      waitlist: ["GI"],
+    },
   ])("$name", ({ capacity, candidates, confirmed, waitlist }) => {
     const roster = allocate({ mode: "tiered", capacity, candidates });
 

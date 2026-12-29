@@ -358,7 +358,9 @@ async function chargeConfirmed(
       idempotencyKey: `close:${e.id}:guest:${g.id}`,
     });
     await tx.update(guest).set({ activeChargeEntryId: res.entryId }).where(eq(guest.id, g.id));
-    chargedByMember.set(g.hostMemberId, (chargedByMember.get(g.hostMemberId) ?? 0) + unitFee);
+    if (g.rsvpId !== null) {
+      chargedByMember.set(g.hostMemberId, (chargedByMember.get(g.hostMemberId) ?? 0) + unitFee);
+    }
   }
 
   return chargedByMember;

@@ -221,7 +221,7 @@ export type OrganizerRosterResult =
   | {
       ok: true;
       rsvp: RsvpView | null;
-      guest?: { id: string; name: string; status: RsvpStatus };
+      guest?: { id: string; name?: string; status: RsvpStatus };
       isV2?: boolean;
       capacityBefore?: number;
       capacityAfter?: number;
@@ -1221,7 +1221,7 @@ export async function organizerRemoveMember(
         ok: true,
         rsvp: after,
         ...(targetGuest.rsvpId === null
-          ? { guest: { id: targetGuest.id, name: targetGuest.name, status: "cancelled" as const } }
+          ? { guest: { id: targetGuest.id, status: "cancelled" as const } }
           : {}),
       } as const;
     }

@@ -515,5 +515,66 @@ describe("event cancellation + material changes (S4.4c)", () => {
       expect(blockedBySettled.status).toBe(409);
       expect(await blockedBySettled.json()).toEqual({ error: "event_closed" });
     });
+
+    it("draft-term PATCH /events/:id/details and POST /events/:id/cancel do NOT publish OG to KV", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const og = new FakePublishOg();
+      configureEventsDeps({ publishOg: () => og });
+
+      await t.db.insert(term).values({
+        id: "term_draft_og",
+        name: "Draft Term",
+        startsOn: "2027-07-01",
+        endsOn: "2027-12-01",
+        status: "draft",
+      });
+      await t.db.insert(series).values({
+        id: "ser_draft_og",
+        termId: "term_draft_og",
+        name: "Draft Mixed",
+        format: "Mixed Doubles",
+        weekday: 4,
+        startTime: "19:00",
+        durationMin: 90,
+        location: "Hall X",
+        capacity: 12,
+        passPrice: 1000,
+        adhocFee: 120,
+        maxGuestsDefault: 1,
+        rsvpCloseOffsetMin: 1440,
+        shareSlug: "ser-draft-og",
+        passCap: 10,
+      });
+      const draftEv = await createEvent(
+        { db: t.db, clock, publishOg: new FakePublishOg() },
+        {
+          seriesId: "ser_draft_og",
+          kind: "series",
+          createdBy: admin.id,
+          title: "Draft Session",
+          format: "Mixed Doubles",
+          startsAt: at(48),
+          endsAt: at(50),
+          rsvpCloseAt: at(24),
+          location: "Hall X",
+          capacity: 12,
+          adhocFee: 120,
+          maxGuestsPerMember: 1,
+          allocationMode: "tiered",
+        },
+      );
+
+      const detailsRes = await send("PATCH", `/events/${draftEv.id}/details`, admin.clerkUserId, {
+        body: { title: "Draft Updated" },
+      });
+      expect(detailsRes.status).toBe(200);
+      expect(og.calls).toHaveLength(0);
+
+      const cancelRes = await send("POST", `/events/${draftEv.id}/cancel`, admin.clerkUserId, {
+        body: {},
+      });
+      expect(cancelRes.status).toBe(200);
+      expect(og.calls).toHaveLength(0);
+    });
   });
 });

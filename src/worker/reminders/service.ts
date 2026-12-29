@@ -135,7 +135,7 @@ async function planEvents(
   const ids = events.map((e) => e.id);
   const [members, responses, sent] = await Promise.all([
     db
-      .select({ id: member.id, displayName: member.displayName })
+      .select({ id: member.id, displayName: member.displayName, role: member.role })
       .from(member)
       .where(eq(member.status, "active")),
     // Any RSVP row counts as a response, including a cancellation.
@@ -149,11 +149,12 @@ async function planEvents(
       .where(eq(notificationSendLog.ruleId, rule.id)),
   ]);
   const memberById = new Map(members.map((m) => [m.id, m]));
+  const activeAdminIds = members.filter((m) => m.role === "admin").map((m) => m.id);
   const responded = new Set(responses.map((r) => `${r.eventId}:${r.memberId}`));
   const sentKeys = new Set(sent.map((s) => s.id));
   const sendsByEvent = await Promise.all(
     events.map(async (e) => {
-      const eligibleIds = await resolveEventAudience(db, e);
+      const eligibleIds = await resolveEventAudience(db, e, { activeAdminIds });
       const eligibleMembers = eligibleIds.flatMap((id) => {
         const m = memberById.get(id);
         return m ? [m] : [];

@@ -12,7 +12,7 @@ import { SKIP_IDEMPOTENCY_STORE_HEADER } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { CurrentMember } from "../core/ports";
 import { isEventInDraftTerm } from "../events/model";
-import { canManageEvent, isReadOnly } from "../events/rules";
+import { canManageEventInTx, isReadOnly } from "../events/rules";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { closeDueEvents } from "./close";
@@ -216,7 +216,9 @@ export async function previewEventCapacityChange(
   return db.transaction(async (tx) => {
     const e = await lockBookingEvent(tx, input.eventId);
     if (!e) return { ok: false, error: "not_found" } as const;
-    if (!canManageEvent(input.actor, e)) return { ok: false, error: "forbidden" } as const;
+    if (!(await canManageEventInTx(tx, input.actor, e))) {
+      return { ok: false, error: "forbidden" } as const;
+    }
     const now = clock.now();
     if (isReadOnly(e, now)) return { ok: false, error: "event_read_only" } as const;
     return {
@@ -249,7 +251,9 @@ export async function changeEventCapacity(
   return db.transaction(async (tx) => {
     const e = await lockBookingEvent(tx, input.eventId);
     if (!e) return { ok: false, error: "not_found" } as const;
-    if (!canManageEvent(input.actor, e)) return { ok: false, error: "forbidden" } as const;
+    if (!(await canManageEventInTx(tx, input.actor, e))) {
+      return { ok: false, error: "forbidden" } as const;
+    }
 
     const isV2 = resolveEventBookingPolicy(e) === "v2";
     // Check durable replay before read-only check so lost responses recover after endsAt.
@@ -645,7 +649,7 @@ async function contractCheck(c: Context<AppEnv>, eventId: string): Promise<Respo
   if (!e || (await isEventInDraftTerm(c.var.db, e))) {
     return c.json({ error: "not_found" }, 404);
   }
-  if (!canManageEvent(actorOf(c), e)) {
+  if (!(await canManageEventInTx(c.var.db, actorOf(c), e))) {
     return c.json({ error: "forbidden" }, 403);
   }
   return checkBookingContract(c, e);

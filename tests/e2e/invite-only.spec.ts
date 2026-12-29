@@ -53,10 +53,28 @@ async function mockInviteOnlyApp(page: Page, store: SeriesStore) {
 
   const meFor = () =>
     store.persona === "admin"
-      ? { id: "mem_admin", displayName: "Admin Alice", role: "admin", status: "active" }
+      ? {
+          id: "mem_admin",
+          displayName: "Admin Alice",
+          role: "admin",
+          status: "active",
+          seriesIds: [],
+        }
       : store.persona === "captain"
-        ? { id: "mem_cap", displayName: "Captain Carl", role: "member", status: "active" }
-        : { id: "mem_eve", displayName: "EventOnly Eve", role: "member", status: "active" };
+        ? {
+            id: "mem_cap",
+            displayName: "Captain Carl",
+            role: "member",
+            status: "active",
+            seriesIds: ["ser_1"],
+          }
+        : {
+            id: "mem_eve",
+            displayName: "EventOnly Eve",
+            role: "member",
+            status: "active",
+            seriesIds: [],
+          };
 
   await page.route("**/api/v1/**", (route) => route.abort());
   await page.route("**/api/v1/config", (route) =>

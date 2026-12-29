@@ -12,7 +12,7 @@ import {
   useToast,
 } from "../../../components/ui";
 import { cx } from "../../../lib/cx";
-import { errorMessage, PlusIcon, useLoad } from "./shared";
+import { CheckMarkIcon, errorMessage, PlusIcon, SearchIcon, useLoad } from "./shared";
 import "./terms.css";
 
 export interface InvitedMemberRow {
@@ -50,43 +50,6 @@ export interface SeriesInvitationsResponse {
   }>;
 }
 
-function SearchIcon() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <circle cx="11" cy="11" r="8" />
-      <path d="m21 21-4.3-4.3" />
-    </svg>
-  );
-}
-
-function CheckMarkIcon() {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M20 6 9 17l-5-5" />
-    </svg>
-  );
-}
-
 function removalConsequenceText(row: InvitedMemberRow): string {
   const passes = row.hasActivePass;
   const bookings = row.upcomingBookingCount;
@@ -113,22 +76,34 @@ export function InvitedPlayersPanel({
   seriesId,
   inSheet = false,
   showHeader = true,
+  onClose,
   onChanged,
 }: {
   readonly seriesId: string;
   readonly inSheet?: boolean;
   readonly showHeader?: boolean;
+  readonly onClose?: (() => void) | undefined;
   readonly onChanged?: (() => void) | undefined;
 }) {
   const toast = useToast();
   const path = `/series/${encodeURIComponent(seriesId)}/invitations`;
   const load = useLoad<SeriesInvitationsResponse>(path);
+  const [prevSeriesId, setPrevSeriesId] = useState(seriesId);
   const [overrideData, setOverrideData] = useState<SeriesInvitationsResponse | null>(null);
   const [adding, setAdding] = useState(false);
   const [search, setSearch] = useState("");
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
   const [pendingRemove, setPendingRemove] = useState<InvitedMemberRow | null>(null);
   const [busy, setBusy] = useState(false);
+
+  if (prevSeriesId !== seriesId) {
+    setPrevSeriesId(seriesId);
+    setOverrideData(null);
+    setAdding(false);
+    setSearch("");
+    setPicked(new Set());
+    setPendingRemove(null);
+  }
 
   const data = overrideData ?? load.data;
 
@@ -156,16 +131,79 @@ export function InvitedPlayersPanel({
     }
   }
 
+  const addingFooter = (
+    <div className="bcq-terms-sheet-footer">
+      <Button
+        type="button"
+        variant="tonal"
+        disabled={busy}
+        onClick={() => {
+          setAdding(false);
+          setPicked(new Set());
+          setSearch("");
+        }}
+      >
+        Back
+      </Button>
+      <Button
+        type="button"
+        variant="primary"
+        disabled={busy || picked.size === 0}
+        onClick={() => {
+          void patchInvitations(
+            { add: [...picked] },
+            picked.size === 1 ? "Player invited" : "Players invited",
+          );
+        }}
+      >
+        {busy ? "Adding…" : `Add Selected (${String(picked.size)})`}
+      </Button>
+    </div>
+  );
+
+  const showAddingFooter =
+    adding &&
+    !load.forbidden &&
+    !load.error &&
+    !load.loading &&
+    data !== null &&
+    !(inSheet && pendingRemove);
+
+  const wrap = (content: React.ReactNode) =>
+    inSheet ? (
+      <BottomSheet
+        open
+        title="Invited Players"
+        onClose={() => {
+          if (!busy) onClose?.();
+        }}
+        footer={showAddingFooter ? addingFooter : undefined}
+      >
+        {content}
+      </BottomSheet>
+    ) : (
+      content
+    );
+
+  if (load.forbidden && !data) {
+    return wrap(
+      <ErrorState title="Access Denied">
+        You don&apos;t have permission to manage invited players for this series.
+      </ErrorState>,
+    );
+  }
   if (load.error && !data) {
-    return <ErrorState onRetry={load.reload}>We couldn&apos;t load invited players.</ErrorState>;
+    return wrap(
+      <ErrorState onRetry={load.reload}>We couldn&apos;t load invited players.</ErrorState>,
+    );
   }
   if (load.loading && !data) {
-    return <Skeleton label="Loading invited players" />;
+    return wrap(<Skeleton label="Loading invited players" />);
   }
-  if (!data) return null;
+  if (!data) return wrap(null);
 
   if (inSheet && pendingRemove) {
-    return (
+    return wrap(
       <div className="bcq-form">
         <h3 className="bcq-card__title">Remove {pendingRemove.displayName}?</h3>
         <p className="bcq-confirm__text">{removalConsequenceText(pendingRemove)}</p>
@@ -191,7 +229,7 @@ export function InvitedPlayersPanel({
             {busy ? "Removing…" : "Remove"}
           </Button>
         </div>
-      </div>
+      </div>,
     );
   }
 
@@ -200,14 +238,14 @@ export function InvitedPlayersPanel({
     const filtered = data.candidates.filter(
       (m) => q === "" || m.displayName.toLowerCase().includes(q),
     );
-    return (
+    return wrap(
       <div className="bcq-form">
         <p className="bcq-terms-field__hint">
           Adding someone lets them book this series and buy a pass. No message is sent.
         </p>
         <div className="bcq-search">
           <span className="bcq-search__icon" aria-hidden="true">
-            <SearchIcon />
+            <SearchIcon size={16} />
           </span>
           <input
             type="search"
@@ -234,6 +272,7 @@ export function InvitedPlayersPanel({
                   type="button"
                   role="checkbox"
                   aria-checked={selected}
+                  disabled={busy}
                   className={cx("bcq-member-pick-row", selected && "is-selected")}
                   onClick={() => {
                     setPicked((current) => {
@@ -253,38 +292,12 @@ export function InvitedPlayersPanel({
             })}
           </div>
         )}
-        <div className="bcq-terms-sheet-footer">
-          <Button
-            type="button"
-            variant="tonal"
-            disabled={busy}
-            onClick={() => {
-              setAdding(false);
-              setPicked(new Set());
-              setSearch("");
-            }}
-          >
-            Back
-          </Button>
-          <Button
-            type="button"
-            variant="primary"
-            disabled={busy || picked.size === 0}
-            onClick={() => {
-              void patchInvitations(
-                { add: [...picked] },
-                picked.size === 1 ? "Player invited" : "Players invited",
-              );
-            }}
-          >
-            {busy ? "Adding…" : `Add Selected (${String(picked.size)})`}
-          </Button>
-        </div>
-      </div>
+        {!inSheet ? addingFooter : null}
+      </div>,
     );
   }
 
-  return (
+  return wrap(
     <div className="bcq-stack">
       {showHeader ? (
         <div>
@@ -324,7 +337,9 @@ export function InvitedPlayersPanel({
 
       {data.invited.length === 0 ? (
         <EmptyState title="No Invited Players">
-          Add active members to grant access to this series
+          {data.series.isClosed
+            ? "No players were invited to this series."
+            : "Add active members to grant access to this series"}
         </EmptyState>
       ) : (
         <ul className="bcq-invited-list" aria-label="Invited Players">
@@ -387,7 +402,7 @@ export function InvitedPlayersPanel({
                     <span className="bcq-card__meta"> · Also invited</span>
                   ) : null}
                 </span>
-                <StatusChip tone="success">Pass</StatusChip>
+                <StatusChip tone="success">Active Pass</StatusChip>
               </li>
             ))}
           </ul>
@@ -402,6 +417,7 @@ export function InvitedPlayersPanel({
           confirmLabel={busy ? "Removing…" : "Remove"}
           cancelLabel="Cancel"
           destructive
+          disabled={busy}
           onCancel={() => {
             if (!busy) setPendingRemove(null);
           }}
@@ -412,7 +428,7 @@ export function InvitedPlayersPanel({
           }}
         />
       ) : null}
-    </div>
+    </div>,
   );
 }
 
@@ -427,11 +443,15 @@ export function InvitedPlayersSheet({
   readonly onClose: () => void;
   readonly onChanged?: (() => void) | undefined;
 }) {
+  if (!open) return null;
   return (
-    <BottomSheet open={open} title="Invited Players" onClose={onClose}>
-      {open ? (
-        <InvitedPlayersPanel seriesId={seriesId} inSheet showHeader={false} onChanged={onChanged} />
-      ) : null}
-    </BottomSheet>
+    <InvitedPlayersPanel
+      key={seriesId}
+      seriesId={seriesId}
+      inSheet
+      showHeader={false}
+      onClose={onClose}
+      onChanged={onChanged}
+    />
   );
 }

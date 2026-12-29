@@ -1,5 +1,7 @@
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { series, seriesInvitedMember } from "../../../db/schema";
 import { createTestDatabase, type TestDatabase } from "../test-support/database";
 import { makeMember } from "../test-support/factories";
 import { AudienceError, resolveAudience } from "./audience";
@@ -103,5 +105,58 @@ describe("resolveAudience", () => {
     await makeCaptain(t.db, s2, one.id);
     expect(await resolveAudience(t.db, { kind: "captains" })).toEqual([both.id, one.id].sort());
     expect(await resolveAudience(t.db, { kind: "captains", seriesId: s1 })).toEqual([both.id]);
+  });
+
+  it("restricted series/events: excludes uninvited and scopes pass_holders, captains, and event_rsvps safely", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const restrictedId = await makeSeries(t.db);
+    await t.db.update(series).set({ accessMode: "restricted" }).where(eq(series.id, restrictedId));
+    const otherSeriesId = await makeSeries(t.db);
+
+    const cap = await makeMember(t.db);
+    const holder = await makeMember(t.db);
+    const inactiveHolder = await makeMember(t.db, { status: "inactive" });
+    const invitedNoPass = await makeMember(t.db);
+    const eventOnly = await makeMember(t.db);
+    const cancelledEventOnly = await makeMember(t.db);
+    const declinedInvited = await makeMember(t.db);
+    const uninvited = await makeMember(t.db);
+    const otherPassHolder = await makeMember(t.db);
+
+    await makeCaptain(t.db, restrictedId, cap.id);
+    await makePass(t.db, holder.id, restrictedId, "active");
+    await makePass(t.db, inactiveHolder.id, restrictedId, "active");
+    await makePass(t.db, otherPassHolder.id, otherSeriesId, "active");
+    await t.db.insert(seriesInvitedMember).values([
+      { seriesId: restrictedId, memberId: invitedNoPass.id, invitedBy: admin.id },
+      { seriesId: restrictedId, memberId: declinedInvited.id, invitedBy: admin.id },
+    ]);
+
+    const restrictedEvent = await makeEvent(t.db, admin.id, restrictedId);
+    await makeRsvp(t.db, restrictedEvent.id, holder.id, "confirmed");
+    await makeRsvp(t.db, restrictedEvent.id, eventOnly.id, "confirmed");
+    await makeRsvp(t.db, restrictedEvent.id, cancelledEventOnly.id, "cancelled");
+    await makeRsvp(t.db, restrictedEvent.id, declinedInvited.id, "declined");
+
+    // pass_holders for restricted series excludes uninvited, invited-without-pass, inactive, and other series.
+    expect(await resolveAudience(t.db, { kind: "pass_holders", seriesId: restrictedId })).toEqual([
+      holder.id,
+    ]);
+
+    // captains for restricted series excludes uninvited, invited-non-captains, and pass-holders.
+    expect(await resolveAudience(t.db, { kind: "captains", seriesId: restrictedId })).toEqual([
+      cap.id,
+    ]);
+
+    // event_rsvps for restricted event includes active RSVPs (including event-only) and excludes uninvited/cancelled/declined.
+    const eventRecipients = await resolveAudience(t.db, {
+      kind: "event_rsvps",
+      eventId: restrictedEvent.id,
+    });
+    expect(eventRecipients).toEqual([holder.id, eventOnly.id].sort());
+    expect(eventRecipients).not.toContain(uninvited.id);
+    expect(eventRecipients).not.toContain(invitedNoPass.id);
+    expect(eventRecipients).not.toContain(cancelledEventOnly.id);
+    expect(eventRecipients).not.toContain(declinedInvited.id);
   });
 });

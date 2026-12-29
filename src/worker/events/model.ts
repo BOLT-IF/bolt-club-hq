@@ -1,6 +1,12 @@
 import { and, asc, desc, eq, getTableColumns, gt, isNull, lte, ne, or } from "drizzle-orm";
 
-import { event, eventEligibleMember, series, term } from "../../../db/schema";
+import {
+  event,
+  eventEligibleMember,
+  series,
+  term,
+  type SeriesAccessMode,
+} from "../../../db/schema";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
 import type { Db, Tx } from "../core/db/client";
@@ -24,11 +30,7 @@ export type NewEvent = Omit<typeof event.$inferInsert, "id" | "shareSlug" | "mat
   eligibleMemberIds?: readonly string[];
 };
 
-/** Fields S3.0 lets an organizer edit. Capacity, times and fees belong to S3.2 and S4.4c. */
-export interface EventPatch {
-  title?: string;
-  location?: string | null;
-}
+export type ListedEventRow = EventRow & { seriesAccessMode: SeriesAccessMode | null };
 
 /** PLAN §7: the KV copy is refreshed on every event write. A KV failure never fails the write. */
 async function publishOg(ctx: EventsContext, row: EventRow): Promise<void> {
@@ -79,38 +81,6 @@ export async function createEvent(ctx: EventsContext, input: NewEvent): Promise<
   return row;
 }
 
-/** Returns the updated row, or null when the event does not exist. The caller checks read-only and permissions first. */
-export async function updateEvent(
-  ctx: EventsContext,
-  id: string,
-  actorId: string,
-  patch: EventPatch,
-): Promise<EventRow | null> {
-  const row = await ctx.db.transaction(async (tx) => {
-    const [before] = await tx.select().from(event).where(eq(event.id, id));
-    if (!before) return null;
-    const [after] = await tx.update(event).set(patch).where(eq(event.id, id)).returning();
-    if (!after) return null;
-    await audit(
-      tx,
-      ctx.clock,
-      {
-        actorId,
-        action: "event.update",
-        entity: "event",
-        entityId: id,
-        before: { title: before.title, location: before.location },
-        after: { title: after.title, location: after.location },
-      },
-      `aud_${crypto.randomUUID()}`,
-    );
-    return after;
-  });
-
-  if (row) await publishOg(ctx, row);
-  return row;
-}
-
 export async function isEventInDraftTerm(
   db: Db | Tx,
   e: { seriesId: string | null },
@@ -144,14 +114,15 @@ export async function listEvents(
   now: Date,
   scope: "upcoming" | "past",
   actor?: CurrentMember | null,
-): Promise<EventRow[]> {
+): Promise<ListedEventRow[]> {
   if (actor !== undefined && (!actor || actor.status !== "active")) {
     return [];
   }
   const accessFilter = actor ? accessibleEventCondition(db, actor) : undefined;
+  const cols = { ...getTableColumns(event), seriesAccessMode: series.accessMode };
   if (scope === "upcoming") {
     return db
-      .select(getTableColumns(event))
+      .select(cols)
       .from(event)
       .leftJoin(series, eq(event.seriesId, series.id))
       .leftJoin(term, eq(series.termId, term.id))
@@ -171,7 +142,7 @@ export async function listEvents(
       .limit(UPCOMING_LIST_LIMIT);
   }
   return db
-    .select(getTableColumns(event))
+    .select(cols)
     .from(event)
     .leftJoin(series, eq(event.seriesId, series.id))
     .leftJoin(term, eq(series.termId, term.id))

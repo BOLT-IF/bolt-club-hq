@@ -19,6 +19,7 @@ import {
   term,
 } from "../../../db/schema";
 import { meAttendanceRoutes } from "../attendance/me";
+import { putAttendance } from "../attendance/model";
 import { FixedClock } from "../core/clock";
 import { configureRequestDeps } from "../core/context";
 import { TEST_IDENTITY_HEADER } from "../core/test-identity";
@@ -28,13 +29,20 @@ import eventsRoutes from "../events/routes";
 import { createLedgerService } from "../ledger/service";
 import { requestIdMiddleware } from "../ops/logging";
 import { listOffersAndPasses } from "../passes/model";
-import { createTestDatabase, type TestDatabase } from "../test-support/database";
+import {
+  createTestDatabase,
+  waitForBlockedTransaction,
+  type TestDatabase,
+} from "../test-support/database";
 import { makeMember } from "../test-support/factories";
 import { FakePrepaid, FakePublishOg } from "../test-support/fakes";
 import type { AppEnv } from "../types";
+import { changeEventCapacity } from "./capacity";
 import { closeEvent } from "./close";
 import { BOOKING_CONTRACT_HEADER } from "./contracts";
 import { configureRsvpDeps } from "./deps";
+import { cancelEvent, updateEventDetails } from "./eventchange";
+import { organizerAddMember, organizerRemoveMember } from "./organizer";
 import rsvpRoutes from "./routes";
 
 const T_SETUP = "2027-04-01T08:00:00Z";
@@ -1629,5 +1637,112 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
     expect(await postHist.json()).toMatchObject({
       items: [{ eventId: ev.id, rsvp: { status: "late_cancelled" }, netChargedSek: FEE }],
     });
+  });
+
+  it("B-2: removed captain with stale actor.seriesIds is rejected (403) across organizer/capacity/eventchange/attendance mutators and serializes on series lock for legacy events", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const captain = await makeMember(t.db);
+    const player = await makeMember(t.db);
+    const { ev: legacyEv } = await seedSeriesEvent(admin.id, {
+      seriesId: "ser_b2_leg",
+      slug: "ser-b2-leg",
+      bookingPolicy: "legacy",
+      capacity: 6,
+      adhocFee: 0,
+    });
+    const { ev: v2Ev } = await seedSeriesEvent(admin.id, {
+      seriesId: "ser_b2_v2",
+      slug: "ser-b2-v2",
+      bookingPolicy: "v2",
+      capacity: 6,
+      adhocFee: FEE,
+    });
+
+    await t.db.insert(rsvp).values({
+      id: "rsv_b2_existing",
+      eventId: v2Ev.id,
+      memberId: player.id,
+      status: "requested",
+      tier: 2,
+      requestedAt: new Date(T_SETUP),
+    });
+
+    // Captain is NOT in series_captain, yet caller passes stale actor.seriesIds!
+    const staleLegacyCaptain = {
+      id: captain.id,
+      role: "member" as const,
+      status: "active" as const,
+      seriesIds: ["ser_b2_leg", "ser_b2_v2"],
+    };
+    const og = new FakePublishOg();
+
+    for (const ev of [legacyEv, v2Ev]) {
+      expect(
+        await organizerAddMember(t.db, clock, prepaid, {
+          eventId: ev.id,
+          actor: staleLegacyCaptain,
+          memberId: player.id,
+        }),
+      ).toMatchObject({ ok: false, error: "forbidden" });
+      expect(
+        await organizerRemoveMember(t.db, clock, {
+          eventId: ev.id,
+          actor: staleLegacyCaptain,
+          memberId: player.id,
+        }),
+      ).toMatchObject({ ok: false, error: "forbidden" });
+      expect(
+        await changeEventCapacity(t.db, clock, {
+          eventId: ev.id,
+          actor: staleLegacyCaptain,
+          capacity: 8,
+          override: false,
+        }),
+      ).toMatchObject({ ok: false, error: "forbidden" });
+      expect(
+        await updateEventDetails(t.db, clock, {
+          eventId: ev.id,
+          actor: staleLegacyCaptain,
+          patch: { location: "Stale" },
+          publishOg: og,
+        }),
+      ).toMatchObject({ ok: false, error: "forbidden" });
+      expect(
+        await cancelEvent(t.db, clock, {
+          eventId: ev.id,
+          actor: staleLegacyCaptain,
+          publishOg: og,
+        }),
+      ).toMatchObject({ ok: false, error: "forbidden" });
+      expect(
+        await putAttendance(t.db, clock, ev.id, staleLegacyCaptain, { rsvps: [], guests: [] }),
+      ).toMatchObject({ ok: false, error: "forbidden" });
+    }
+    expect(og.calls).toHaveLength(0);
+
+    // Real concurrent race: captain IS in series_captain on legacy series, another tx locks series
+    // FOR UPDATE and deletes the captain row, while organizerAddMember starts concurrently.
+    await t.db.insert(seriesCaptain).values({ seriesId: "ser_b2_leg", memberId: captain.id });
+    let addPromise!: ReturnType<typeof organizerAddMember>;
+    await t.db.transaction(async (tx) => {
+      await tx
+        .select({ id: series.id })
+        .from(series)
+        .where(eq(series.id, "ser_b2_leg"))
+        .for("update");
+      await tx.delete(seriesCaptain).where(eq(seriesCaptain.seriesId, "ser_b2_leg"));
+
+      addPromise = organizerAddMember(t.db, clock, prepaid, {
+        eventId: legacyEv.id,
+        actor: staleLegacyCaptain,
+        memberId: player.id,
+      });
+      await waitForBlockedTransaction(tx);
+    });
+    const raceResult = await addPromise;
+    expect(raceResult).toEqual({ ok: false, error: "forbidden" });
+
+    const rsvpsAfter = await t.db.select().from(rsvp).where(eq(rsvp.eventId, legacyEv.id));
+    expect(rsvpsAfter).toHaveLength(0);
   });
 });

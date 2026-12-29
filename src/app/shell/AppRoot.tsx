@@ -77,10 +77,12 @@ export function AppRoot() {
   const [inboxUnread, setInboxUnread] = useState(0);
   const [viewer, setViewer] = useState<{
     isAdmin: boolean;
+    isCaptain: boolean;
     isSignedIn: boolean;
     loaded: boolean;
   }>({
     isAdmin: false,
+    isCaptain: false,
     isSignedIn: false,
     loaded: false,
   });
@@ -89,7 +91,7 @@ export function AppRoot() {
   useEffect(() => {
     if (auth.enabled && !auth.isLoaded) return;
     const controller = new AbortController();
-    apiFetch<{ role?: string; status?: string }>("/me", {
+    apiFetch<{ role?: string; status?: string; seriesIds?: unknown[] }>("/me", {
       signal: controller.signal,
       redirectOnUnauthorized: false,
     })
@@ -97,6 +99,8 @@ export function AppRoot() {
         if (!controller.signal.aborted) {
           setViewer({
             isAdmin: me.role === "admin" && me.status === "active",
+            isCaptain:
+              Array.isArray(me.seriesIds) && me.seriesIds.length > 0 && me.status === "active",
             isSignedIn: true,
             loaded: true,
           });
@@ -104,7 +108,7 @@ export function AppRoot() {
       })
       .catch(() => {
         if (!controller.signal.aborted) {
-          setViewer({ isAdmin: false, isSignedIn: false, loaded: true });
+          setViewer({ isAdmin: false, isCaptain: false, isSignedIn: false, loaded: true });
         }
       });
     return () => {
@@ -144,6 +148,7 @@ export function AppRoot() {
           path={path}
           badges={badges}
           isAdmin={viewer.isAdmin}
+          isCaptain={viewer.isCaptain}
           isSignedIn={viewer.isSignedIn}
         >
           {Page ? (

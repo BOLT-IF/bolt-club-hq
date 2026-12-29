@@ -8,6 +8,7 @@ export interface ConfirmDialogProps {
   readonly confirmLabel: string;
   readonly cancelLabel?: string;
   readonly destructive?: boolean;
+  readonly disabled?: boolean;
   readonly onConfirm: () => void;
   readonly onCancel: () => void;
 }
@@ -20,17 +21,28 @@ export function ConfirmDialog({
   confirmLabel,
   cancelLabel = "Cancel",
   destructive = false,
+  disabled = false,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
   return (
-    <BottomSheet open={open} title={title} onClose={onCancel}>
+    <BottomSheet
+      open={open}
+      title={title}
+      onClose={() => {
+        if (!disabled) onCancel();
+      }}
+    >
       <p className="bcq-confirm__text">{description}</p>
       <div className="bcq-confirm__actions">
-        <Button variant="tonal" onClick={onCancel}>
+        <Button variant="tonal" disabled={disabled} onClick={onCancel}>
           {cancelLabel}
         </Button>
-        <Button variant={destructive ? "destructive-solid" : "primary"} onClick={onConfirm}>
+        <Button
+          variant={destructive ? "destructive-solid" : "primary"}
+          disabled={disabled}
+          onClick={onConfirm}
+        >
           {confirmLabel}
         </Button>
       </div>

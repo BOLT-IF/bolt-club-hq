@@ -12,7 +12,7 @@ import { requireActor, requireGuard } from "../core/permissions";
 import type { CurrentMember, PrepaidPort } from "../core/ports";
 import { canAccessEvent } from "../events/audience";
 import { isEventInDraftTerm } from "../events/model";
-import { canManageEvent, isReadOnly } from "../events/rules";
+import { canManageEventInTx, isReadOnly } from "../events/rules";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { closeDueEvents } from "./close";
@@ -239,7 +239,7 @@ async function lockEventForOrganizer(
 ): Promise<{ ok: true; event: EventRow } | { ok: false; error: OrganizerRosterError }> {
   const e = await lockBookingEvent(tx, eventId);
   if (!e) return { ok: false, error: "not_found" };
-  if (!canManageEvent(actor, e)) return { ok: false, error: "forbidden" };
+  if (!(await canManageEventInTx(tx, actor, e))) return { ok: false, error: "forbidden" };
   return { ok: true, event: e };
 }
 
@@ -1242,7 +1242,7 @@ async function contractCheck(c: Context<AppEnv>, eventId: string): Promise<Respo
   if (!e || (await isEventInDraftTerm(c.var.db, e))) {
     return c.json({ error: "not_found" }, 404);
   }
-  if (!canManageEvent(actorOf(c), e)) {
+  if (!(await canManageEventInTx(c.var.db, actorOf(c), e))) {
     return c.json({ error: "forbidden" }, 403);
   }
   return checkBookingContract(c, e);

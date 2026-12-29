@@ -10,8 +10,8 @@ import {
 } from "../../domain/roster-link";
 import { requireGuard } from "../core/permissions";
 import type { AppEnv } from "../types";
-import { getEventById } from "./model";
-import { canManageEvent } from "./rules";
+import { getEventById, isEventInDraftTerm } from "./model";
+import { canManageEventInTx } from "./rules";
 
 export default new Hono<AppEnv>().get(
   "/events/:id/roster-link",
@@ -19,8 +19,12 @@ export default new Hono<AppEnv>().get(
   async (c) => {
     const actor = c.var.actor;
     const row = await getEventById(c.var.db, c.req.param("id"));
-    if (!row) return c.json({ error: "not_found" }, 404);
-    if (!actor || !canManageEvent(actor, row)) return c.json({ error: "forbidden" }, 403);
+    if (!row || (await isEventInDraftTerm(c.var.db, row))) {
+      return c.json({ error: "not_found" }, 404);
+    }
+    if (!actor || !(await canManageEventInTx(c.var.db, actor, row))) {
+      return c.json({ error: "forbidden" }, 403);
+    }
     if (row.status === "cancelled") return c.json({ error: "event_cancelled" }, 409);
 
     const [settingsRow] = await c.var.db

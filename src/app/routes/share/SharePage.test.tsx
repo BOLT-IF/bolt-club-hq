@@ -373,14 +373,16 @@ describe("ShareEventPage (S7.1)", () => {
     expect(screen.queryByText(/200 kr total/i)).toBeNull();
   });
 
-  it("S15.2: renders invite-only message with Back to Events (never Request to join) on 403 not_eligible", async () => {
+  it("S15.2: renders EmptyState invite-only card with Back to Events on 403 not_eligible and Invite-Only / Past Event chips when ready", async () => {
     window.history.replaceState(null, "", "/e/invite-slug");
     configureApiClient({
       fetch: () =>
         Promise.resolve(new Response(JSON.stringify({ error: "not_eligible" }), { status: 403 })),
     });
-    render(<ShareEventPage />);
+    const { container } = render(<ShareEventPage />);
     expect(await screen.findByRole("heading", { name: "This Event Is Invite-Only" })).toBeTruthy();
+    expect(container.querySelector(".bcq-state--empty")).toBeTruthy();
+    expect(screen.getByText(/organizer or series captain/i)).toBeTruthy();
     expect(screen.queryByRole("link", { name: /request to join/i })).toBeNull();
     expect(screen.getByRole("link", { name: "Back to Events" }).getAttribute("href")).toBe(
       "/events",
@@ -394,5 +396,50 @@ describe("ShareEventPage (S7.1)", () => {
     expect(screen.getByRole("link", { name: "Back to Events" }).getAttribute("href")).toBe(
       "/events",
     );
+    cleanup();
+
+    window.history.replaceState(null, "", "/e/invite-ready");
+    configureApiClient({
+      fetch: (url) => {
+        if (url.endsWith("/events/by-slug/invite-ready")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                event: {
+                  id: "evt_inv",
+                  slug: "invite-ready",
+                  seriesId: "ser_1",
+                  seriesAccessMode: "restricted",
+                  kind: "series",
+                  title: "Invite-Only Past",
+                  format: "Mixed Doubles",
+                  startsAt: "2020-03-11T18:00:00.000Z",
+                  endsAt: "2020-03-11T19:30:00.000Z",
+                  location: "Hall X",
+                  capacity: 12,
+                  adhocFee: 0,
+                  maxGuestsPerMember: 0,
+                  rsvpCloseAt: "2020-03-11T12:00:00.000Z",
+                  allocationMode: "tiered",
+                  status: "completed",
+                  readOnly: true,
+                },
+                viewer: { canManage: false, canSeeAttendees: true },
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response(JSON.stringify({ rsvp: null }), { status: 200 }));
+      },
+    });
+    render(
+      <ToastProvider>
+        <ShareEventPage />
+      </ToastProvider>,
+    );
+    expect(await screen.findByRole("heading", { name: "Invite-Only Past" })).toBeTruthy();
+    expect(screen.getByText("Invite-Only")).toBeTruthy();
+    expect(screen.getByText("Past Event")).toBeTruthy();
   });
 });

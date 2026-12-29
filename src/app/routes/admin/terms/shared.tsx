@@ -6,6 +6,7 @@ import {
   resolveTermMembershipPeriod,
   type TermSeason,
 } from "../../../../domain/club-fee";
+export { SearchIcon } from "../../../components/ui";
 import { EmptyState, ErrorState, Skeleton } from "../../../components/ui";
 import { cx } from "../../../lib/cx";
 import { useFeatureFlag } from "../../../lib/flags";
@@ -88,6 +89,24 @@ export function PlusIcon({ size = 16 }: { readonly size?: number }) {
     >
       <line x1="12" y1="5" x2="12" y2="19" />
       <line x1="5" y1="12" x2="19" y2="12" />
+    </svg>
+  );
+}
+
+export function CheckMarkIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M20 6 9 17l-5-5" />
     </svg>
   );
 }
@@ -208,6 +227,7 @@ const MESSAGES: Record<string, string> = {
   invalid_discount_members: "Discounted members must be active members.",
   invalid_invited_members: "Invited players must be active members.",
   forbidden_field: "Only an admin can change those fields.",
+  forbidden: "You don't have permission to perform this action.",
 };
 
 /** A short, human message for a failed call. */
@@ -225,34 +245,55 @@ export function errorMessage(error: unknown): string {
 export interface LoadState<T> {
   data: T | null;
   error: boolean;
+  forbidden: boolean;
   loading: boolean;
   reload: () => void;
 }
 
-export function useLoad<T>(path: string): LoadState<T> {
-  const [state, setState] = useState<{ data: T | null; error: boolean; loading: boolean }>({
+export function useLoad<T>(path: string | null): LoadState<T> {
+  const [prevPath, setPrevPath] = useState(path);
+  const [state, setState] = useState<{
+    data: T | null;
+    error: boolean;
+    forbidden: boolean;
+    loading: boolean;
+  }>(() => ({
     data: null,
     error: false,
-    loading: true,
-  });
+    forbidden: false,
+    loading: path !== null,
+  }));
   const [tick, setTick] = useState(0);
+  if (prevPath !== path) {
+    setPrevPath(path);
+    setState({ data: null, error: false, forbidden: false, loading: path !== null });
+  }
   useEffect(() => {
+    if (path === null) return;
     let cancelled = false;
     apiFetch<T>(path)
       .then((data) => {
-        if (!cancelled) setState({ data, error: false, loading: false });
+        if (!cancelled) setState({ data, error: false, forbidden: false, loading: false });
       })
-      .catch(() => {
-        if (!cancelled) setState({ data: null, error: true, loading: false });
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setState({
+            data: null,
+            error: true,
+            forbidden: error instanceof ApiError && error.status === 403,
+            loading: false,
+          });
+        }
       });
     return () => {
       cancelled = true;
     };
   }, [path, tick]);
   const reload = useCallback(() => {
-    setState((s) => ({ ...s, loading: true, error: false }));
+    if (path === null) return;
+    setState((s) => ({ ...s, loading: true, error: false, forbidden: false }));
     setTick((n) => n + 1);
-  }, []);
+  }, [path]);
   return { ...state, reload };
 }
 
@@ -272,6 +313,13 @@ export function Loaded<T>({
   readonly load: LoadState<T>;
   readonly children: (data: T) => ReactNode;
 }) {
+  if (load.forbidden) {
+    return (
+      <ErrorState title="Access Denied">
+        You don&apos;t have permission to view this page.
+      </ErrorState>
+    );
+  }
   if (load.error) {
     return <ErrorState onRetry={load.reload}>We couldn&apos;t load this page.</ErrorState>;
   }

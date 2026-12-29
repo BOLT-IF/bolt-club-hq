@@ -628,8 +628,9 @@ describe("member ledger page", () => {
     await within(dialog).findByText(/Tuesday MD · Spring 2027/);
     expect(within(dialog).getByText(/1000 kr \(returning rate\)/)).toBeTruthy();
     expect(within(dialog).getByText(/8 of 10 sessions · 3 of 10 seats left/)).toBeTruthy();
-    expect(within(dialog).getByText("Already holds pass")).toBeTruthy();
-    expect(within(dialog).getByText("Sold out")).toBeTruthy();
+    expect(within(dialog).getByText("Already Holds Pass")).toBeTruthy();
+    expect(within(dialog).getByText("Sold Out")).toBeTruthy();
+    expect(dialog.querySelector(".bcq-sheet__footer button[type='submit']")).toBeTruthy();
     expect(within(dialog).queryByLabelText(/price|amount/i)).toBeNull();
 
     const radios = within(dialog).getAllByRole<HTMLInputElement>("radio");
@@ -762,7 +763,7 @@ describe("member ledger page", () => {
     await screen.findByRole("heading", { name: "Bo Berg" });
 
     fireEvent.click(screen.getByRole("button", { name: /assign pass/i }));
-    const dialog = screen.getByRole("dialog", { name: /assign pass to Bo Berg/i });
+    const dialog = screen.getByRole("dialog", { name: "Assign Pass to Bo Berg" });
     await within(dialog).findByText(/Tuesday MD · Spring 2027/);
 
     fireEvent.click(within(dialog).getByRole("button", { name: /assign pass \(1000 kr\)/i }));

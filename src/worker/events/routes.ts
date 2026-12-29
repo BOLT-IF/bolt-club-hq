@@ -7,7 +7,7 @@ import { contextMiddleware } from "../core/context";
 import { idempotent } from "../core/idempotency";
 import { requireGuard } from "../core/permissions";
 import { closeDueEvents } from "../rsvp/close";
-import { updateEventDetails } from "../rsvp/eventchange";
+import { updateEventDetails, type EventDetailsPatch } from "../rsvp/eventchange";
 import {
   activateBookingPolicyV2,
   inventoryPaidEvents,
@@ -24,10 +24,9 @@ import {
   isEventInDraftTerm,
   listEvents,
   nextOpenEventForSeries,
-  type EventPatch,
   type EventRow,
 } from "./model";
-import { canManageEvent, canSeeAttendees, isReadOnly } from "./rules";
+import { canManageEventInTx, canSeeAttendees, isReadOnly } from "./rules";
 
 /** The public shape of an event. No `createdBy`: the creator is not shown to other members. */
 function toDto(
@@ -101,7 +100,7 @@ async function detail(c: Context<AppEnv>, row: EventRow, options: { verified?: b
   return c.json({
     event: toDto(row, c.var.clock.now(), audienceLabel, seriesAccessMode),
     viewer: {
-      canManage: canManageEvent(actor, row),
+      canManage: await canManageEventInTx(c.var.db, actor, row),
       canSeeAttendees: canSeeAttendees(actor),
       ...(seriesAccessMode === "restricted" ? { eventOnlyAccess } : {}),
     },
@@ -109,9 +108,9 @@ async function detail(c: Context<AppEnv>, row: EventRow, options: { verified?: b
 }
 
 /** Only these fields are editable here. Anything else is rejected, never silently dropped. */
-function parsePatch(body: unknown): EventPatch | null {
+function parsePatch(body: unknown): Pick<EventDetailsPatch, "title" | "location"> | null {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
-  const patch: EventPatch = {};
+  const patch: Pick<EventDetailsPatch, "title" | "location"> = {};
   for (const [key, value] of Object.entries(body as Record<string, unknown>)) {
     if (key === "title" && typeof value === "string" && value.trim() !== "") {
       patch.title = value.trim();
@@ -166,7 +165,7 @@ export default new Hono<AppEnv>()
     }
     return c.json({
       events: visible.map((row) => ({
-        ...toDto(row, now),
+        ...toDto(row, now, null, row.seriesAccessMode),
         myRsvpStatus: rsvpByEvent.get(row.id) ?? null,
       })),
       myPassSeriesIds,
@@ -225,8 +224,12 @@ export default new Hono<AppEnv>()
     const patch = parsePatch(await c.req.json().catch(() => null));
     if (!patch) return c.json({ error: "invalid_body" }, 400);
 
+    const eventId = c.req.param("id");
+    const existing = await getEventById(c.var.db, eventId);
+    if (!existing || (await isEventInDraftTerm(c.var.db, existing))) return notFound(c);
+
     const result = await updateEventDetails(c.var.db, c.var.clock, {
-      eventId: c.req.param("id"),
+      eventId,
       actor,
       patch,
       publishOg: eventsDeps().publishOg(c.env),

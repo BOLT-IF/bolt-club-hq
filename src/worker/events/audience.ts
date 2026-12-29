@@ -156,7 +156,11 @@ export async function filterAccessibleSeries<T extends { id: string; accessMode?
 }
 
 /** Active members belonging to the event's configured audience (used for notifications and reminders). */
-export async function resolveEventAudience(db: Db | Tx, e: EventAudienceTarget): Promise<string[]> {
+export async function resolveEventAudience(
+  db: Db | Tx,
+  e: EventAudienceTarget,
+  options?: { activeAdminIds?: readonly string[] },
+): Promise<string[]> {
   const active = eq(member.status, "active");
 
   if (e.seriesId != null) {
@@ -164,10 +168,12 @@ export async function resolveEventAudience(db: Db | Tx, e: EventAudienceTarget):
     if (!mode) return [];
     if (mode === "restricted") {
       const [admins, captains, invites, passes, rsvps] = await Promise.all([
-        db
-          .select({ id: member.id })
-          .from(member)
-          .where(and(active, eq(member.role, "admin"))),
+        options?.activeAdminIds
+          ? Promise.resolve(options.activeAdminIds.map((id) => ({ id })))
+          : db
+              .select({ id: member.id })
+              .from(member)
+              .where(and(active, eq(member.role, "admin"))),
         db
           .select({ id: member.id })
           .from(seriesCaptain)

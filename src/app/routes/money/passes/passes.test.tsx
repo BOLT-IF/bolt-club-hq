@@ -442,4 +442,22 @@ describe("admin balances revocable filter and pass revocation", () => {
     renderWith(<PassesPage />);
     expect(await screen.findByText("Invite-Only")).toBeTruthy();
   });
+
+  it("shows invite-only refusal message when POST /passes returns 403 not_eligible", async () => {
+    stubApi(() => json(403, { error: "not_eligible" }), {
+      passesPayload: {
+        offers: [{ ...offer1, accessMode: "restricted" }],
+        passes: [],
+      },
+    });
+    renderWith(<PassesPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /buy pass/i }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /confirm purchase/i }));
+    expect(
+      await screen.findByText(
+        "This series is invite-only. You aren't on the Invited Players list.",
+      ),
+    ).toBeTruthy();
+  });
 });

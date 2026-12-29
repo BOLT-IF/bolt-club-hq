@@ -138,7 +138,14 @@ export function EventListPage() {
       const raw = window.sessionStorage.getItem("bcq:events-notice");
       if (!raw) return null;
       window.sessionStorage.removeItem("bcq:events-notice");
-      const parsed = JSON.parse(raw) as { message?: unknown; eventTitle?: unknown } | null;
+      const parsed = JSON.parse(raw) as {
+        message?: unknown;
+        eventTitle?: unknown;
+        reason?: unknown;
+      } | null;
+      if (parsed?.reason === "revoked" && typeof parsed.message === "string") {
+        return parsed.message;
+      }
       const title =
         typeof parsed?.eventTitle === "string" && parsed.eventTitle.trim().length > 0
           ? parsed.eventTitle.trim()
@@ -233,10 +240,10 @@ export function EventListPage() {
       </div>
       {notice ? (
         <div className="bcq-events-notice" role="status">
-          <div className="bcq-events-notice__body">
-            <p className="bcq-events-notice__text">{notice}</p>
+          <p className="bcq-events-notice__text">{notice}</p>
+          <div className="bcq-events-notice__actions">
             <a
-              className="bcq-events-notice__link"
+              className="bcq-chevron-link"
               href="/history"
               onClick={(click) => {
                 if (click.metaKey || click.ctrlKey || click.shiftKey || click.button !== 0) return;
@@ -244,19 +251,20 @@ export function EventListPage() {
                 navigate("/history");
               }}
             >
-              Attendance History
+              <span>Attendance History</span>
+              <ChevronRightIcon />
             </a>
+            <Button
+              type="button"
+              variant="tonal"
+              className="bcq-btn--compact"
+              onClick={() => {
+                setNotice(null);
+              }}
+            >
+              Dismiss
+            </Button>
           </div>
-          <Button
-            type="button"
-            variant="tonal"
-            className="bcq-btn--compact"
-            onClick={() => {
-              setNotice(null);
-            }}
-          >
-            Dismiss
-          </Button>
         </div>
       ) : null}
       {state.kind === "loading" ? <Skeleton label="Loading events" /> : null}

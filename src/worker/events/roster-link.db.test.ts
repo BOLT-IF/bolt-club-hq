@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Hono } from "hono";
 import { eq } from "drizzle-orm";
 
-import { clubSettings, guest, member, rsvp } from "../../../db/schema";
+import { clubSettings, guest, member, rsvp, series, term } from "../../../db/schema";
 import { decodeRosterImportFragment } from "../../domain/roster-link";
 import { FixedClock } from "../core/clock";
 import { configureRequestDeps } from "../core/context";
@@ -189,5 +189,52 @@ describe("roster-link route (S8.3)", () => {
     expect(setBody.url).toMatch(/^https:\/\/roster\.example\.se\/planner#import=/);
     const decoded = decodeRosterImportFragment(setBody.url!.split("#import=")[1]!);
     expect(decoded.players).toEqual(setBody.players);
+  });
+
+  it("returns 404 on draft-term events", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    await t.db.insert(term).values({
+      id: "trm_draft_rl",
+      name: "Draft Term",
+      startsOn: "2027-07-01",
+      endsOn: "2027-12-01",
+      status: "draft",
+    });
+    await t.db.insert(series).values({
+      id: "ser_draft_rl",
+      termId: "trm_draft_rl",
+      name: "Draft Night",
+      format: "Mixed Doubles",
+      weekday: 4,
+      startTime: "18:00",
+      durationMin: 90,
+      capacity: 12,
+      passPrice: 500,
+      adhocFee: 100,
+      passCap: 10,
+      maxGuestsDefault: 1,
+      rsvpCloseOffsetMin: 360,
+      shareSlug: "draft-rl",
+    });
+    const draftEv = await createEvent(
+      { db: t.db, clock: new FixedClock(NOW), publishOg: new FakePublishOg() },
+      {
+        seriesId: "ser_draft_rl",
+        kind: "series",
+        createdBy: admin.id,
+        title: "Draft Night #1",
+        format: "Mixed Doubles",
+        startsAt: at(4),
+        endsAt: at(6),
+        capacity: 12,
+        adhocFee: 100,
+        rsvpCloseAt: at(-1),
+        allocationMode: "tiered",
+        status: "closed",
+      },
+    );
+
+    const res = await get(`/events/${draftEv.id}/roster-link`, admin.clerkUserId);
+    expect(res.status).toBe(404);
   });
 });

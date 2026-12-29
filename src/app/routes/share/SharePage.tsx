@@ -6,7 +6,7 @@ import { useAuthState } from "../../auth/AuthProvider";
 import { peekIntent, saveIntent, takeIntent } from "../../auth/intent";
 import { noteRsvpSaved } from "../../components/install";
 import { isPaidClubEvent, type RsvpView } from "../../components/rsvp/api";
-import { Button, ErrorState, Skeleton, StatusChip } from "../../components/ui";
+import { Button, EmptyState, ErrorState, Skeleton, StatusChip } from "../../components/ui";
 import { navigate, useCurrentPath } from "../../lib/navigate";
 import { formatRsvpAt, formatWhen } from "../events/format";
 import { Slot } from "../events/slots";
@@ -141,15 +141,9 @@ function ShareLanding({ kind }: { readonly kind: Kind }) {
 
   if (state.kind === "not_eligible") {
     return (
-      <section className="bcq-page" aria-labelledby="share-invite-only-title">
-        <h1 id="share-invite-only-title" className="bcq-page__title">
-          {kind === "series" ? "This Series Is Invite-Only" : "This Event Is Invite-Only"}
-        </h1>
-        <p>
-          You aren&apos;t on the Invited Players list. Contact a series captain or club admin if you
-          need access.
-        </p>
-        <p>
+      <EmptyState
+        title={kind === "series" ? "This Series Is Invite-Only" : "This Event Is Invite-Only"}
+        action={
           <a
             className="bcq-btn bcq-btn--tonal"
             href="/events"
@@ -161,8 +155,11 @@ function ShareLanding({ kind }: { readonly kind: Kind }) {
           >
             Back to Events
           </a>
-        </p>
-      </section>
+        }
+      >
+        You aren&apos;t on the Invited Players list. Contact the organizer or series captain if you
+        need access.
+      </EmptyState>
     );
   }
 
@@ -229,9 +226,14 @@ function ShareLanding({ kind }: { readonly kind: Kind }) {
       ) : null}
       <p className="bcq-event__chips">
         <StatusChip>{event.format}</StatusChip>{" "}
+        {event.seriesAccessMode === "restricted" ? (
+          <>
+            <StatusChip tone="info">Invite-Only</StatusChip>{" "}
+          </>
+        ) : null}
         {event.status === "cancelled" ? <StatusChip tone="danger">Cancelled</StatusChip> : null}
         {event.readOnly && event.status !== "cancelled" ? (
-          <StatusChip>Past event</StatusChip>
+          <StatusChip>Past Event</StatusChip>
         ) : null}
       </p>
 

@@ -5,7 +5,9 @@ import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
 import type { Db, Tx } from "../core/db/client";
 import type { CurrentMember } from "../core/ports";
-import { canManageEvent } from "../events/rules";
+import { isEventInDraftTerm } from "../events/model";
+import { canManageEventInTx } from "../events/rules";
+import { lockBookingEvent } from "../rsvp/offers";
 
 export type MarkableAttendance = "attended" | "no_show";
 export type StoredAttendance = "unknown" | MarkableAttendance;
@@ -141,8 +143,10 @@ export async function getAttendance(
   actor: CurrentMember,
 ): Promise<GetAttendanceResult> {
   const [eventRow] = await db.select().from(event).where(eq(event.id, eventId));
-  if (!eventRow) return { ok: false, error: "not_found" };
-  if (!canManageEvent(actor, eventRow)) return { ok: false, error: "forbidden" };
+  if (!eventRow || (await isEventInDraftTerm(db, eventRow))) {
+    return { ok: false, error: "not_found" };
+  }
+  if (!(await canManageEventInTx(db, actor, eventRow))) return { ok: false, error: "forbidden" };
   return { ok: true, data: await loadAttendanceView(db, clock, eventRow, actor) };
 }
 
@@ -154,9 +158,11 @@ export async function putAttendance(
   input: MarkAttendanceInput,
 ): Promise<PutAttendanceResult> {
   const outcome = await db.transaction(async (tx): Promise<PutAttendanceResult> => {
-    const [eventRow] = await tx.select().from(event).where(eq(event.id, eventId)).for("update");
-    if (!eventRow) return { ok: false, error: "not_found" };
-    if (!canManageEvent(actor, eventRow)) return { ok: false, error: "forbidden" };
+    const eventRow = await lockBookingEvent(tx, eventId);
+    if (!eventRow || (await isEventInDraftTerm(tx, eventRow))) {
+      return { ok: false, error: "not_found" };
+    }
+    if (!(await canManageEventInTx(tx, actor, eventRow))) return { ok: false, error: "forbidden" };
     if (eventRow.status === "cancelled") return { ok: false, error: "event_cancelled" };
     if (isAttendanceLockedForOrganizer(eventRow.endsAt, clock.now()) && actor.role !== "admin") {
       return { ok: false, error: "attendance_locked" };

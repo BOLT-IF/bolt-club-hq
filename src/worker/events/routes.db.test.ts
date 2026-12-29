@@ -416,6 +416,38 @@ describe("events routes (S3.0)", () => {
       });
     });
 
+    it("exposes seriesAccessMode ('open' | 'restricted' | null) on GET /events", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      await t.db.insert(series).values({
+        id: "ser_restricted",
+        termId: "t1",
+        name: "Restricted",
+        format: "Open",
+        weekday: 5,
+        startTime: "19:00",
+        durationMin: 90,
+        capacity: 12,
+        passPrice: 1200,
+        adhocFee: 120,
+        shareSlug: "series-slug-res",
+        passCap: 10,
+        accessMode: "restricted",
+      });
+      const openEv = await addEvent(admin.id, { seriesId: "ser_1" });
+      const resEv = await addEvent(admin.id, { seriesId: "ser_restricted" });
+      const oneoffEv = await addEvent(admin.id, { seriesId: null, kind: "admin_oneoff" });
+
+      const res = await get("/events", admin.clerkUserId);
+      expect(res.status).toBe(200);
+      const body = await res.json<{
+        events: Array<{ id: string; seriesAccessMode: string | null }>;
+      }>();
+      const modeById = new Map(body.events.map((e) => [e.id, e.seriesAccessMode]));
+      expect(modeById.get(openEv.id)).toBe("open");
+      expect(modeById.get(resEv.id)).toBe("restricted");
+      expect(modeById.get(oneoffEv.id)).toBeNull();
+    });
+
     it("answers 404 for an unknown slug", async () => {
       const viewer = await makeMember(t.db);
       expect((await get("/events/by-slug/nope", viewer.clerkUserId)).status).toBe(404);
@@ -608,6 +640,42 @@ describe("events routes (S3.0)", () => {
     it("404 for an unknown event", async () => {
       const admin = await makeMember(t.db, { role: "admin" });
       expect((await patch("/events/nope", admin.clerkUserId, { title: "x" })).status).toBe(404);
+    });
+
+    it("PATCH /events/:id rejects draft-term events with 404 without mutating or publishing OG", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      await t.db.insert(term).values({
+        id: "t_draft_patch",
+        name: "Draft Term",
+        startsOn: "2027-08-01",
+        endsOn: "2027-12-01",
+        status: "draft",
+      });
+      await t.db.insert(series).values({
+        id: "ser_draft_patch",
+        termId: "t_draft_patch",
+        name: "Draft Series",
+        format: "Open",
+        weekday: 4,
+        startTime: "19:00",
+        durationMin: 90,
+        capacity: 12,
+        passPrice: 1200,
+        adhocFee: 120,
+        shareSlug: "ser-draft-patch",
+        passCap: 10,
+      });
+      const draftEv = await addEvent(admin.id, { seriesId: "ser_draft_patch", title: "Original" });
+      og.calls.length = 0;
+
+      const res = await patch(`/events/${draftEv.id}`, admin.clerkUserId, {
+        title: "Mutated Draft",
+      });
+      expect(res.status).toBe(404);
+      expect(og.calls).toHaveLength(0);
+
+      const [saved] = await t.db.select().from(event).where(eq(event.id, draftEv.id));
+      expect(saved?.title).toBe("Original");
     });
 
     it("PATCH /events/:id with location on a closed event triggers materialChangeAt and notifies active attendees", async () => {

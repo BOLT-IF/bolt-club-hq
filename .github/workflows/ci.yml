@@ -14,28 +14,10 @@ permissions:
   contents: read
 
 jobs:
-  # Fast gate. The job name "ci" is kept so the existing required check keeps matching.
-  ci:
-    name: ci
+  static:
+    name: Contracts, typecheck and lint
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    services:
-      # Postgres for Worker/API tests against a real database (PLAN §13).
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: club_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    env:
-      DATABASE_URL: postgres://postgres:postgres@localhost:5432/club_test
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -70,16 +52,74 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
-      - name: Test
-        run: npm test
 
-  # Playwright sharded across 4 runners, same pattern as BOLT-IF/roster-generator.
-  # Each shard is a full runner with its own Postgres and browsers, so the union is the suite.
+  unit:
+    name: Domain, Worker and UI tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Include future projects by default. Only the DB project runs separately.
+      - run: npm test -- --project '!db'
+
+  db:
+    name: Postgres tests (shard ${{ matrix.shard }}/2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    services:
+      # Postgres for Worker/API tests against a real database (PLAN §13).
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: club_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 25
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/club_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test -- --project db --shard=${{ matrix.shard }}/2
+
+  # Preserve the required check. Skipped and cancelled dependencies must not pass.
+  ci:
+    name: ci
+    needs: [static, unit, db]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: All checks must pass
+        run: |
+          test "${{ needs.static.result }}" = success
+          test "${{ needs.unit.result }}" = success
+          test "${{ needs.db.result }}" = success
+
   e2e-tests:
     name: e2e-tests (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    needs: [ci]
+    timeout-minutes: 20
+    container: mcr.microsoft.com/playwright:v1.65.1-noble
     strategy:
       fail-fast: false
       matrix:
@@ -91,50 +131,32 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: club_test
-        ports:
-          - 5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres"
-          --health-interval 10s
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 25
     env:
-      DATABASE_URL: postgres://postgres:postgres@localhost:5432/club_test
+      # Inside a job container the Postgres service is reached by its service name.
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE: postgres://postgres:postgres@postgres:5432/club_test
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-
       - run: npm ci
-
-      - name: Cache Playwright browsers
-        uses: actions/cache@v4
+      - run: npx playwright test --shard=${{ matrix.shard }}/4
+      - name: Save Playwright report and retry traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-      - name: Install Playwright browsers
-        # Capped at 10 minutes. A stalled CDN download once hung this step for 25+ minutes.
-        # webkit is needed: playwright.config.ts's iPhone project runs on WebKit.
-        # The download stalls now and then (twice on 2026-12-02/03, docs/qa/FINDINGS.md
-        # F-I1-008) — retry up to 3 times before giving up.
-        timeout-minutes: 10
-        run: |
-          for i in 1 2 3; do
-            echo "playwright install attempt $i"
-            if npx playwright install --with-deps chromium webkit; then
-              exit 0
-            fi
-            sleep $((i * 20))
-          done
-          echo "playwright install failed after 3 attempts"
-          exit 1
-
-      - name: Run Playwright suite (shard ${{ matrix.shard }}/4)
-        run: npx playwright test --shard=${{ matrix.shard }}/4
+          name: playwright-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 3
+          if-no-files-found: ignore
 
   # Summary gate named "e2e-tests", so a branch protection rule on that name matches the
   # sharded pipeline (same trick as roster-generator). Green only when every shard is green.

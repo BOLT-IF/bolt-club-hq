@@ -59,6 +59,14 @@ function statusBadge(item: MemberAttendanceItem): { tone: StatusTone; text: stri
   }
   const r = item.rsvp;
   if (!r) {
+    if (item.guests.length > 0) {
+      const allInactive = item.guests.every(
+        (g) => g.status === "cancelled" || g.status === "late_cancelled" || g.status === "declined",
+      );
+      return allInactive
+        ? { tone: "neutral", text: "Guest Only" }
+        : { tone: "info", text: "Guest Only" };
+    }
     return { tone: "neutral", text: "Ledger Entry" };
   }
   if (r.status === "confirmed") {
@@ -92,7 +100,12 @@ function summarizeHistory(items: readonly MemberAttendanceItem[]): string {
   let cancelled = 0;
   let noShow = 0;
   let upcoming = 0;
+  let guestOnly = 0;
   for (const item of items) {
+    if (!item.rsvp && item.guests.length > 0) {
+      guestOnly += 1;
+      continue;
+    }
     const label = statusBadge(item).text;
     const hasLateFact =
       item.rsvp !== null &&
@@ -114,6 +127,9 @@ function summarizeHistory(items: readonly MemberAttendanceItem[]): string {
   if (cancelled > 0) parts.push(`${String(cancelled)} Cancelled`);
   if (noShow > 0) parts.push(`${String(noShow)} No Show`);
   if (upcoming > 0) parts.push(`${String(upcoming)} Upcoming`);
+  if (guestOnly > 0) {
+    parts.push(`${String(guestOnly)} ${guestOnly === 1 ? "Guest Event" : "Guest Events"}`);
+  }
   if (parts.length === 0) {
     parts.push(`${String(items.length)} ${items.length === 1 ? "Event" : "Events"}`);
   }
@@ -136,6 +152,7 @@ function HistoryCard({
   readonly highlighted: boolean;
 }) {
   const badge = statusBadge(item);
+  const canOpen = item.canOpenEvent !== false;
   const eventPath = `/events/${encodeURIComponent(item.shareSlug)}`;
 
   return (
@@ -143,9 +160,13 @@ function HistoryCard({
       <div className="bcq-history__card-main">
         <div className="bcq-history__card-body">
           <div className="bcq-history__row">
-            <a className="bcq-history__title" href={eventPath} onClick={spaLink(eventPath)}>
-              {item.title}
-            </a>
+            {canOpen ? (
+              <a className="bcq-history__title" href={eventPath} onClick={spaLink(eventPath)}>
+                {item.title}
+              </a>
+            ) : (
+              <span className="bcq-history__title bcq-history__title--static">{item.title}</span>
+            )}
             <div className="bcq-history__chips">
               <StatusChip tone={badge.tone}>{badge.text}</StatusChip>
               {item.rsvp?.firstLateCancelledAt && item.rsvp.status !== "late_cancelled" ? (
@@ -164,29 +185,40 @@ function HistoryCard({
             {" · "}
             <span>{item.why}</span>
           </p>
+
+          {!canOpen ? (
+            <p className="bcq-history__restricted">
+              Guest billing record · Event roster is restricted
+            </p>
+          ) : null}
         </div>
 
-        <span className="bcq-history__chevron" aria-hidden="true">
-          <ChevronRightIcon />
-        </span>
+        {canOpen ? (
+          <span className="bcq-history__chevron" aria-hidden="true">
+            <ChevronRightIcon />
+          </span>
+        ) : null}
       </div>
 
       {item.guests.length > 0 ? (
         <ul className="bcq-history__guests" aria-label="Guests">
           {item.guests.map((g) => (
-            <li key={g.id}>
-              Guest: <strong>{g.name}</strong> —{" "}
-              {g.status === "confirmed"
-                ? isUpcomingEvent(item)
-                  ? "Confirmed"
-                  : g.effectiveAttendance === "no_show"
-                    ? "No Show"
-                    : "Attended"
-                : g.status === "late_cancelled"
-                  ? item.bookingPolicy !== "v2" && g.refilled
-                    ? "Spot Refilled"
-                    : "Late Cancelled"
-                  : (GUEST_STATUS_LABEL[g.status] ?? g.status)}
+            <li key={g.id} className="bcq-history__guest-row">
+              <span>
+                Guest: <strong>{g.name}</strong> —{" "}
+                {g.status === "confirmed"
+                  ? isUpcomingEvent(item)
+                    ? "Confirmed"
+                    : g.effectiveAttendance === "no_show"
+                      ? "No Show"
+                      : "Attended"
+                  : g.status === "late_cancelled"
+                    ? item.bookingPolicy !== "v2" && g.refilled
+                      ? "Spot Refilled"
+                      : "Late Cancelled"
+                    : (GUEST_STATUS_LABEL[g.status] ?? g.status)}
+              </span>
+              {g.isIndependent ? <StatusChip tone="neutral">Independent</StatusChip> : null}
             </li>
           ))}
         </ul>

@@ -44,11 +44,12 @@ export function createNotifyPort(deps: NotifyDeps): { notify(input: NotifyInput)
 
       await deps.db.transaction(async (tx) => {
         const [recipient] = await tx
-          .select({ role: member.role })
+          .select({ role: member.role, status: member.status })
           .from(member)
           .where(eq(member.id, input.memberId));
+        if (!recipient || recipient.status === "erased") return;
         // admin_tasks are for admins only; anything else is dropped, not an error.
-        if (category === "admin_tasks" && recipient?.role !== "admin") return;
+        if (category === "admin_tasks" && recipient.role !== "admin") return;
 
         const id = `ntf_${input.idempotencyKey}`;
         const link = resolveLink(category, input.link);

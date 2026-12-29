@@ -2,7 +2,16 @@ import { and, asc, eq, inArray, isNull, notExists, or } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { alias } from "drizzle-orm/pg-core";
 
-import { event, guest, ledgerEntry, rsvp, series, type AdhocFeeMode } from "../../../db/schema";
+import {
+  event,
+  guest,
+  ledgerEntry,
+  member,
+  rsvp,
+  series,
+  seriesCaptain,
+  type AdhocFeeMode,
+} from "../../../db/schema";
 import { waiverCoverSek } from "../../domain/ledger";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
@@ -12,6 +21,7 @@ import { publishEvent } from "../core/events";
 import { idempotent } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { CurrentMember, PublishOgPort } from "../core/ports";
+import { canMemberAccessEvent } from "../events/audience";
 import { eventsDeps } from "../events/deps";
 import { isEventInDraftTerm } from "../events/model";
 import { canManageEventInTx, eventOgKey, ogSnapshot } from "../events/rules";
@@ -20,12 +30,55 @@ import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { closeEventLocked } from "./close";
 import { resolveEventBookingPolicy } from "./policy";
+import { eventSeatFeeSek } from "./refill";
 
 const CANCEL_PATH = "/events/:id/cancel";
 const DETAILS_PATH = "/events/:id/details";
 
 export const FREE_CANCEL_WINDOW_MS = 24 * 60 * 60 * 1000;
 const ACTIVE_STATUSES = ["requested", "confirmed", "waitlisted", "offered"] as const;
+
+const stockholmDeadlineFmt = new Intl.DateTimeFormat("en-GB", {
+  weekday: "short",
+  day: "numeric",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+  timeZone: "Europe/Stockholm",
+});
+
+function formatStockholmDeadline(d: Date): string {
+  return stockholmDeadlineFmt.format(d);
+}
+
+async function resolveEventContactNames(
+  tx: Tx,
+  e: Pick<typeof event.$inferSelect, "seriesId" | "createdBy">,
+): Promise<string> {
+  if (e.seriesId !== null) {
+    const captains = await tx
+      .select({ displayName: member.displayName })
+      .from(seriesCaptain)
+      .innerJoin(member, eq(member.id, seriesCaptain.memberId))
+      .where(and(eq(seriesCaptain.seriesId, e.seriesId), eq(member.status, "active")))
+      .orderBy(asc(member.displayName), asc(member.id));
+    if (captains.length > 0) return captains.map((c) => c.displayName).join(", ");
+  }
+  const [creator] = await tx
+    .select({ displayName: member.displayName, status: member.status })
+    .from(member)
+    .where(eq(member.id, e.createdBy))
+    .limit(1);
+  if (creator && creator.status === "active") return creator.displayName;
+  const [anyAdmin] = await tx
+    .select({ displayName: member.displayName })
+    .from(member)
+    .where(and(eq(member.role, "admin"), eq(member.status, "active")))
+    .orderBy(asc(member.displayName), asc(member.id))
+    .limit(1);
+  return anyAdmin?.displayName ?? "a club admin";
+}
 
 export function isInMaterialChangeWindow(e: { materialChangeAt: Date | null }, now: Date): boolean {
   return (
@@ -454,6 +507,7 @@ export async function cancelEvent(
     for (const memberId of notifyMemberIds) {
       const hadReversal = reversedMembers.has(memberId);
       const hadReview = reviewMembers.has(memberId);
+      const canOpen = await canMemberAccessEvent(tx, memberId, updated);
       const body =
         hadReversal && hadReview
           ? `${updated.title} has been cancelled. Eligible charges have been reversed and a partially waived charge is queued for admin review.`
@@ -467,7 +521,7 @@ export async function cancelEvent(
         category: "event_changes",
         title: "Event cancelled",
         body,
-        link: `/events/${updated.shareSlug}`,
+        link: canOpen ? `/events/${updated.shareSlug}` : `/history?eventId=${updated.id}`,
         idempotencyKey: `event-cancel-notify:${updated.id}:${memberId}`,
       });
     }
@@ -687,16 +741,57 @@ export async function updateEventDetails(
         .select({ memberId: rsvp.memberId })
         .from(rsvp)
         .where(and(eq(rsvp.eventId, e.id), inArray(rsvp.status, [...ACTIVE_STATUSES])));
+      const activeIndepGuests = await tx
+        .select({ hostMemberId: guest.hostMemberId, name: guest.name })
+        .from(guest)
+        .where(
+          and(
+            eq(guest.eventId, e.id),
+            isNull(guest.rsvpId),
+            inArray(guest.status, [...ACTIVE_STATUSES]),
+          ),
+        )
+        .orderBy(asc(guest.requestedAt), asc(guest.id));
 
+      const freeUntil = new Date(
+        Math.min(now.getTime() + FREE_CANCEL_WINDOW_MS, updated.startsAt.getTime()),
+      );
+      const deadlineStr = formatStockholmDeadline(freeUntil);
+      const contactNames = await resolveEventContactNames(tx, updated);
+      const feeSek = eventSeatFeeSek(updated);
+      const feePart = feeSek > 0 ? ` (${String(feeSek)} kr)` : "";
+
+      const activeRsvpMemberIds = new Set(activeRsvps.map((r) => r.memberId));
       const notify = createNotifyPort({ db: tx, clock });
-      for (const memberId of new Set(activeRsvps.map((r) => r.memberId))) {
+      for (const memberId of activeRsvpMemberIds) {
+        const canOpen = await canMemberAccessEvent(tx, memberId, updated);
         await notify.notify({
           memberId,
           category: "event_changes",
           title: "Event updated",
-          body: `${updated.title} details changed (date, time, or location). You can cancel for free within 24 hours.`,
-          link: `/events/${updated.shareSlug}`,
+          body: `${updated.title} details changed (date, time, or location). You can cancel${feePart} for free before ${deadlineStr}. Contact ${contactNames} if you need help.`,
+          link: canOpen ? `/events/${updated.shareSlug}` : `/history?eventId=${updated.id}`,
           idempotencyKey: `event-change-notify:${updated.id}:${String(now.getTime())}:${memberId}`,
+        });
+      }
+
+      const absentGuestNamesByPayer = new Map<string, string[]>();
+      for (const g of activeIndepGuests) {
+        if (activeRsvpMemberIds.has(g.hostMemberId)) continue;
+        const list = absentGuestNamesByPayer.get(g.hostMemberId) ?? [];
+        list.push(g.name);
+        absentGuestNamesByPayer.set(g.hostMemberId, list);
+      }
+      for (const [payerId, names] of absentGuestNamesByPayer) {
+        const canOpen = await canMemberAccessEvent(tx, payerId, updated);
+        const guestNames = names.join(", ");
+        await notify.notify({
+          memberId: payerId,
+          category: "event_changes",
+          title: "Event updated",
+          body: `${updated.title} details changed (date, time, or location). Your guest ${guestNames} (${String(feeSek)} kr) can be cancelled for free before ${deadlineStr}. Contact ${contactNames} to cancel.`,
+          link: canOpen ? `/events/${updated.shareSlug}` : `/history?eventId=${updated.id}`,
+          idempotencyKey: `event-change-notify:${updated.id}:${String(now.getTime())}:${payerId}`,
         });
       }
 

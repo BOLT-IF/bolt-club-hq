@@ -221,12 +221,42 @@ export async function eraseMember(
         await tx.delete(notification).where(eq(notification.memberId, targetId));
       }
 
+      const addGuestActorAudits = await tx
+        .select({ entityId: auditLog.entityId, after: auditLog.after })
+        .from(auditLog)
+        .where(and(eq(auditLog.actorId, targetId), eq(auditLog.action, "event.roster_add_guest")));
+      const addGuestNotifyKeys: string[] = [];
+      for (const row of addGuestActorAudits) {
+        if (!row.after) continue;
+        try {
+          const parsed = JSON.parse(row.after) as { guestId?: unknown };
+          if (typeof parsed.guestId === "string" && parsed.guestId.length > 0) {
+            addGuestNotifyKeys.push(`org-add-guest-notify:${row.entityId}:${parsed.guestId}`);
+          }
+        } catch {
+          // ignore non-JSON
+        }
+      }
+      if (addGuestNotifyKeys.length > 0 && before.displayName.length > 0) {
+        const targetNotifs = await tx
+          .select({ id: notification.id, body: notification.body })
+          .from(notification)
+          .where(inArray(notification.idempotencyKey, addGuestNotifyKeys));
+        for (const n of targetNotifs) {
+          const nextBody = n.body.replaceAll(before.displayName, formerName);
+          if (nextBody !== n.body) {
+            await tx.update(notification).set({ body: nextBody }).where(eq(notification.id, n.id));
+          }
+        }
+      }
+
       const memberReceipts = await tx
         .select({ id: receipt.id })
         .from(receipt)
         .where(eq(receipt.memberId, targetId));
       const receiptIds = memberReceipts.map((r) => r.id);
       const rosterNoteActions = [
+        "event.roster_add_guest",
         "event.roster_correction",
         "event.roster_remove",
         "event.roster_remove_guest",

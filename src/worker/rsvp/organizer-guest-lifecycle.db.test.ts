@@ -211,13 +211,18 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
     guestName: string,
     opts: { bumpCapacity?: boolean; key?: string } = {},
   ) {
-    const prevRes = await send("POST", `/events/${eventId}/roster/add-guest/preview`, actorClerkId, {
-      body: { hostMemberId, guestName },
-    });
+    const prevRes = await send(
+      "POST",
+      `/events/${eventId}/roster/add-guest/preview`,
+      actorClerkId,
+      {
+        body: { hostMemberId, guestName },
+      },
+    );
     expect(prevRes.status).toBe(200);
     const { preview } = await prevRes.json<AddGuestPreviewDto>();
     const addRes = await send("POST", `/events/${eventId}/roster/add-guest`, actorClerkId, {
-      key: opts.key,
+      ...(opts.key !== undefined ? { key: opts.key } : {}),
       body: {
         hostMemberId,
         guestName,
@@ -256,7 +261,7 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
     configureRequestDeps({});
     configureEventsDeps({});
     configureRsvpDeps({});
-    configureClerkErase({});
+    configureClerkErase(undefined);
     await t.close();
   });
 
@@ -286,7 +291,9 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
     const [nNever] = await t.db
       .select()
       .from(notification)
-      .where(eq(notification.idempotencyKey, `org-add-guest-notify:${ev.id}:${gNever.body.guest.id}`));
+      .where(
+        eq(notification.idempotencyKey, `org-add-guest-notify:${ev.id}:${gNever.body.guest.id}`),
+      );
     expect(nNever?.link).toBe(`/history?eventId=${ev.id}`);
     expect(nNever?.body).toContain("Captain Greta");
     expect(nNever?.body).toContain("Guest Uno");
@@ -295,7 +302,9 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
     const [nLost] = await t.db
       .select()
       .from(notification)
-      .where(eq(notification.idempotencyKey, `org-add-guest-notify:${ev.id}:${gLost.body.guest.id}`));
+      .where(
+        eq(notification.idempotencyKey, `org-add-guest-notify:${ev.id}:${gLost.body.guest.id}`),
+      );
     expect(nLost?.link).toBe(`/events/${ev.shareSlug}`);
 
     // Now revoke lostInvite's series access.
@@ -375,10 +384,7 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
       .select()
       .from(notification)
       .where(
-        and(
-          eq(notification.memberId, absentPayer.id),
-          eq(notification.category, "event_changes"),
-        ),
+        and(eq(notification.memberId, absentPayer.id), eq(notification.category, "event_changes")),
       );
     expect(absentNotif).toBeDefined();
     expect(absentNotif?.link).toBe(`/history?eventId=${ev.id}`);
@@ -414,7 +420,12 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
     await closeEvent(t.db, clock, ev.id);
 
     clock.set(new Date(T_ADD));
-    const { body: added } = await addGuestViaApi(captain.clerkUserId, ev.id, payer.id, "Guest Timely");
+    const { body: added } = await addGuestViaApi(
+      captain.clerkUserId,
+      ev.id,
+      payer.id,
+      "Guest Timely",
+    );
 
     // Venue change opens free-cancel window, but organizer processes it late after endsAt and >24h.
     clock.set(new Date(T_CHANGE));
@@ -429,9 +440,14 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
     expect(capRemRes.status).toBe(409);
     expect(await capRemRes.json()).toMatchObject({ error: "event_read_only" });
 
-    const prevRes = await send("POST", `/events/${ev.id}/roster/remove/preview`, admin.clerkUserId, {
-      body: { memberId: payer.id, guestId: added.guest.id, reason: "admin_correction" },
-    });
+    const prevRes = await send(
+      "POST",
+      `/events/${ev.id}/roster/remove/preview`,
+      admin.clerkUserId,
+      {
+        body: { memberId: payer.id, guestId: added.guest.id, reason: "admin_correction" },
+      },
+    );
     expect(prevRes.status).toBe(200);
     const { preview } = await prevRes.json<RemovePreviewDto>();
     expect(preview.canAdminCorrect).toBe(true);
@@ -573,10 +589,16 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
       });
       await send("PUT", `/events/${ev.id}/rsvp`, m.clerkUserId, { body: { guests: [] } });
     }
+    clock.advance(1000);
     await send("PUT", `/events/${ev.id}/rsvp`, waiter.clerkUserId, { body: { guests: [] } });
 
     clock.set(new Date(T_CLOSE));
     await closeEvent(t.db, clock, ev.id);
+    const [waiterAfterClose] = await t.db
+      .select()
+      .from(rsvp)
+      .where(and(eq(rsvp.eventId, ev.id), eq(rsvp.memberId, waiter.id)));
+    expect(waiterAfterClose?.status).toBe("waitlisted");
 
     clock.set(new Date(T_ADD));
     const added = await addGuestViaApi(admin.clerkUserId, ev.id, payer.id, "Bumped Guest", {
@@ -648,17 +670,31 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
     expect(added2.body.capacityAfter).toBe(9);
 
     clock.advance(60_000);
-    await send("PATCH", `/events/${ev.id}/capacity`, admin.clerkUserId, {
-      body: { capacity: 10 },
+    const cap10PrevRes = await send(
+      "POST",
+      `/events/${ev.id}/capacity/preview`,
+      admin.clerkUserId,
+      {
+        body: { capacity: 10 },
+      },
+    );
+    expect(cap10PrevRes.status).toBe(200);
+    const cap10Prev = await cap10PrevRes.json<{ preview: { expected: unknown } }>();
+    const cap10Res = await send("PATCH", `/events/${ev.id}/capacity`, admin.clerkUserId, {
+      body: { capacity: 10, expected: cap10Prev.preview.expected },
     });
+    expect(cap10Res.status).toBe(200);
+
     clock.advance(60_000);
     const capPrevRes = await send("POST", `/events/${ev.id}/capacity/preview`, admin.clerkUserId, {
       body: { capacity: 9 },
     });
+    expect(capPrevRes.status).toBe(200);
     const capPrev = await capPrevRes.json<{ preview: { expected: unknown } }>();
-    await send("PATCH", `/events/${ev.id}/capacity`, admin.clerkUserId, {
+    const cap9Res = await send("PATCH", `/events/${ev.id}/capacity`, admin.clerkUserId, {
       body: { capacity: 9, expected: capPrev.preview.expected },
     });
+    expect(cap9Res.status).toBe(200);
 
     clock.advance(60_000);
     const brokenPrevRes = await send(
@@ -678,16 +714,21 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
     expect(brokenPrev.canRestoreCapacity).toBe(false);
     expect(brokenPrev.capacityAfter).toBe(9);
 
-    const execNoRestoreRes = await send("POST", `/events/${ev.id}/roster/remove`, admin.clerkUserId, {
-      body: {
-        memberId: payer.id,
-        guestId: added2.body.guest.id,
-        reason: "admin_correction",
-        note: "Keep cap 9 and offer to waiter",
-        restoreCapacity: false,
-        expected: brokenPrev.expected,
+    const execNoRestoreRes = await send(
+      "POST",
+      `/events/${ev.id}/roster/remove`,
+      admin.clerkUserId,
+      {
+        body: {
+          memberId: payer.id,
+          guestId: added2.body.guest.id,
+          reason: "admin_correction",
+          note: "Keep cap 9 and offer to waiter",
+          restoreCapacity: false,
+          expected: brokenPrev.expected,
+        },
       },
-    });
+    );
     expect(execNoRestoreRes.status).toBe(200);
     const [evKept] = await t.db.select().from(event).where(eq(event.id, ev.id));
     expect(evKept?.capacity).toBe(9);
@@ -734,9 +775,14 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
     await closeEvent(t.db, clock, ev.id);
 
     clock.set(new Date(T_ADD));
-    const prevRes = await send("POST", `/events/${ev.id}/roster/add-guest/preview`, admin.clerkUserId, {
-      body: { hostMemberId: payer.id, guestName: "Late Guest" },
-    });
+    const prevRes = await send(
+      "POST",
+      `/events/${ev.id}/roster/add-guest/preview`,
+      admin.clerkUserId,
+      {
+        body: { hostMemberId: payer.id, guestName: "Late Guest" },
+      },
+    );
     expect(prevRes.status).toBe(200);
     const { preview } = await prevRes.json<AddGuestPreviewDto>();
 
@@ -791,7 +837,9 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
     const [payerNotif] = await t.db
       .select()
       .from(notification)
-      .where(like(notification.idempotencyKey, `org-add-guest-notify:${ev.id}:${added.body.guest.id}`));
+      .where(
+        like(notification.idempotencyKey, `org-add-guest-notify:${ev.id}:${added.body.guest.id}`),
+      );
     expect(payerNotif?.body).not.toContain("Captain To Erase");
     expect(payerNotif?.body).toContain(formerMemberName(captain.id));
 
@@ -808,7 +856,10 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
     });
     expect(erasePayerRes.ok).toBe(true);
 
-    const [scrubbedGuest] = await t.db.select().from(guest).where(eq(guest.id, added.body.guest.id));
+    const [scrubbedGuest] = await t.db
+      .select()
+      .from(guest)
+      .where(eq(guest.id, added.body.guest.id));
     expect(scrubbedGuest?.name).toBe("Guest");
 
     // Notification replay / new notify to erased recipient inserts 0 notifications and 0 pushes.

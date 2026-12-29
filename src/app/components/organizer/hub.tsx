@@ -125,6 +125,8 @@ export function OrganizerToolsHub({ event, viewer }: SlotProps) {
     readonly eventId: string;
     readonly data: EventAttendeesView;
   } | null>(null);
+  const [attendeesLoading, setAttendeesLoading] = useState(false);
+  const [attendeesError, setAttendeesError] = useState<string | null>(null);
   const [capacityOverride, setCapacityOverride] = useState<{
     readonly eventId: string;
     readonly value: number;
@@ -147,16 +149,28 @@ export function OrganizerToolsHub({ event, viewer }: SlotProps) {
     [event.id],
   );
 
-  const openAddPlayerFromAttendance = useCallback(() => {
-    setReturnToAttendance(true);
-    setSheet("add_player");
+  const loadAttendeesForAdd = useCallback(() => {
+    setAttendeesLoading(true);
+    setAttendeesError(null);
     getEventAttendees(event.id)
       .then((data) => {
         setAttendeesForAdd({ eventId: event.id, data });
         if (data.capacity > 0) setCapacityOverride({ eventId: event.id, value: data.capacity });
+        setAttendeesError(null);
       })
-      .catch(() => {});
+      .catch(() => {
+        setAttendeesError("Couldn't load roster. Please try again.");
+      })
+      .finally(() => {
+        setAttendeesLoading(false);
+      });
   }, [event.id]);
+
+  const openAddPlayerFromAttendance = useCallback(() => {
+    setReturnToAttendance(true);
+    setSheet("add_player");
+    loadAttendeesForAdd();
+  }, [loadAttendeesForAdd]);
 
   const capacity = capacityOverride?.eventId === event.id ? capacityOverride.value : event.capacity;
 
@@ -273,6 +287,9 @@ export function OrganizerToolsHub({ event, viewer }: SlotProps) {
           open
           event={{ ...event, capacity }}
           attendees={attendeesForAdd?.eventId === event.id ? attendeesForAdd.data.attendees : []}
+          attendeesLoading={attendeesLoading}
+          attendeesError={attendeesError}
+          onRetryAttendees={loadAttendeesForAdd}
           confirmedSpots={
             attendeesForAdd?.eventId === event.id
               ? countConfirmedSpotsFromView(attendeesForAdd.data)

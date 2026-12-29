@@ -329,6 +329,7 @@ export interface RemoveMemberPreview {
   readonly eventStatus: EventDetail["status"];
   readonly isAdmin: boolean;
   readonly canAdminCorrect: boolean;
+  readonly canRestoreCapacity?: boolean;
   readonly targetKind: "member" | "guest";
   readonly targetStatus: RsvpStatus;
   readonly isSimpleRemoval: boolean;
@@ -399,7 +400,12 @@ export async function previewRosterAdd(
 
 export async function previewRosterRemove(
   eventId: string,
-  input: { memberId: string; guestId?: string; reason?: RosterRemoveReason },
+  input: {
+    memberId: string;
+    guestId?: string;
+    reason?: RosterRemoveReason;
+    restoreCapacity?: boolean;
+  },
 ): Promise<RemoveMemberPreview> {
   const res = await apiFetch<{ preview: RemoveMemberPreview }>(
     `/events/${encodeURIComponent(eventId)}/roster/remove/preview`,

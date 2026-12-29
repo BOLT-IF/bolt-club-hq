@@ -204,7 +204,7 @@ export function AttendancePanel({
           <h2 id="attendance-heading" className="bcq-attendance__title">
             Attendance
           </h2>
-          {data.lockedForOrganizer ? (
+          {data.lockedForOrganizer && !data.canEdit ? (
             <StatusChip tone="warning">Locked after 7 days</StatusChip>
           ) : dirtyCount > 0 ? (
             <StatusChip tone="warning">Unsaved ({dirtyCount})</StatusChip>

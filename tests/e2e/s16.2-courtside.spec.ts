@@ -387,9 +387,23 @@ test("S16.2 court-side Add Player (Guest tab, capacity bump, stale_action, lifte
   await expect(page.getByText("This first name will be shown on the event roster.")).toBeVisible();
 
   await page.getByLabel("Guest Name").fill("Ravi");
+  // Verify payer list actually scrolls (not clipped by .bcq-add-sheet__list { overflow: hidden }).
+  const payerList = page.locator(".bcq-add-payer-list");
+  await expect(payerList).toBeVisible();
+  const scrollMetrics = await payerList.evaluate((el) => ({
+    overflowY: window.getComputedStyle(el).overflowY,
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+  }));
+  expect(scrollMetrics.overflowY).toBe("auto");
+  expect(scrollMetrics.scrollHeight).toBeGreaterThan(scrollMetrics.clientHeight);
+  await payerList.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
   const ashokBtn = page.getByRole("button", { name: /Ashok/ });
   await expect(ashokBtn).toContainText("Not playing");
   await ashokBtn.click();
+  await expect(page.getByText("Selected payer: Ashok")).toBeVisible();
   await page.getByRole("switch", { name: /Payer Agreed to Cover Fee/i }).click();
 
   await expectDialogTouchTargets(page, "add-player-guest-form-375");
@@ -474,5 +488,180 @@ test("S16.2 court-side Add Player (Guest tab, capacity bump, stale_action, lifte
     await expectCleanA11yAndNoOverflow(page, "add-player-guest-confirm-1280");
     await maybeShot(page, "07-add-player-guest-confirm-1280.png", isDesktopProject);
     await page.keyboard.press("Escape");
+  }
+});
+
+test("Gate C: admin Restore Capacity (9 → 8) toggle in RosterRemoveSheet for independent guest", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(90_000);
+  const isDesktopProject = testInfo.project.name === "desktop";
+  const state: MockState = {
+    guestAdded: true,
+    staleOnce: false,
+    capacity: 9,
+    confirmed: 9,
+  };
+  await mockCourtsideApi(page, state);
+
+  const removePayloads: Array<Record<string, unknown>> = [];
+  await page.route("**/api/v1/me", (route) =>
+    route.fulfill(
+      reply(200, {
+        id: "mem_admin",
+        displayName: "Admin Anna",
+        role: "admin",
+        status: "active",
+        paymentRef: "BC-ADM",
+      }),
+    ),
+  );
+  await page.route("**/api/v1/events/evt_s162/attendees", (route) =>
+    route.fulfill(
+      reply(200, {
+        eventId: "evt_s162",
+        capacity: state.capacity,
+        attendees: [
+          "Anders Lindholm-Svensson",
+          "Erik Berg",
+          "Lina Holm",
+          "Johan Karlsson",
+          "Sofia Nyberg",
+          "Marcus Ek",
+          "Klara Nordin",
+          "Oskar Lund",
+        ].map((displayName, idx) => ({
+          memberId: `mem_${String(idx + 1)}`,
+          displayName,
+          status: "confirmed",
+          guestCount: 0,
+          guests: [],
+          requestedAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+        })),
+        independentGuests: state.guestAdded
+          ? [
+              {
+                id: "gst_ravi",
+                hostMemberId: "mem_ashok",
+                hostDisplayName: "Ashok",
+                status: "confirmed",
+                requestedAt: new Date().toISOString(),
+              },
+            ]
+          : [],
+        declined: [],
+        organizerCapabilities: {
+          canAdd: true,
+          canRemove: true,
+          canAdminCorrect: true,
+          closedTerm: false,
+        },
+      }),
+    ),
+  );
+  await page.route("**/api/v1/events/evt_s162/roster/remove/preview", async (route) => {
+    const body = (route.request().postDataJSON() ?? {}) as {
+      reason?: string;
+      restoreCapacity?: boolean;
+    };
+    const reason = body.reason ?? "player_cancelled";
+    const restoring = reason === "admin_correction" && body.restoreCapacity === true;
+    const capAfter = reason === "reduce_headcount" || restoring ? 8 : 9;
+    await route.fulfill(
+      reply(200, {
+        preview: {
+          policy: "v2",
+          eventStatus: "closed",
+          isAdmin: true,
+          canAdminCorrect: true,
+          canRestoreCapacity: reason === "admin_correction",
+          targetKind: "guest",
+          targetStatus: "confirmed",
+          isSimpleRemoval: false,
+          reason,
+          payerMemberId: "mem_ashok",
+          payerDisplayName: "Ashok",
+          reversedSek: reason === "player_cancelled" ? 0 : 85,
+          retainedSek: reason === "player_cancelled" ? 85 : 0,
+          reviewNeededCount: 0,
+          hasReusedCharge: false,
+          currentConfirmed: 9,
+          capacityBefore: 9,
+          capacityAfter: capAfter,
+          canReduceHeadcount: true,
+          cannotReduceToZero: false,
+          affectedSeats: [{ seatId: "gst_ravi", kind: "guest", displayName: "Guest of Ashok" }],
+          withdrawnOfferCount: 0,
+          expected: {
+            reason,
+            reversedSek: reason === "player_cancelled" ? 0 : 85,
+            retainedSek: reason === "player_cancelled" ? 85 : 0,
+            reviewNeededCount: 0,
+            finalCapacity: capAfter,
+            affectedSeatIds: ["gst_ravi"],
+            withdrawnOfferCount: 0,
+          },
+        },
+      }),
+    );
+  });
+  await page.route("**/api/v1/events/evt_s162/roster/remove", async (route) => {
+    const body = (route.request().postDataJSON() ?? {}) as Record<string, unknown>;
+    removePayloads.push(body);
+    state.guestAdded = false;
+    state.capacity = body.restoreCapacity ? 8 : 9;
+    state.confirmed = 8;
+    await route.fulfill(
+      reply(200, {
+        guest: { id: "gst_ravi", status: "cancelled" },
+        capacityBefore: 9,
+        capacityAfter: state.capacity,
+      }),
+    );
+  });
+
+  if (isDesktopProject) await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/events/thursday-competitive");
+  await expect(page.getByRole("heading", { name: "Thursday Competitive Doubles" })).toBeVisible();
+
+  await page.getByRole("button", { name: /Remove Guest of Ashok/i }).click();
+  await expect(page.getByRole("dialog", { name: "Remove Guest" })).toBeVisible();
+  await page.getByRole("button", { name: /Admin Correction/i }).click();
+
+  const restoreSwitch = page.getByRole("switch", { name: /Restore Capacity \(9 → 8\)/i });
+  await expect(restoreSwitch).toBeVisible();
+  await expect(restoreSwitch).not.toBeChecked();
+  await maybeShot(page, "gate-c-restore-capacity-off-375.png", isDesktopProject);
+
+  await restoreSwitch.click();
+  await expect(restoreSwitch).toBeChecked();
+  await expect(page.getByText("9 → 8", { exact: true })).toBeVisible();
+  await restoreSwitch.scrollIntoViewIfNeeded();
+  await expectDialogTouchTargets(page, "restore-capacity-375");
+  await expectCleanA11yAndNoOverflow(page, "restore-capacity-375");
+  await maybeShot(page, "gate-c-restore-capacity-on-375.png", isDesktopProject);
+
+  await page.getByPlaceholder(/Describe the mistaken entry/i).fill("Entered under wrong payer");
+  await page.getByRole("button", { name: "Apply Fix" }).click();
+  await expect(page.getByRole("dialog", { name: "Remove Guest" })).toBeHidden();
+  expect(removePayloads).toHaveLength(1);
+  expect(removePayloads[0]).toMatchObject({
+    reason: "admin_correction",
+    restoreCapacity: true,
+    note: "Entered under wrong payer",
+  });
+
+  if (isDesktopProject) {
+    state.guestAdded = true;
+    state.capacity = 9;
+    state.confirmed = 9;
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.reload();
+    await page.getByRole("button", { name: /Remove Guest of Ashok/i }).click();
+    await page.getByRole("button", { name: /Admin Correction/i }).click();
+    await page.getByRole("switch", { name: /Restore Capacity \(9 → 8\)/i }).click();
+    await expect(page.getByText("9 → 8", { exact: true })).toBeVisible();
+    await expectCleanA11yAndNoOverflow(page, "restore-capacity-1280");
+    await maybeShot(page, "gate-c-restore-capacity-on-1280.png", isDesktopProject);
   }
 });

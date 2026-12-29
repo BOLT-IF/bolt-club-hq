@@ -1,5 +1,5 @@
 import "./attendance.css";
-import { useCallback, useEffect, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 
 import { ApiError } from "../../../api/client";
 import {
@@ -147,16 +147,23 @@ function spaLink(path: string) {
 function HistoryCard({
   item,
   highlighted,
+  itemRef,
 }: {
   readonly item: MemberAttendanceItem;
   readonly highlighted: boolean;
+  readonly itemRef?: ((el: HTMLLIElement | null) => void) | undefined;
 }) {
   const badge = statusBadge(item);
   const canOpen = item.canOpenEvent !== false;
   const eventPath = `/events/${encodeURIComponent(item.shareSlug)}`;
+  const isGuestOnly = !item.rsvp && item.guests.length > 0;
 
   return (
-    <li className="bcq-history__item" data-highlighted={highlighted ? "true" : undefined}>
+    <li
+      ref={itemRef}
+      className="bcq-history__item"
+      data-highlighted={highlighted ? "true" : undefined}
+    >
       <div className="bcq-history__card-main">
         <div className="bcq-history__card-body">
           <div className="bcq-history__row">
@@ -188,7 +195,9 @@ function HistoryCard({
 
           {!canOpen ? (
             <p className="bcq-history__restricted">
-              Guest billing record · Event roster is restricted
+              {isGuestOnly
+                ? "Guest billing record · Event roster is restricted"
+                : "Event roster is restricted"}
             </p>
           ) : null}
         </div>
@@ -262,6 +271,18 @@ export function AttendanceHistoryPage() {
     typeof window !== "undefined"
       ? new URLSearchParams(window.location.search).get("eventId")
       : null;
+  const highlightedRef = useRef<HTMLLIElement | null>(null);
+  const scrolledRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (state.status !== "ready" || !focusEventId || scrolledRef.current === focusEventId) return;
+    if (highlightedRef.current) {
+      scrolledRef.current = focusEventId;
+      if (typeof highlightedRef.current.scrollIntoView === "function") {
+        highlightedRef.current.scrollIntoView({ block: "nearest" });
+      }
+    }
+  }, [state.status, focusEventId]);
 
   const load = useCallback((signal?: AbortSignal) => {
     fetchMyAttendanceHistory(signal)
@@ -324,6 +345,13 @@ export function AttendanceHistoryPage() {
                 key={item.eventId}
                 item={item}
                 highlighted={focusEventId === item.eventId}
+                itemRef={
+                  focusEventId === item.eventId
+                    ? (el) => {
+                        highlightedRef.current = el;
+                      }
+                    : undefined
+                }
               />
             ))}
           </ul>

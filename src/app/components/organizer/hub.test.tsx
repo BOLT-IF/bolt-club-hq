@@ -517,4 +517,90 @@ describe("OrganizerToolsHub & integrated AttendeesPanel roster controls", () => 
     expect(await screen.findByText("Ravi")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Ada Lovelace: No-Show/i })).toBeTruthy();
   });
+
+  it("Gate C: waits for getEventAttendees before showing Add Player candidates and surfaces retryable errors", async () => {
+    let attendeesCalls = 0;
+    let rejectFirst: ((err: Error) => void) | null = null;
+    configureApiClient({
+      fetch: vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const path = url.replace(/^\/api\/v1/, "");
+        if (path === "/events/evt_1/attendance") {
+          return Promise.resolve(
+            json(200, {
+              eventId: "evt_1",
+              lockedForOrganizer: false,
+              canEdit: true,
+              canAddPlayer: true,
+              closedTerm: false,
+              hasUnmarked: false,
+              rosterVersion: "m:r_1",
+              attendees: [
+                {
+                  kind: "member",
+                  id: "r_1",
+                  memberId: "m_1",
+                  name: "Ada Lovelace",
+                  tier: 1,
+                  attendance: "unknown",
+                  effectiveAttendance: "attended",
+                },
+              ],
+            }),
+          );
+        }
+        if (path === "/members") {
+          return Promise.resolve(
+            json(200, {
+              members: [
+                { id: "m_1", displayName: "Ada Lovelace" },
+                { id: "m_2", displayName: "Grace Hopper" },
+              ],
+            }),
+          );
+        }
+        if (path === "/events/evt_1/attendees") {
+          attendeesCalls++;
+          if (attendeesCalls === 1) {
+            return new Promise<Response>((_resolve, reject) => {
+              rejectFirst = reject;
+            });
+          }
+          return Promise.resolve(
+            json(200, {
+              eventId: "evt_1",
+              capacity: 2,
+              attendees: [
+                {
+                  memberId: "m_1",
+                  displayName: "Ada Lovelace",
+                  status: "confirmed",
+                  guestCount: 0,
+                  requestedAt: "2027-04-01T10:00:00Z",
+                },
+              ],
+            }),
+          );
+        }
+        return Promise.resolve(json(404, {}));
+      }),
+    });
+
+    render(<OrganizerToolsHub event={{ ...EVENT, bookingPolicy: "v2" }} viewer={managerViewer} />);
+    fireEvent.click(screen.getByRole("button", { name: /Attendance/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /\+ Add Player/i }));
+
+    expect(await screen.findByRole("dialog", { name: "Add Player" })).toBeTruthy();
+    expect(screen.getByText(/Loading roster/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Grace Hopper/i })).toBeNull();
+
+    // Fail the first attendees load -> shows error + Retry button.
+    rejectFirst!(new Error("offline"));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByRole("button", { name: /Grace Hopper/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Ada Lovelace/i })).toBeNull();
+  });
 });

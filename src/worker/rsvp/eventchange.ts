@@ -761,28 +761,34 @@ export async function updateEventDetails(
       const feeSek = eventSeatFeeSek(updated);
       const feePart = feeSek > 0 ? ` (${String(feeSek)} kr)` : "";
 
+      const indepGuestNamesByPayer = new Map<string, string[]>();
+      for (const g of activeIndepGuests) {
+        const list = indepGuestNamesByPayer.get(g.hostMemberId) ?? [];
+        list.push(g.name);
+        indepGuestNamesByPayer.set(g.hostMemberId, list);
+      }
+
       const activeRsvpMemberIds = new Set(activeRsvps.map((r) => r.memberId));
       const notify = createNotifyPort({ db: tx, clock });
       for (const memberId of activeRsvpMemberIds) {
         const canOpen = await canMemberAccessEvent(tx, memberId, updated);
+        const guestNamesList = indepGuestNamesByPayer.get(memberId);
+        const body =
+          guestNamesList && guestNamesList.length > 0
+            ? `${updated.title} details changed (date, time, or location). You can cancel${feePart} for free before ${deadlineStr}. Your guest ${guestNamesList.join(", ")} (${String(feeSek)} kr) can also be cancelled for free before ${deadlineStr}. Contact ${contactNames} to cancel your guest or if you need help.`
+            : `${updated.title} details changed (date, time, or location). You can cancel${feePart} for free before ${deadlineStr}. Contact ${contactNames} if you need help.`;
         await notify.notify({
           memberId,
           category: "event_changes",
           title: "Event updated",
-          body: `${updated.title} details changed (date, time, or location). You can cancel${feePart} for free before ${deadlineStr}. Contact ${contactNames} if you need help.`,
+          body,
           link: canOpen ? `/events/${updated.shareSlug}` : `/history?eventId=${updated.id}`,
           idempotencyKey: `event-change-notify:${updated.id}:${String(now.getTime())}:${memberId}`,
         });
       }
 
-      const absentGuestNamesByPayer = new Map<string, string[]>();
-      for (const g of activeIndepGuests) {
-        if (activeRsvpMemberIds.has(g.hostMemberId)) continue;
-        const list = absentGuestNamesByPayer.get(g.hostMemberId) ?? [];
-        list.push(g.name);
-        absentGuestNamesByPayer.set(g.hostMemberId, list);
-      }
-      for (const [payerId, names] of absentGuestNamesByPayer) {
+      for (const [payerId, names] of indepGuestNamesByPayer) {
+        if (activeRsvpMemberIds.has(payerId)) continue;
         const canOpen = await canMemberAccessEvent(tx, payerId, updated);
         const guestNames = names.join(", ");
         await notify.notify({

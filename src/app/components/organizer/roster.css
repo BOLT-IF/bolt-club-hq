@@ -257,7 +257,7 @@
   color: var(--bcq-muted);
 }
 
-.bcq-add-payer-list {
+.bcq-add-sheet__list.bcq-add-payer-list {
   max-height: 9.75rem;
   overflow-y: auto;
 }

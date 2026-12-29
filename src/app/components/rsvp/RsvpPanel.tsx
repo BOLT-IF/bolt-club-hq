@@ -249,13 +249,26 @@ interface PendingRetry {
 const EVENT_ONLY_WARNING =
   " You are not on the Invited Players list for this series, so cancelling removes your last access to this event. Your Attendance History and payment records remain available.";
 
-function storeEventsNoticeAndRedirect(eventTitle: string) {
+function storeEventsNoticeAndRedirect(
+  eventTitle: string,
+  reason: "cancelled" | "revoked" = "cancelled",
+) {
+  const title = eventTitle.trim();
+  const message =
+    reason === "revoked"
+      ? title
+        ? `You no longer have access to ${title} (invite-only).`
+        : "You no longer have access to that invite-only event."
+      : title
+        ? `You cancelled your booking for ${title} and no longer have access to that invite-only event.`
+        : "You cancelled your booking and no longer have access to that invite-only event.";
   try {
     window.sessionStorage.setItem(
       "bcq:events-notice",
       JSON.stringify({
-        message: "You cancelled your booking and no longer have access to that invite-only event.",
+        message,
         eventTitle,
+        reason,
       }),
     );
   } catch {
@@ -409,8 +422,9 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
         .catch((err: unknown) => {
           if (isCancelled() || reqSeqRef.current !== seq) return;
           const status = err instanceof ApiError ? err.status : 0;
-          if (status === 403 && errorCodeOf(err) === "not_eligible" && isEventOnly) {
-            storeEventsNoticeAndRedirect(event.title);
+          if (status === 403 && errorCodeOf(err) === "not_eligible") {
+            setLoad("hidden");
+            storeEventsNoticeAndRedirect(event.title, "revoked");
             return;
           }
           setLoad(status === 401 || status === 403 ? "hidden" : "error");
@@ -437,8 +451,9 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
         .catch((err: unknown) => {
           if (isCancelled() || reqSeqRef.current !== seq) return;
           const status = err instanceof ApiError ? err.status : 0;
-          if (status === 403 && errorCodeOf(err) === "not_eligible" && isEventOnly) {
-            storeEventsNoticeAndRedirect(event.title);
+          if (status === 403 && errorCodeOf(err) === "not_eligible") {
+            setLoad("hidden");
+            storeEventsNoticeAndRedirect(event.title, "revoked");
             return;
           }
           setLoad(status === 401 || status === 403 ? "hidden" : "error");
@@ -448,7 +463,7 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
     return () => {
       cancelled = true;
     };
-  }, [applyPostClose, applyPreClose, event, headingId, isEventOnly, phase]);
+  }, [applyPostClose, applyPreClose, event, headingId, phase]);
 
   const refreshAuthoritativeSafe = useCallback(
     async (targetPhase: Phase = phase) => {
@@ -456,15 +471,14 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
         await refreshAuthoritative(targetPhase);
       } catch (err: unknown) {
         if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-          if (err.status === 403 && errorCodeOf(err) === "not_eligible" && isEventOnly) {
-            storeEventsNoticeAndRedirect(event.title);
-            return;
-          }
           setLoad("hidden");
+          if (err.status === 403 && errorCodeOf(err) === "not_eligible") {
+            storeEventsNoticeAndRedirect(event.title, "revoked");
+          }
         }
       }
     },
-    [event.title, isEventOnly, phase, refreshAuthoritative],
+    [event.title, phase, refreshAuthoritative],
   );
 
   // Refresh when returning to foreground, regaining focus/network, or when another panel updates.
@@ -472,7 +486,7 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
     const onUpdated = (e: Event) => {
       const detail = (e as CustomEvent<{ eventId?: string; sourceId?: string } | undefined>).detail;
       if ((!detail?.eventId || detail.eventId === event.id) && detail?.sourceId !== headingId) {
-        void refreshAuthoritative().catch(() => {});
+        void refreshAuthoritativeSafe();
       }
     };
     const refreshForClock = () => {
@@ -480,7 +494,7 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
       const nextPhase = computePhase(event, nextNow);
       setNowMs(nextNow);
       if (nextPhase === phase) {
-        void refreshAuthoritative(nextPhase).catch(() => {});
+        void refreshAuthoritativeSafe(nextPhase);
       }
     };
     const onForeground = () => {
@@ -502,7 +516,7 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
       window.removeEventListener("focus", onFocusOrOnline);
       window.removeEventListener("online", onFocusOrOnline);
     };
-  }, [event, headingId, phase, refreshAuthoritative]);
+  }, [event, headingId, phase, refreshAuthoritativeSafe]);
 
   // Deadline-crossing timers (rsvpCloseAt -> post_close, freeCancelUntil -> paid cancel, startsAt -> ended/expired).
   useEffect(() => {
@@ -521,13 +535,13 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
       const nextPhase = computePhase(event, nextNow);
       setNowMs(nextNow);
       if (nextPhase === phase) {
-        void refreshAuthoritative(nextPhase).catch(() => {});
+        void refreshAuthoritativeSafe(nextPhase);
       }
     }, nextDelay);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [event, phase, postClose?.freeCancelUntil, nowMs, refreshAuthoritative]);
+  }, [event, phase, postClose?.freeCancelUntil, nowMs, refreshAuthoritativeSafe]);
 
   const executeMutation = async (pending: PendingRetry, isRetry = false) => {
     if (busyRef.current) return;
@@ -617,6 +631,12 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
             tone: "warn",
           });
         }
+        return;
+      }
+
+      if (err instanceof ApiError && err.status === 403 && code === "not_eligible") {
+        setLoad("hidden");
+        storeEventsNoticeAndRedirect(event.title, "revoked");
         return;
       }
 
@@ -805,13 +825,22 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
               ? "You're marked as not going and won't get reminders for this event."
               : null;
 
+  const isPreCloseRequestCancel =
+    !guestCancelTarget &&
+    confirmMode === "cancel" &&
+    phase === "pre_close" &&
+    isV2 &&
+    rsvp?.status === "requested";
+
   const baseCancelDialogDescription =
     confirmMode === "decline"
       ? "Marking yourself as not going removes you from this event."
       : confirmMode === "leave_waitlist"
         ? "Leaving the waitlist removes your request for a spot."
         : phase === "pre_close"
-          ? "Cancelling your RSVP will release your spot for this event."
+          ? isPreCloseRequestCancel
+            ? "Cancelling your request will release your spot for this event."
+            : "Cancelling your RSVP will release your spot for this event."
           : rsvp
             ? buildLateCancelDescription({
                 event,
@@ -1188,6 +1217,7 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
                           onClick={() => {
                             startAction({
                               kind: "late_cancel",
+                              isGuest: true,
                               execute: (key) =>
                                 postCloseCancelCall({
                                   guestId: guest.id,
@@ -1453,7 +1483,7 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
               : confirmMode === "leave_waitlist"
                 ? "Leave Waitlist?"
                 : phase === "pre_close"
-                  ? isV2 && rsvp?.status === "requested"
+                  ? isPreCloseRequestCancel
                     ? "Cancel Request?"
                     : "Cancel RSVP?"
                   : inFreeCancelWindow
@@ -1461,7 +1491,9 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
                     : "Late Cancel RSVP?"
         }
         description={cancelDialogDescription}
-        cancelLabel={guestCancelTarget ? "Keep Guest" : "Keep RSVP"}
+        cancelLabel={
+          guestCancelTarget ? "Keep Guest" : isPreCloseRequestCancel ? "Keep Request" : "Keep RSVP"
+        }
         confirmLabel={
           confirmMode === "decline"
             ? "Confirm Decline"

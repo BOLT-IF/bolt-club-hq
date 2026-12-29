@@ -7,7 +7,7 @@ import { idempotent } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import { canAccessEvent } from "../events/audience";
 import { isEventInDraftTerm } from "../events/model";
-import { canManageEvent } from "../events/rules";
+import { canManageEventInTx } from "../events/rules";
 import type { AppEnv } from "../types";
 import { closeDueEvents } from "./close";
 import "./close-tick";
@@ -57,7 +57,7 @@ export default new Hono<AppEnv>()
     }
     await closeDueEvents(c.var.db, c.var.clock, { targetEventId: eventId });
     const view = await getEventAttendees(c.var.db, eventId, {
-      includeGuestIds: canManageEvent(actor, e),
+      includeGuestIds: await canManageEventInTx(c.var.db, actor, e),
       viewerMemberId: actor.id,
     });
     return view ? c.json(view) : c.json({ error: "not_found" }, 404);

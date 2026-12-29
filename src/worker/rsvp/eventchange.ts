@@ -2,15 +2,7 @@ import { and, asc, eq, inArray, isNull, notExists, or } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { alias } from "drizzle-orm/pg-core";
 
-import {
-  event,
-  guest,
-  ledgerEntry,
-  rsvp,
-  series,
-  term,
-  type AdhocFeeMode,
-} from "../../../db/schema";
+import { event, guest, ledgerEntry, rsvp, series, type AdhocFeeMode } from "../../../db/schema";
 import { waiverCoverSek } from "../../domain/ledger";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
@@ -21,7 +13,8 @@ import { idempotent } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { CurrentMember, PublishOgPort } from "../core/ports";
 import { eventsDeps } from "../events/deps";
-import { canManageEvent, eventOgKey, ogSnapshot } from "../events/rules";
+import { isEventInDraftTerm } from "../events/model";
+import { canManageEventInTx, eventOgKey, ogSnapshot } from "../events/rules";
 import { createLedgerService } from "../ledger/service";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
@@ -326,6 +319,10 @@ export type EventChangeResult =
         | "commitment_protected";
     };
 
+type EventChangeTxResult =
+  | { readonly ok: true; readonly event: typeof event.$inferSelect; readonly isDraft: boolean }
+  | Extract<EventChangeResult, { readonly ok: false }>;
+
 async function refreshOg(
   publishOg: PublishOgPort,
   row: typeof event.$inferSelect,
@@ -355,7 +352,7 @@ export async function cancelEvent(
     .where(eq(event.id, input.eventId));
   if (!peek) return { ok: false, error: "not_found" };
 
-  const result = await db.transaction(async (tx): Promise<EventChangeResult> => {
+  const result = await db.transaction(async (tx): Promise<EventChangeTxResult> => {
     if (peek.seriesId !== null) {
       await tx
         .select({ id: series.id })
@@ -365,7 +362,7 @@ export async function cancelEvent(
     }
     const [e] = await tx.select().from(event).where(eq(event.id, input.eventId)).for("update");
     if (!e || e.seriesId !== peek.seriesId) return { ok: false, error: "not_found" };
-    if (!canManageEvent(input.actor, e)) return { ok: false, error: "forbidden" };
+    if (!(await canManageEventInTx(tx, input.actor, e))) return { ok: false, error: "forbidden" };
     if (e.status === "cancelled") return { ok: false, error: "event_cancelled" };
     if (e.status === "completed" || e.endsAt <= now) return { ok: false, error: "event_ended" };
 
@@ -488,11 +485,15 @@ export async function cancelEvent(
       payload: { eventId: updated.id },
     });
 
-    return { ok: true, event: updated };
+    const isDraft = await isEventInDraftTerm(tx, updated);
+    return { ok: true, event: updated, isDraft };
   });
 
   if (result.ok) {
-    await refreshOg(input.publishOg, result.event, input.onOgError);
+    if (!result.isDraft) {
+      await refreshOg(input.publishOg, result.event, input.onOgError);
+    }
+    return { ok: true, event: result.event };
   }
   return result;
 }
@@ -582,7 +583,7 @@ export async function updateEventDetails(
     .where(eq(event.id, input.eventId));
   if (!peek) return { ok: false, error: "not_found" };
 
-  const result = await db.transaction(async (tx): Promise<EventChangeResult> => {
+  const result = await db.transaction(async (tx): Promise<EventChangeTxResult> => {
     if (peek.seriesId !== null) {
       await tx
         .select({ id: series.id })
@@ -592,21 +593,13 @@ export async function updateEventDetails(
     }
     let [e] = await tx.select().from(event).where(eq(event.id, input.eventId)).for("update");
     if (!e || e.seriesId !== peek.seriesId) return { ok: false, error: "not_found" };
-    if (!canManageEvent(input.actor, e)) return { ok: false, error: "forbidden" };
+    if (!(await canManageEventInTx(tx, input.actor, e))) return { ok: false, error: "forbidden" };
     if (e.status === "cancelled") return { ok: false, error: "event_cancelled" };
     if (e.status === "completed" || e.endsAt <= now) return { ok: false, error: "event_read_only" };
 
+    const isDraft = await isEventInDraftTerm(tx, e);
     if (e.status === "scheduled" && e.closedProcessedAt === null && e.rsvpCloseAt <= now) {
-      let inDraftTerm = false;
-      if (e.seriesId !== null) {
-        const [parentTerm] = await tx
-          .select({ status: term.status })
-          .from(series)
-          .innerJoin(term, eq(series.termId, term.id))
-          .where(eq(series.id, e.seriesId));
-        inDraftTerm = parentTerm?.status === "draft";
-      }
-      if (!inDraftTerm) {
+      if (!isDraft) {
         const closed = await closeEventLocked(tx, clock, e);
         if (closed) e = closed;
       }
@@ -738,11 +731,14 @@ export async function updateEventDetails(
       crypto.randomUUID(),
     );
 
-    return { ok: true, event: updated };
+    return { ok: true, event: updated, isDraft };
   });
 
   if (result.ok) {
-    await refreshOg(input.publishOg, result.event, input.onOgError);
+    if (!result.isDraft) {
+      await refreshOg(input.publishOg, result.event, input.onOgError);
+    }
+    return { ok: true, event: result.event };
   }
   return result;
 }

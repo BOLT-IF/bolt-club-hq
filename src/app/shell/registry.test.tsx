@@ -1,12 +1,16 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { configureApiClient } from "../api/client";
 import { registeredFrontendRoutes } from "../routes/registry";
 import { FeatureFlagsProvider } from "../lib/flags";
+import { AppRoot } from "./AppRoot";
 import { AppShell } from "./AppShell";
 
 afterEach(() => {
   cleanup();
+  configureApiClient({});
+  window.history.replaceState(null, "", "/");
 });
 
 describe("route registration with the shell", () => {
@@ -49,5 +53,86 @@ describe("route registration with the shell", () => {
       </FeatureFlagsProvider>,
     );
     expect(screen.getByRole("button", { name: "Money" })).toBeTruthy();
+  });
+
+  it("uses My Series back target on /admin/terms/series/* for non-admins and Term/Series for admins", () => {
+    const { rerender } = render(
+      <FeatureFlagsProvider flags={{ events: true }}>
+        <AppShell path="/admin/terms/series/s1/schedule" isAdmin={false}>
+          <div>Schedule</div>
+        </AppShell>
+      </FeatureFlagsProvider>,
+    );
+    expect(screen.getByRole("button", { name: "My Series" })).toBeTruthy();
+
+    rerender(
+      <FeatureFlagsProvider flags={{ events: true }}>
+        <AppShell path="/admin/terms/series/s1" isAdmin={false}>
+          <div>Series</div>
+        </AppShell>
+      </FeatureFlagsProvider>,
+    );
+    expect(screen.getByRole("button", { name: "My Series" })).toBeTruthy();
+
+    rerender(
+      <FeatureFlagsProvider flags={{ events: true }}>
+        <AppShell path="/admin/terms/series/s1/schedule" isAdmin>
+          <div>Schedule</div>
+        </AppShell>
+      </FeatureFlagsProvider>,
+    );
+    expect(screen.getByRole("button", { name: "Series" })).toBeTruthy();
+
+    rerender(
+      <FeatureFlagsProvider flags={{ events: true }}>
+        <AppShell path="/admin/terms/series/s1" isAdmin>
+          <div>Series</div>
+        </AppShell>
+      </FeatureFlagsProvider>,
+    );
+    expect(screen.getByRole("button", { name: "Term" })).toBeTruthy();
+  });
+
+  it("derives isCaptain from /me seriesIds in AppRoot without fetching /series on MoreSheet open", async () => {
+    const requestedPaths: string[] = [];
+    configureApiClient({
+      fetch: vi.fn((input: string) => {
+        const path = input.replace("/api/v1", "");
+        requestedPaths.push(path);
+        if (path === "/config") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ flags: { events: true, money: false, inbox: false } }), {
+              status: 200,
+            }),
+          );
+        }
+        if (path === "/me") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: "mem_cap",
+                role: "member",
+                status: "active",
+                seriesIds: ["ser_1"],
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+      }),
+    });
+
+    window.history.replaceState(null, "", "/install");
+    render(<AppRoot />);
+
+    await waitFor(() => {
+      expect(requestedPaths).toContain("/me");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /More/ }));
+    const dialog = await screen.findByRole("dialog", { name: "More" });
+    expect(await within(dialog).findByRole("link", { name: /My Series/i })).toBeTruthy();
+    expect(requestedPaths).not.toContain("/series");
   });
 });

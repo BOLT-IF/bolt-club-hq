@@ -606,6 +606,27 @@ describe("EventDetailPage", () => {
         .getByRole("link", { name: /Attendance History/i })
         .getAttribute("href"),
     ).toBe("/history");
+    expect(within(status).getByRole("link", { name: /Attendance History/i }).className).toContain(
+      "bcq-chevron-link",
+    );
     expect(window.sessionStorage.getItem("bcq:events-notice")).toBeNull();
+    fireEvent.click(within(status).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("status")).toBeNull();
+    cleanup();
+
+    window.sessionStorage.setItem(
+      "bcq:events-notice",
+      JSON.stringify({
+        message: "You no longer have access to Invite-Only Thursday (invite-only).",
+        eventTitle: "Invite-Only Thursday",
+        reason: "revoked",
+      }),
+    );
+    render(<EventListPage />);
+    const revokedStatus = await screen.findByRole("status");
+    expect(revokedStatus.textContent).toContain(
+      "You no longer have access to Invite-Only Thursday",
+    );
+    expect(revokedStatus.textContent).not.toContain("You cancelled your booking");
   });
 });

@@ -66,6 +66,7 @@ const MESSAGES: Record<string, string> = {
   already_has_pass: "You already hold an active pass for this series.",
   no_events_remaining: "No sessions remain in this series.",
   term_not_open: "Pass sales for this term are closed.",
+  not_eligible: "This series is invite-only. You aren't on the Invited Players list.",
   idempotency_key_in_progress: "Still finishing your first request. Try again in a moment.",
   idempotency_conflict: "This conflicted with an earlier attempt. Reload the page.",
 };

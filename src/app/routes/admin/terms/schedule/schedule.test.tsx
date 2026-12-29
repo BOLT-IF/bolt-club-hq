@@ -5,6 +5,7 @@ import { configureApiClient } from "../../../../api/client";
 import { ToastProvider } from "../../../../components/ui";
 import { FeatureFlagsProvider } from "../../../../lib/flags";
 import { registeredFrontendRoutes } from "../../../registry";
+import { AppShell } from "../../../../shell/AppShell";
 import { SchedulePage } from "./SchedulePage";
 
 interface Call {
@@ -491,5 +492,34 @@ describe("SchedulePage", () => {
     await waitFor(() => {
       expect(sent("GET", "/series/s1/occurrences").length).toBeGreaterThan(1);
     });
+  });
+
+  it("U-B3: sets My Series back target for captains and series name back target for admins", async () => {
+    stub({ "GET /series/s1/occurrences": listing({ canEditAdminFields: false }) });
+    render(
+      <FeatureFlagsProvider flags={{ events: true }}>
+        <ToastProvider>
+          <AppShell path="/admin/terms/series/s1/schedule" isAdmin={false}>
+            <SchedulePage />
+          </AppShell>
+        </ToastProvider>
+      </FeatureFlagsProvider>,
+    );
+    expect(await screen.findByRole("heading", { name: /Sunday XD Schedule/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "My Series" })).toBeTruthy();
+    cleanup();
+
+    stub({ "GET /series/s1/occurrences": listing({ canEditAdminFields: true }) });
+    render(
+      <FeatureFlagsProvider flags={{ events: true }}>
+        <ToastProvider>
+          <AppShell path="/admin/terms/series/s1/schedule" isAdmin>
+            <SchedulePage />
+          </AppShell>
+        </ToastProvider>
+      </FeatureFlagsProvider>,
+    );
+    expect(await screen.findByRole("heading", { name: /Sunday XD Schedule/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sunday XD" })).toBeTruthy();
   });
 });

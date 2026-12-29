@@ -11,7 +11,7 @@ export function SeriesInvitedPage() {
   return (
     <AreaGate>
       <section className="bcq-page bcq-stack">
-        <InvitedPlayersPanel seriesId={id} />
+        <InvitedPlayersPanel key={id} seriesId={id} />
       </section>
     </AreaGate>
   );

@@ -556,7 +556,8 @@ describe("S14.3 organizer UI (real /members shape, previews, removal sheet, capa
     expect(invitedBtn.textContent).not.toContain("This Event Only");
 
     fireEvent.click(outsiderBtn);
-    expect(await screen.findByText(/Not on Invited Players/i)).toBeTruthy();
+    expect(await screen.findByText("This Event Only")).toBeTruthy();
+    expect(screen.getByText(/Not on Invited Players/i)).toBeTruthy();
     const confirmBtn = screen.getByRole("button", { name: "Add for Event" });
     fireEvent.click(confirmBtn);
 

@@ -24,7 +24,9 @@ import { BOOKING_CONTRACT_HEADER, BOOKING_CONTRACT_VERSION } from "../rsvp/contr
 import { claimSpot } from "../rsvp/claim";
 import { closeEvent } from "../rsvp/close";
 import { configureRsvpDeps } from "../rsvp/deps";
+import { cancelEvent } from "../rsvp/eventchange";
 import { cancelRsvp, declineRsvp, putRsvp } from "../rsvp/model";
+import { organizerAddMember, organizerRemoveMember } from "../rsvp/organizer";
 import { lateCancelRsvp, putLateRsvp } from "../rsvp/postclose";
 import { createPrepaidPort } from "../passes/prepaid";
 import { configureShareDeps } from "../share/deps";
@@ -576,6 +578,15 @@ describe("series access policy and visibility (S15.1)", () => {
         eventId: evtA.id,
         memberId: p.uninvited.id,
         enforceAccess: true,
+      }),
+    ).toEqual({ ok: false, error: "not_eligible" });
+    await assertStillScheduled();
+
+    // NB-1: enforceAccess defaults to true when omitted.
+    expect(
+      await lateCancelRsvp(t.db, clock, {
+        eventId: evtA.id,
+        memberId: p.uninvited.id,
       }),
     ).toEqual({ ok: false, error: "not_eligible" });
     await assertStillScheduled();
@@ -1255,5 +1266,103 @@ describe("series access policy and visibility (S15.1)", () => {
     expect(
       (await shareApp.request("https://club.example/s/slug-draft-res", undefined, testEnv)).status,
     ).toBe(404);
+  });
+
+  it("declineRsvp, organizerRemoveMember, and cancelEvent revoke singleEventAccess on event-only participants", async () => {
+    const p = await seedPersonas();
+    await seedSeriesFixture(p);
+    const prepaid = createPrepaidPort(t.db);
+    const ctx = { db: t.db, clock, publishOg: og };
+
+    const makeResEvent = (title: string, startsOffset = 20, closeOffset = 10) =>
+      createEvent(ctx, {
+        seriesId: "ser_restricted",
+        kind: "series",
+        createdBy: p.admin.id,
+        title,
+        format: "Mixed Doubles",
+        startsAt: at(startsOffset),
+        endsAt: at(startsOffset + 2),
+        location: "Court 1",
+        capacity: 6,
+        adhocFee: 0,
+        maxGuestsPerMember: 0,
+        rsvpCloseAt: at(closeOffset),
+        allocationMode: "instant",
+        bookingPolicy: "legacy",
+      });
+
+    const adminActor = {
+      id: p.admin.id,
+      role: "admin" as const,
+      status: "active" as const,
+      seriesIds: [],
+    };
+
+    // 1. declineRsvp revokes singleEventAccess.
+    const evDecline = await makeResEvent("Single Event Decline");
+    const add1 = await organizerAddMember(t.db, clock, prepaid, {
+      eventId: evDecline.id,
+      actor: adminActor,
+      memberId: p.uninvited.id,
+      singleEventAccess: true,
+    });
+    expect(add1.ok).toBe(true);
+    expect((await api(p.uninvited, "GET", `/events/${evDecline.id}`)).status).toBe(200);
+    expect(
+      await declineRsvp(t.db, clock, { eventId: evDecline.id, memberId: p.uninvited.id }),
+    ).toMatchObject({ ok: true, rsvp: { status: "declined" } });
+    expect((await api(p.uninvited, "GET", `/events/${evDecline.id}`)).status).toBe(403);
+
+    // 2. organizerRemoveMember (pre-close and post-close) revokes singleEventAccess.
+    const evRemovePre = await makeResEvent("Single Event Remove Pre");
+    await organizerAddMember(t.db, clock, prepaid, {
+      eventId: evRemovePre.id,
+      actor: adminActor,
+      memberId: p.uninvited.id,
+      singleEventAccess: true,
+    });
+    expect((await api(p.uninvited, "GET", `/events/${evRemovePre.id}`)).status).toBe(200);
+    const remPre = await organizerRemoveMember(t.db, clock, {
+      eventId: evRemovePre.id,
+      actor: adminActor,
+      memberId: p.uninvited.id,
+    });
+    expect(remPre.ok).toBe(true);
+    expect((await api(p.uninvited, "GET", `/events/${evRemovePre.id}`)).status).toBe(403);
+
+    const evRemovePost = await makeResEvent("Single Event Remove Post", 20, -1);
+    await closeEvent(t.db, clock, evRemovePost.id);
+    await organizerAddMember(t.db, clock, prepaid, {
+      eventId: evRemovePost.id,
+      actor: adminActor,
+      memberId: p.uninvited.id,
+      singleEventAccess: true,
+    });
+    expect((await api(p.uninvited, "GET", `/events/${evRemovePost.id}`)).status).toBe(200);
+    const remPost = await organizerRemoveMember(t.db, clock, {
+      eventId: evRemovePost.id,
+      actor: adminActor,
+      memberId: p.uninvited.id,
+    });
+    expect(remPost.ok).toBe(true);
+    expect((await api(p.uninvited, "GET", `/events/${evRemovePost.id}`)).status).toBe(403);
+
+    // 3. cancelEvent revokes singleEventAccess.
+    const evCancel = await makeResEvent("Single Event Cancel");
+    await organizerAddMember(t.db, clock, prepaid, {
+      eventId: evCancel.id,
+      actor: adminActor,
+      memberId: p.uninvited.id,
+      singleEventAccess: true,
+    });
+    expect((await api(p.uninvited, "GET", `/events/${evCancel.id}`)).status).toBe(200);
+    const cancelRes = await cancelEvent(t.db, clock, {
+      eventId: evCancel.id,
+      actor: adminActor,
+      publishOg: og,
+    });
+    expect(cancelRes.ok).toBe(true);
+    expect((await api(p.uninvited, "GET", `/events/${evCancel.id}`)).status).toBe(403);
   });
 });

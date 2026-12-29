@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type SyntheticEvent } from "react";
+import { useEffect, useId, useMemo, useState, type SyntheticEvent } from "react";
 
 import { apiFetch, newIdempotencyKey } from "../../../api/client";
 import { BottomSheet, Button, EmptyState, Skeleton, StatusChip } from "../../../components/ui";
@@ -54,6 +54,7 @@ export function AssignPassSheet({ member, members, onClose, onAssigned }: Assign
   const [busy, setBusy] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const formId = useId();
 
   const selectedMemberName = useMemo(() => {
     if (member) return member.displayName;
@@ -116,11 +117,32 @@ export function AssignPassSheet({ member, members, onClose, onAssigned }: Assign
     }
   }
 
-  const title = member ? `Assign pass to ${member.displayName}` : "Assign pass";
+  const title = member ? `Assign Pass to ${member.displayName}` : "Assign Pass";
 
   return (
-    <BottomSheet open title={title} onClose={onClose}>
-      <form className="bcq-form" noValidate onSubmit={(e) => void submit(e)}>
+    <BottomSheet
+      open
+      title={title}
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+      footer={
+        <div className="bcq-club-fees-sheet-footer">
+          <Button
+            type="submit"
+            form={formId}
+            disabled={busy || !selectedMemberId || offersState.kind !== "ready" || !selectedOffer}
+          >
+            {busy
+              ? "Assigning..."
+              : selectedOffer
+                ? `Assign Pass (${String(selectedOffer.priceSek)} kr)`
+                : "Assign Pass"}
+          </Button>
+        </div>
+      }
+    >
+      <form id={formId} className="bcq-form" noValidate onSubmit={(e) => void submit(e)}>
         {!member ? (
           <div className="bcq-field">
             <label className="bcq-field__label" htmlFor="assign-pass-member">
@@ -184,9 +206,9 @@ export function AssignPassSheet({ member, members, onClose, onAssigned }: Assign
                 const selectable = isOfferSelectable(offer);
                 const selected = selectedSeriesId === offer.seriesId && selectable;
                 const statusLabel = offer.alreadyOwned
-                  ? "Already holds pass"
+                  ? "Already Holds Pass"
                   : offer.seatsRemaining <= 0
-                    ? "Sold out"
+                    ? "Sold Out"
                     : null;
                 const rowClass = [
                   "bcq-pass-option",
@@ -265,17 +287,6 @@ export function AssignPassSheet({ member, members, onClose, onAssigned }: Assign
             {submitError}
           </p>
         ) : null}
-
-        <Button
-          type="submit"
-          disabled={busy || !selectedMemberId || offersState.kind !== "ready" || !selectedOffer}
-        >
-          {busy
-            ? "Assigning..."
-            : selectedOffer
-              ? `Assign Pass (${String(selectedOffer.priceSek)} kr)`
-              : "Assign Pass"}
-        </Button>
       </form>
     </BottomSheet>
   );

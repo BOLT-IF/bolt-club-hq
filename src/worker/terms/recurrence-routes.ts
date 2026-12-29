@@ -14,7 +14,7 @@ import { audit } from "../core/audit";
 
 import { flagsFromEnv } from "../config/flags";
 import type { Db, Tx } from "../core/db/client";
-import { requireGuard } from "../core/permissions";
+import { canManageSeriesInTx, requireGuard } from "../core/permissions";
 import { eventsDeps } from "../events/deps";
 import { createEvent, type EventRow } from "../events/model";
 import { eventOgKey, ogSnapshot } from "../events/rules";
@@ -390,6 +390,7 @@ export default new Hono<AppEnv>()
       const out = await db.transaction(async (tx): Promise<Out<UpdatedOut>> => {
         const found = await loadSeries(tx, seriesId, true);
         if (!found) return fail(404, "not_found");
+        if (!(await canManageSeriesInTx(tx, actor, seriesId))) return fail(403, "forbidden");
         const { series: s, term: t } = found;
         let [row] = await tx
           .select()

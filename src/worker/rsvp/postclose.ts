@@ -673,7 +673,7 @@ export async function lateCancelRsvp(
     enforceAccess?: boolean;
   },
 ): Promise<PostCloseResult> {
-  if (input.enforceAccess === true) {
+  if (input.enforceAccess !== false) {
     const [peek] = await db.select().from(event).where(eq(event.id, input.eventId));
     if (!peek || (await isEventInDraftTerm(db, peek))) return { ok: false, error: "not_found" };
     if (!(await canMemberAccessEvent(db, input.memberId, peek))) {
@@ -691,7 +691,7 @@ export async function lateCancelRsvp(
       const replayed = await replayBookingAction(tx, input.bookingAction);
       if (replayed) return replayed;
     }
-    if (input.enforceAccess === true && !(await canBookSeat(tx, e, input.memberId))) {
+    if (input.enforceAccess !== false && !(await canBookSeat(tx, e, input.memberId))) {
       return { ok: false, error: "not_eligible" } as const;
     }
     if (isV2 && input.bookingAction && !input.action) {

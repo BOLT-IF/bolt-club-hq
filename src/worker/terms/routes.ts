@@ -19,7 +19,7 @@ import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
 import type { Db, Tx } from "../core/db/client";
 import { idempotent } from "../core/idempotency";
-import { requireActor, requireGuard } from "../core/permissions";
+import { canManageSeriesInTx, requireActor, requireGuard } from "../core/permissions";
 import { ACTIVE_BOOKING_STATUSES } from "../events/audience";
 import { randomSlug } from "../events/slugs";
 import { markDue } from "../scheduler/schedule";
@@ -135,7 +135,9 @@ async function loadSeriesInvitationsView(q: Q, clock: Clock, seriesId: string) {
       .select({ memberId: member.id, displayName: member.displayName })
       .from(pass)
       .innerJoin(member, eq(member.id, pass.memberId))
-      .where(and(eq(pass.seriesId, seriesId), eq(pass.status, "active")))
+      .where(
+        and(eq(pass.seriesId, seriesId), eq(pass.status, "active"), eq(member.status, "active")),
+      )
       .orderBy(asc(member.displayName)),
     q
       .select({ memberId: rsvp.memberId })
@@ -529,9 +531,13 @@ export default new Hono<AppEnv>()
     const where =
       actor.role === "admin"
         ? undefined
-        : actor.seriesIds.length > 0
-          ? inArray(series.id, actor.seriesIds)
-          : sql`false`;
+        : inArray(
+            series.id,
+            c.var.db
+              .select({ seriesId: seriesCaptain.seriesId })
+              .from(seriesCaptain)
+              .where(eq(seriesCaptain.memberId, actor.id)),
+          );
     const rows = await c.var.db
       .select({
         series,
@@ -711,6 +717,7 @@ export default new Hono<AppEnv>()
       const out = await db.transaction(async (tx) => {
         const [sRow] = await tx.select().from(series).where(eq(series.id, id)).for("update");
         if (!sRow) return fail(404, "not_found");
+        if (!(await canManageSeriesInTx(tx, actor, id))) return fail(403, "forbidden");
         const [parent] = await tx.select().from(term).where(eq(term.id, sRow.termId));
         if (parent?.status === "closed") return fail(409, "term_closed");
 
@@ -758,18 +765,20 @@ export default new Hono<AppEnv>()
           removed = deleted.map((r) => r.memberId).sort();
         }
 
-        await audit(
-          tx,
-          clock,
-          {
-            actorId: actor.id,
-            action: "series.invitations_update",
-            entity: "series",
-            entityId: id,
-            after: { added, removed },
-          },
-          crypto.randomUUID(),
-        );
+        if (added.length > 0 || removed.length > 0) {
+          await audit(
+            tx,
+            clock,
+            {
+              actorId: actor.id,
+              action: "series.invitations_update",
+              entity: "series",
+              entityId: id,
+              after: { added, removed },
+            },
+            crypto.randomUUID(),
+          );
+        }
 
         const view = await loadSeriesInvitationsView(tx, clock, id);
         if (!view) return fail(404, "not_found");
@@ -800,6 +809,7 @@ export default new Hono<AppEnv>()
       const out = await db.transaction(async (tx) => {
         const [row] = await tx.select().from(series).where(eq(series.id, id)).for("update");
         if (!row) return fail(404, "not_found");
+        if (!(await canManageSeriesInTx(tx, actor, id))) return fail(403, "forbidden");
         const [parent] = await tx.select().from(term).where(eq(term.id, row.termId));
         if (parent?.status === "closed") return fail(409, "term_closed");
 

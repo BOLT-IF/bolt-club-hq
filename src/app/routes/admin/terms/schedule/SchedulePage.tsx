@@ -12,7 +12,16 @@ import {
 import { cx } from "../../../../lib/cx";
 import { useBackTarget } from "../../../../shell/AppShell";
 import { useRouteParams } from "../../../registry";
-import { AreaGate, Loaded, TextField, WEEKDAYS, errorMessage, toWhole, useLoad } from "../shared";
+import {
+  AreaGate,
+  CheckMarkIcon,
+  Loaded,
+  TextField,
+  WEEKDAYS,
+  errorMessage,
+  toWhole,
+  useLoad,
+} from "../shared";
 import "../terms.css";
 
 /** Club time zone (PLAN A1). Display only; the server does all date maths. */
@@ -36,24 +45,6 @@ function LockIcon() {
     >
       <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
       <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-    </svg>
-  );
-}
-
-function CheckMarkIcon() {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M20 6 9 17l-5-5" />
     </svg>
   );
 }
@@ -196,7 +187,11 @@ function ScheduleBody({
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [batchOpen, setBatchOpen] = useState(false);
 
-  useBackTarget({ label: series.name, fallback: `/admin/terms/series/${series.id}` });
+  useBackTarget(
+    canEditAdminFields
+      ? { label: series.name, fallback: `/admin/terms/series/${series.id}` }
+      : { label: "My Series", fallback: "/my-series" },
+  );
 
   const hasSkipChanges = !setsEqual(skip, series.skipDates);
   const scheduledEvents = occurrences.flatMap((o) =>

@@ -60,14 +60,14 @@ export interface StoredBookingSnapshot {
   readonly chargedSek?: number;
 }
 
-// Pass issuance and revocation lock the series for update. Share that lock
-// before taking the event lock so coverage cannot change between quote and charge.
+// Pass issuance, revocation, and captain changes lock the series for update. Share that
+// lock before taking the event lock so coverage and captaincy stay consistent in tx.
 export async function lockBookingEvent(tx: Tx, eventId: string) {
   await tx
     .select({ id: series.id })
     .from(series)
     .innerJoin(event, eq(event.seriesId, series.id))
-    .where(and(eq(event.id, eventId), eq(event.bookingPolicy, "v2")))
+    .where(eq(event.id, eventId))
     .for("share", { of: series });
   const [locked] = await tx.select().from(event).where(eq(event.id, eventId)).for("update");
   return locked;

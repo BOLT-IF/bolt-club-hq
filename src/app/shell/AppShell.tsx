@@ -14,6 +14,7 @@ export interface AppShellProps {
   readonly children: ReactNode;
   readonly badges?: Readonly<Record<string, number>>;
   readonly isAdmin?: boolean;
+  readonly isCaptain?: boolean;
   readonly isSignedIn?: boolean;
 }
 
@@ -54,12 +55,18 @@ export function useBackTarget(
 const ROOT_NAV_PATHS = new Set(PRIMARY_NAV.flatMap((item) => ("path" in item ? [item.path] : [])));
 
 /** Determine contextual Back label and fallback target for the top bar. */
-function backTargetFor(path: string): { readonly label: string; readonly fallback: string } {
+function backTargetFor(
+  path: string,
+  isAdmin = false,
+): { readonly label: string; readonly fallback: string } {
   if (path.startsWith("/events/")) {
     return { label: "Events", fallback: "/events" };
   }
   if (/^\/admin\/[^/]+$/.test(path)) {
     return { label: "Admin", fallback: "/admin" };
+  }
+  if (!isAdmin && path.startsWith("/admin/terms/series/")) {
+    return { label: "My Series", fallback: "/my-series" };
   }
   if (/^\/admin\/terms\/series\/[^/]+\/schedule$/.test(path)) {
     return { label: "Series", fallback: "/admin/terms" };
@@ -91,13 +98,14 @@ export function AppShell({
   children,
   badges = {},
   isAdmin = false,
+  isCaptain = false,
   isSignedIn = false,
 }: AppShellProps) {
   const [moreOpen, setMoreOpen] = useState(false);
   const [override, setOverride] = useState<BackOverride | null>(null);
   const outdated = useClientOutdated();
   const showBack = !ROOT_NAV_PATHS.has(path);
-  const defaultTarget = backTargetFor(path);
+  const defaultTarget = backTargetFor(path, isAdmin);
   const backTarget =
     override && override.path === path
       ? { label: override.label, fallback: override.fallback }
@@ -176,6 +184,7 @@ export function AppShell({
         <MoreSheet
           open={moreOpen}
           isAdmin={isAdmin}
+          isCaptain={isCaptain}
           isSignedIn={isSignedIn}
           onClose={() => {
             setMoreOpen(false);

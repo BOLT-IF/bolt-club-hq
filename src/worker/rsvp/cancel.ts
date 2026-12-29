@@ -21,7 +21,11 @@ export const realRsvpCancel: RsvpCancelPort = {
       .from(rsvp)
       .where(and(eq(rsvp.memberId, input.memberId), inArray(rsvp.status, [...ACTIVE])));
     for (const { eventId } of remaining) {
-      await lateCancelRsvp(input.db, input.clock, { eventId, memberId: input.memberId });
+      await lateCancelRsvp(input.db, input.clock, {
+        eventId,
+        memberId: input.memberId,
+        enforceAccess: false,
+      });
     }
   },
 };

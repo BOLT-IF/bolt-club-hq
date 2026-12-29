@@ -538,4 +538,75 @@ describe("attendance marking (S8.1)", () => {
     });
     expect(await t.db.select().from(notification)).toHaveLength(0);
   });
+
+  it("returns 404 on draft-term events for GET and PUT attendance", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const captain = await makeMember(t.db);
+    await t.db.insert(term).values({
+      id: "trm_draft_att",
+      name: "Draft Term",
+      startsOn: "2027-07-01",
+      endsOn: "2027-12-01",
+      status: "draft",
+    });
+    await t.db.insert(series).values({
+      id: "ser_draft_att",
+      termId: "trm_draft_att",
+      name: "Draft Thu",
+      format: "Mixed Doubles",
+      weekday: 4,
+      startTime: "18:00",
+      durationMin: 90,
+      capacity: 12,
+      passPrice: 500,
+      adhocFee: 100,
+      passCap: 10,
+      maxGuestsDefault: 1,
+      rsvpCloseOffsetMin: 360,
+      shareSlug: "draft-att",
+    });
+    await t.db.insert(seriesCaptain).values({ seriesId: "ser_draft_att", memberId: captain.id });
+    const [draftEvt] = await t.db
+      .insert(event)
+      .values({
+        id: "evt_draft_att",
+        seriesId: "ser_draft_att",
+        kind: "series",
+        createdBy: admin.id,
+        title: "Draft Thu #1",
+        format: "Mixed Doubles",
+        startsAt: STARTS_AT,
+        endsAt: ENDS_AT,
+        location: "Hall X",
+        capacity: 12,
+        adhocFee: 100,
+        maxGuestsPerMember: 1,
+        rsvpCloseAt: RSVP_CLOSE_AT,
+        allocationMode: "tiered",
+        status: "scheduled",
+        shareSlug: "draft-att-1",
+      })
+      .returning();
+
+    expect(
+      (await send("GET", `/events/${draftEvt!.id}/attendance`, admin.clerkUserId)).status,
+    ).toBe(404);
+    expect(
+      (await send("GET", `/events/${draftEvt!.id}/attendance`, captain.clerkUserId)).status,
+    ).toBe(404);
+    expect(
+      (
+        await send("PUT", `/events/${draftEvt!.id}/attendance`, admin.clerkUserId, {
+          body: { rsvps: [], guests: [] },
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await send("PUT", `/events/${draftEvt!.id}/attendance`, captain.clerkUserId, {
+          body: { rsvps: [], guests: [] },
+        })
+      ).status,
+    ).toBe(404);
+  });
 });

@@ -17,7 +17,11 @@ import { FixedClock } from "../core/clock";
 import { configureRequestDeps } from "../core/context";
 import { TEST_IDENTITY_HEADER } from "../core/test-identity";
 import { NEXT_DUE_KEY } from "../scheduler/schedule";
-import { createTestDatabase, type TestDatabase } from "../test-support/database";
+import {
+  createTestDatabase,
+  waitForBlockedTransaction,
+  type TestDatabase,
+} from "../test-support/database";
 import { makeMember } from "../test-support/factories";
 import routes from "./routes";
 
@@ -970,6 +974,117 @@ describe("terms, series, captains, clone (S3.1)", () => {
       expect(JSON.parse(cloneAudit?.after ?? "{}")).toMatchObject({
         clonedInvitationsCount: 1,
       });
+    });
+
+    it("excludes inactive pass holders from automaticAccess.passHolders and skips audit on no-op PATCH /series/:id/invitations", async () => {
+      const inactiveHolder = await makeMember(t.db, {
+        status: "inactive",
+        displayName: "Inactive Holder",
+      });
+      const activeHolder = await makeMember(t.db, {
+        status: "active",
+        displayName: "Active Holder",
+      });
+      await seedTerm("t1", "active");
+      await seedSeries("s1", "t1", { accessMode: "restricted", maxGuestsDefault: 0 });
+      await t.db.insert(seriesInvitedMember).values({
+        seriesId: "s1",
+        memberId: plain.id,
+        invitedBy: admin.id,
+      });
+      await t.db.insert(pass).values([
+        {
+          id: "p_inact_holder",
+          memberId: inactiveHolder.id,
+          seriesId: "s1",
+          priceCharged: 1800,
+          eventsCovered: 10,
+          status: "active",
+        },
+        {
+          id: "p_act_holder",
+          memberId: activeHolder.id,
+          seriesId: "s1",
+          priceCharged: 1800,
+          eventsCovered: 10,
+          status: "active",
+        },
+      ]);
+
+      const viewRes = await call(admin, "GET", "/series/s1/invitations");
+      expect(viewRes.status).toBe(200);
+      expect(viewRes.body.automaticAccess.passHolders).toEqual([
+        { memberId: activeHolder.id, displayName: "Active Holder", alsoInvited: false },
+      ]);
+
+      // No-op add (already invited) and no-op remove (not invited) write zero audit rows.
+      const beforeAudits = await t.db
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.action, "series.invitations_update"));
+      expect(beforeAudits).toHaveLength(0);
+
+      const noopAdd = await call(admin, "PATCH", "/series/s1/invitations", { add: [plain.id] });
+      expect(noopAdd.status).toBe(200);
+      const noopRemove = await call(admin, "PATCH", "/series/s1/invitations", {
+        remove: [activeHolder.id],
+      });
+      expect(noopRemove.status).toBe(200);
+
+      const afterAudits = await t.db
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.action, "series.invitations_update"));
+      expect(afterAudits).toHaveLength(0);
+    });
+
+    it("rejects removed captain even with stale actor.seriesIds and serializes concurrent PUT /series/:id/captains race", async () => {
+      await seedTerm("t1", "active");
+      await seedSeries("s1", "t1", { accessMode: "restricted", maxGuestsDefault: 0 });
+      await seedEvent("s1", "e1", 12, "scheduled");
+      await t.db.insert(seriesCaptain).values({ seriesId: "s1", memberId: captain.id });
+
+      // Remove captain in DB while forcing stale actor.seriesIds: ["s1"] from memberLookup.
+      await t.db.delete(seriesCaptain).where(eq(seriesCaptain.seriesId, "s1"));
+      configureRequestDeps({
+        db: () => Promise.resolve(t.db),
+        clock: new FixedClock("2027-01-04T09:00:00Z"),
+        currentMember: () => ({
+          currentMember: () =>
+            Promise.resolve({
+              id: captain.id,
+              role: "member",
+              status: "active",
+              seriesIds: ["s1"],
+            }),
+        }),
+      });
+
+      expect(
+        (await call(captain, "PATCH", "/series/s1/invitations", { add: [plain.id] })).status,
+      ).toBe(403);
+      expect((await call(captain, "PATCH", "/series/s1", { location: "Stale" })).status).toBe(403);
+      expect(
+        (await call(captain, "PATCH", "/series/s1/occurrences/e1", { location: "Stale" })).status,
+      ).toBe(403);
+      expect(await t.db.select().from(seriesInvitedMember)).toHaveLength(0);
+
+      // Re-add captain and run a real concurrent PUT /series/:id/captains removal race.
+      await t.db.insert(seriesCaptain).values({ seriesId: "s1", memberId: captain.id });
+      let captainPatchPromise!: ReturnType<typeof call>;
+      await t.db.transaction(async (tx) => {
+        // Hold series FOR UPDATE (as PUT /series/:id/captains does) and delete captain row.
+        await tx.select({ id: series.id }).from(series).where(eq(series.id, "s1")).for("update");
+        await tx.delete(seriesCaptain).where(eq(seriesCaptain.seriesId, "s1"));
+
+        captainPatchPromise = call(captain, "PATCH", "/series/s1/invitations", {
+          add: [plain.id],
+        });
+        await waitForBlockedTransaction(tx);
+      });
+      const patchResult = await captainPatchPromise;
+      expect(patchResult.status).toBe(403);
+      expect(await t.db.select().from(seriesInvitedMember)).toHaveLength(0);
     });
   });
 });

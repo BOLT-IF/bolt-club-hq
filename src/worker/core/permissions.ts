@@ -1,7 +1,33 @@
+import { and, eq } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 
+import { member, seriesCaptain } from "../../../db/schema";
 import type { AppEnv } from "../types";
+import type { Db, Tx } from "./db/client";
 import type { CurrentMember } from "./ports";
+
+/** Live DB-backed series management check: active admin or active series captain in `tx`. */
+export async function canManageSeriesInTx(
+  db: Db | Tx,
+  actor: CurrentMember | null,
+  seriesId: string,
+): Promise<boolean> {
+  if (!actor || actor.status !== "active") return false;
+  if (actor.role === "admin") return true;
+  const [hit] = await db
+    .select({ memberId: seriesCaptain.memberId })
+    .from(seriesCaptain)
+    .innerJoin(member, eq(member.id, seriesCaptain.memberId))
+    .where(
+      and(
+        eq(seriesCaptain.seriesId, seriesId),
+        eq(seriesCaptain.memberId, actor.id),
+        eq(member.status, "active"),
+      ),
+    )
+    .limit(1);
+  return hit !== undefined;
+}
 
 /** Reads the verified actor set by `requireGuard(...)`. Throws if called on an unguarded route. */
 export function requireActor(c: Context<AppEnv>): CurrentMember {
@@ -42,7 +68,7 @@ export function requireGuard(kind: GuardKind, options: GuardOptions = {}): Middl
     if (!statusOk) return c.json({ error: "forbidden" }, 403);
 
     const isAdmin = actor.role === "admin";
-    const allowed = (() => {
+    const allowed = await (async () => {
       switch (kind) {
         case "member":
           return true;
@@ -53,7 +79,10 @@ export function requireGuard(kind: GuardKind, options: GuardOptions = {}): Middl
         case "captain-of-series": {
           if (isAdmin) return true;
           const seriesId = options.seriesIdOf?.(c);
-          return seriesId !== undefined && actor.seriesIds.includes(seriesId);
+          if (seriesId === undefined) return false;
+          const db = c.get("db" as never) as Db | undefined;
+          if (db) return canManageSeriesInTx(db, actor, seriesId);
+          return actor.seriesIds.includes(seriesId);
         }
       }
     })();

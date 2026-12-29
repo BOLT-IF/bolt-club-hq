@@ -8,7 +8,7 @@ import {
   type AddMemberPreview,
   type EventAttendeeView,
 } from "../rsvp/api";
-import { BottomSheet, Button, StatusChip } from "../ui";
+import { BottomSheet, Button, SearchIcon, StatusChip } from "../ui";
 import "./roster.css";
 
 interface MemberOption {
@@ -25,25 +25,6 @@ export interface AddMemberSheetProps {
   readonly capacity: number;
   readonly onClose: () => void;
   readonly onAdded?: (displayName: string) => void;
-}
-
-function SearchIcon() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <circle cx="11" cy="11" r="8" />
-      <path d="m21 21-4.3-4.3" />
-    </svg>
-  );
 }
 
 function PlusIcon() {
@@ -307,7 +288,14 @@ export function AddMemberSheet({
   ) : undefined;
 
   return (
-    <BottomSheet open={open} title="Add Member" onClose={onClose} footer={footer}>
+    <BottomSheet
+      open={open}
+      title="Add Member"
+      onClose={() => {
+        if (!addingId && !previewingId) onClose();
+      }}
+      footer={footer}
+    >
       <div className="bcq-add-sheet">
         {preview ? (
           <div className="bcq-roster-preview">
@@ -354,7 +342,7 @@ export function AddMemberSheet({
 
             {preview.singleEventAccess ? (
               <div className="bcq-roster-card bcq-roster-card--amber" role="status">
-                <p className="bcq-roster-card__title">Single-Event Access</p>
+                <p className="bcq-roster-card__title">This Event Only</p>
                 <p className="bcq-rsvp__hint">
                   Not on Invited Players — grants access to this date only, not other dates or
                   season passes.
@@ -419,7 +407,7 @@ export function AddMemberSheet({
           <>
             <div className="bcq-add-sheet__search">
               <span className="bcq-add-sheet__search-icon">
-                <SearchIcon />
+                <SearchIcon size={16} />
               </span>
               <input
                 type="search"

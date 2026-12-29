@@ -19,8 +19,10 @@ import { SeriesFormSheet } from "./SeriesForm";
 import {
   AreaGate,
   CalendarIcon,
+  CheckMarkIcon,
   FORMAT_LABEL,
   Loaded,
+  SearchIcon,
   WEEKDAYS,
   errorMessage,
   useLoad,
@@ -39,43 +41,6 @@ interface BlockedCap {
   readonly passesSold: number;
 }
 
-function SearchIcon() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <circle cx="11" cy="11" r="8" />
-      <path d="m21 21-4.3-4.3" />
-    </svg>
-  );
-}
-
-function CheckMarkIcon() {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M20 6 9 17l-5-5" />
-    </svg>
-  );
-}
-
 export function SeriesPage() {
   return (
     <AreaGate>
@@ -88,7 +53,6 @@ function SeriesDetail() {
   const { id = "" } = useRouteParams();
   const path = `/series/${encodeURIComponent(id)}`;
   const load = useLoad<{ series: SeriesRow }>(path);
-  const candidates = useLoad<{ members: MemberCandidate[] }>("/series/captain-candidates");
   const toast = useToast();
   const [termName, setTermName] = useState<string | null>(null);
   const [editOpen, setEditOpen] = useState(false);
@@ -99,6 +63,9 @@ function SeriesDetail() {
   const loadedSeries = load.data?.series ?? null;
   const termId = loadedSeries?.termId ?? null;
   const canEditAdminFields = loadedSeries?.canEditAdminFields ?? true;
+  const candidates = useLoad<{ members: MemberCandidate[] }>(
+    loadedSeries && canEditAdminFields ? "/series/captain-candidates" : null,
+  );
 
   useEffect(() => {
     if (!termId || !canEditAdminFields) return;
@@ -121,7 +88,9 @@ function SeriesDetail() {
 
   useBackTarget(
     loadedSeries
-      ? { label: termName ?? "Term", fallback: `/admin/terms/${loadedSeries.termId}` }
+      ? canEditAdminFields
+        ? { label: termName ?? "Term", fallback: `/admin/terms/${loadedSeries.termId}` }
+        : { label: "My Series", fallback: "/my-series" }
       : null,
   );
 
@@ -441,6 +410,7 @@ function SeriesDetail() {
                 }
                 confirmLabel={busy ? "Saving…" : "Save Anyway"}
                 destructive
+                disabled={busy}
                 onConfirm={() => {
                   if (blocked && !busy) {
                     void save({ ...blocked.changes, overrideCapBelowSold: true }).catch(
@@ -561,7 +531,7 @@ function MemberPickerCard({
         <div className="bcq-form">
           <div className="bcq-search">
             <span className="bcq-search__icon" aria-hidden="true">
-              <SearchIcon />
+              <SearchIcon size={16} />
             </span>
             <input
               type="search"

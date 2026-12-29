@@ -1,3 +1,5 @@
+import type { Db, Tx } from "../core/db/client";
+import { canManageSeriesInTx } from "../core/permissions";
 import type { CurrentMember } from "../core/ports";
 
 export type EventStatus = "scheduled" | "closed" | "cancelled" | "completed";
@@ -28,6 +30,26 @@ export function canManageEvent(
   if (actor.role === "admin") return true;
   if (e.kind !== "series" && e.createdBy === actor.id) return true;
   return e.seriesId !== null && actor.seriesIds.includes(e.seriesId);
+}
+
+/**
+ * Live DB-backed event management check for mutations and routes.
+ * Never trusts stale `actor.seriesIds`: verifies active `series_captain` membership in `tx`.
+ */
+export async function canManageEventInTx(
+  db: Db | Tx,
+  actor: CurrentMember | null,
+  e: {
+    kind: "series" | "member_oneoff" | "admin_oneoff";
+    seriesId: string | null;
+    createdBy: string;
+  },
+): Promise<boolean> {
+  if (!actor || actor.status !== "active") return false;
+  if (actor.role === "admin") return true;
+  if (e.kind !== "series" && e.createdBy === actor.id) return true;
+  if (e.seriesId === null) return false;
+  return canManageSeriesInTx(db, actor, e.seriesId);
 }
 
 /** A3: approved (active) members see attendee names; pending members and visitors do not. */

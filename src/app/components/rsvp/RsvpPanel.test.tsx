@@ -84,6 +84,8 @@ function stub(
 afterEach(() => {
   cleanup();
   configureApiClient({});
+  window.sessionStorage.clear();
+  window.history.replaceState(null, "", "/");
 });
 
 describe("RsvpPanel (S4.2)", () => {
@@ -1244,15 +1246,34 @@ describe("RsvpPanel — S14.4 authoritative v2 booking card", () => {
       />,
     );
     fireEvent.click(await screen.findByRole("button", { name: /Cancel/i }));
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await screen.findByRole("dialog", { name: "Cancel RSVP?" });
     expect(within(dialog).getByText(/removes your last access/i)).toBeTruthy();
     expect(within(dialog).getByText(/History/i)).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Keep RSVP" })).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Confirm Cancel" }));
 
     await waitFor(() => {
       expect(window.location.pathname).toBe("/events");
     });
     expect(window.sessionStorage.getItem("bcq:events-notice")).toContain("invite-only");
+
+    cleanup();
+    window.sessionStorage.clear();
+    window.history.pushState({}, "", "/events/k3f9xq2m");
+    stub(view({ status: "requested" }));
+    render(
+      <RsvpPanel
+        event={event({ bookingPolicy: "v2", seriesAccessMode: "restricted" })}
+        viewer={{ canManage: false, canSeeAttendees: true, eventOnlyAccess: true }}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel Request" }));
+    const reqDialog = await screen.findByRole("dialog", { name: "Cancel Request?" });
+    expect(
+      within(reqDialog).getByText(/Cancelling your request will release your spot/i),
+    ).toBeTruthy();
+    expect(within(reqDialog).getByRole("button", { name: "Keep Request" })).toBeTruthy();
+    fireEvent.click(within(reqDialog).getByRole("button", { name: "Keep Request" }));
 
     cleanup();
     window.sessionStorage.clear();
@@ -1295,5 +1316,113 @@ describe("RsvpPanel — S14.4 authoritative v2 booking card", () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe("/events");
     });
+  });
+
+  it("U-B1: keeps event-only host on event page when removing a guest from waitlist", async () => {
+    window.history.replaceState(null, "", "/events/k3f9xq2m");
+    configureApiClient({
+      fetch: (_input, init) => {
+        if ((init?.method ?? "GET") === "GET") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify(
+                postClosePayload({
+                  rsvp: view({
+                    status: "confirmed",
+                    tier: 2,
+                    guests: [{ id: "g_1", name: "Alex", status: "waitlisted" }],
+                  }),
+                  freeSpots: 0,
+                  canDirectJoin: false,
+                }),
+              ),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ rsvp: view({ status: "confirmed", tier: 2, guests: [] }) }),
+            { status: 200 },
+          ),
+        );
+      },
+    });
+
+    render(
+      <RsvpPanel
+        event={v2Event({ seriesAccessMode: "restricted" })}
+        viewer={{ canManage: false, canSeeAttendees: true, eventOnlyAccess: true }}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Alex from waitlist" }));
+    expect(await screen.findByText("Alex left the waitlist.")).toBeTruthy();
+    expect(window.location.pathname).toBe("/events/k3f9xq2m");
+    expect(window.sessionStorage.getItem("bcq:events-notice")).toBeNull();
+  });
+
+  it("U-B2: redirects to /events with revoked notice on 403 not_eligible across load and mutation regardless of eventOnlyAccess", async () => {
+    // 1. Pre-close mutation returns 403 not_eligible (e.g. invitation revoked mid-view)
+    window.history.replaceState(null, "", "/events/k3f9xq2m");
+    stub(null, () => ({ status: 403, body: { error: "not_eligible" } }));
+    render(<RsvpPanel event={event({ seriesAccessMode: "restricted" })} viewer={viewer} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Going" }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/events");
+    });
+    const readNotice = () =>
+      JSON.parse(window.sessionStorage.getItem("bcq:events-notice") ?? "{}") as {
+        reason?: string;
+        message?: string;
+      };
+    const preNotice = readNotice();
+    expect(preNotice.reason).toBe("revoked");
+    expect(preNotice.message).toContain("You no longer have access");
+    cleanup();
+    window.sessionStorage.clear();
+
+    // 2. Post-close mutation returns 403 not_eligible
+    window.history.replaceState(null, "", "/events/k3f9xq2m");
+    configureApiClient({
+      fetch: (_input, init) => {
+        if ((init?.method ?? "GET") === "GET") {
+          return Promise.resolve(
+            new Response(JSON.stringify(postClosePayload({ rsvp: null })), { status: 200 }),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ error: "not_eligible" }), { status: 403 }),
+        );
+      },
+    });
+    render(<RsvpPanel event={v2Event({ seriesAccessMode: "restricted" })} viewer={viewer} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Join" }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/events");
+    });
+    expect(readNotice().reason).toBe("revoked");
+    cleanup();
+    window.sessionStorage.clear();
+
+    // 3. Initial load returns 403 not_eligible (pre_close and post_close)
+    window.history.replaceState(null, "", "/events/k3f9xq2m");
+    configureApiClient({
+      fetch: () =>
+        Promise.resolve(new Response(JSON.stringify({ error: "not_eligible" }), { status: 403 })),
+    });
+    render(<RsvpPanel event={event({ seriesAccessMode: "restricted" })} viewer={viewer} />);
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/events");
+    });
+    expect(readNotice().reason).toBe("revoked");
+    cleanup();
+    window.sessionStorage.clear();
+
+    window.history.replaceState(null, "", "/events/k3f9xq2m");
+    render(<RsvpPanel event={v2Event({ seriesAccessMode: "restricted" })} viewer={viewer} />);
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/events");
+    });
+    expect(readNotice().reason).toBe("revoked");
   });
 });

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 
 import { BottomSheet, Button } from "../../../components/ui";
 import { cx } from "../../../lib/cx";
@@ -142,6 +142,8 @@ export function SeriesFormSheet({
   readonly onClose: () => void;
 }) {
   const formRef = useRef<HTMLFormElement>(null);
+  const openModeRef = useRef<HTMLButtonElement>(null);
+  const restrictedModeRef = useRef<HTMLButtonElement>(null);
   const base = initial ? fromSeries(initial) : EMPTY;
   const [form, setForm] = useState<FormState>(base);
   const [guestsTouched, setGuestsTouched] = useState(false);
@@ -162,6 +164,21 @@ export function SeriesFormSheet({
         ? { maxGuestsDefault: nextMode === "restricted" ? "0" : "1" }
         : {}),
     }));
+  };
+
+  const onAccessModeKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (
+      event.key !== "ArrowLeft" &&
+      event.key !== "ArrowRight" &&
+      event.key !== "ArrowUp" &&
+      event.key !== "ArrowDown"
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const nextMode: SeriesAccessMode = form.accessMode === "open" ? "restricted" : "open";
+    setAccessMode(nextMode);
+    (nextMode === "open" ? openModeRef : restrictedModeRef).current?.focus();
   };
 
   const guestLimits = initial?.upcomingGuestLimits;
@@ -259,24 +276,30 @@ export function SeriesFormSheet({
               aria-labelledby="series-access-mode-label"
             >
               <button
+                ref={openModeRef}
                 type="button"
                 role="radio"
                 aria-checked={form.accessMode === "open"}
+                tabIndex={form.accessMode === "open" ? 0 : -1}
                 className="bcq-terms-segmented__btn"
                 onClick={() => {
                   setAccessMode("open");
                 }}
+                onKeyDown={onAccessModeKeyDown}
               >
                 Open
               </button>
               <button
+                ref={restrictedModeRef}
                 type="button"
                 role="radio"
                 aria-checked={form.accessMode === "restricted"}
+                tabIndex={form.accessMode === "restricted" ? 0 : -1}
                 className="bcq-terms-segmented__btn"
                 onClick={() => {
                   setAccessMode("restricted");
                 }}
+                onKeyDown={onAccessModeKeyDown}
               >
                 Invite-Only
               </button>

@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNull, ne, sql } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
@@ -6,6 +6,7 @@ import {
   event,
   member,
   pass,
+  rsvp,
   series,
   seriesCaptain,
   seriesDiscountEligible,
@@ -14,10 +15,12 @@ import {
 } from "../../../db/schema";
 import { resolveTermMembershipPeriod } from "../../domain/club-fee";
 import { audit } from "../core/audit";
+import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
 import type { Db, Tx } from "../core/db/client";
 import { idempotent } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
+import { ACTIVE_BOOKING_STATUSES } from "../events/audience";
 import { randomSlug } from "../events/slugs";
 import { markDue } from "../scheduler/schedule";
 import type { AppEnv } from "../types";
@@ -27,6 +30,7 @@ import {
   CAPTAIN_EDITABLE_FIELDS,
   parseCaptainIds,
   parseClone,
+  parseInvitationPatch,
   parseMemberIds,
   parseSeriesCreate,
   parseSeriesPatch,
@@ -98,6 +102,116 @@ async function oneSeries(q: Q, id: string) {
   const [row] = await q.select().from(series).where(eq(series.id, id));
   if (!row) return null;
   return (await withCaptains(q, [row]))[0] ?? null;
+}
+
+async function loadSeriesInvitationsView(q: Q, clock: Clock, seriesId: string) {
+  const [seriesRow] = await q
+    .select({
+      id: series.id,
+      name: series.name,
+      termId: series.termId,
+      accessMode: series.accessMode,
+      termStatus: term.status,
+    })
+    .from(series)
+    .innerJoin(term, eq(term.id, series.termId))
+    .where(eq(series.id, seriesId))
+    .limit(1);
+  if (!seriesRow) return null;
+
+  const now = clock.now();
+  const [invitedRows, activePasses, upcomingRsvps, captainRows, activeMembers] = await Promise.all([
+    q
+      .select({
+        memberId: member.id,
+        displayName: member.displayName,
+        status: member.status,
+        createdAt: seriesInvitedMember.createdAt,
+      })
+      .from(seriesInvitedMember)
+      .innerJoin(member, eq(member.id, seriesInvitedMember.memberId))
+      .where(eq(seriesInvitedMember.seriesId, seriesId)),
+    q
+      .select({ memberId: member.id, displayName: member.displayName })
+      .from(pass)
+      .innerJoin(member, eq(member.id, pass.memberId))
+      .where(and(eq(pass.seriesId, seriesId), eq(pass.status, "active")))
+      .orderBy(asc(member.displayName)),
+    q
+      .select({ memberId: rsvp.memberId })
+      .from(rsvp)
+      .innerJoin(event, eq(event.id, rsvp.eventId))
+      .where(
+        and(
+          eq(event.seriesId, seriesId),
+          ne(event.status, "cancelled"),
+          gt(event.endsAt, now),
+          inArray(rsvp.status, [...ACTIVE_BOOKING_STATUSES]),
+        ),
+      ),
+    q
+      .select({ memberId: member.id, displayName: member.displayName })
+      .from(seriesCaptain)
+      .innerJoin(member, eq(member.id, seriesCaptain.memberId))
+      .where(and(eq(seriesCaptain.seriesId, seriesId), eq(member.status, "active")))
+      .orderBy(asc(member.displayName)),
+    q
+      .select({ id: member.id, displayName: member.displayName })
+      .from(member)
+      .where(eq(member.status, "active"))
+      .orderBy(asc(member.displayName)),
+  ]);
+
+  const passHolderIds = new Set(activePasses.map((p) => p.memberId));
+  const bookingCounts = new Map<string, number>();
+  for (const row of upcomingRsvps) {
+    bookingCounts.set(row.memberId, (bookingCounts.get(row.memberId) ?? 0) + 1);
+  }
+
+  const invited = invitedRows
+    .map((row) => ({
+      memberId: row.memberId,
+      displayName: row.displayName,
+      status: row.status,
+      createdAt: row.createdAt.toISOString(),
+      hasActivePass: passHolderIds.has(row.memberId),
+      upcomingBookingCount: bookingCounts.get(row.memberId) ?? 0,
+    }))
+    .sort((a, b) => {
+      const aActive = a.status === "active" ? 0 : 1;
+      const bActive = b.status === "active" ? 0 : 1;
+      if (aActive !== bActive) return aActive - bActive;
+      return a.displayName.localeCompare(b.displayName);
+    });
+
+  const invitedSet = new Set(invited.map((i) => i.memberId));
+  const seenPassHolders = new Set<string>();
+  const passHolders: Array<{ memberId: string; displayName: string; alsoInvited: boolean }> = [];
+  for (const p of activePasses) {
+    if (seenPassHolders.has(p.memberId)) continue;
+    seenPassHolders.add(p.memberId);
+    passHolders.push({
+      memberId: p.memberId,
+      displayName: p.displayName,
+      alsoInvited: invitedSet.has(p.memberId),
+    });
+  }
+
+  return {
+    series: {
+      id: seriesRow.id,
+      name: seriesRow.name,
+      termId: seriesRow.termId,
+      accessMode: seriesRow.accessMode,
+      isClosed: seriesRow.termStatus === "closed",
+    },
+    invited,
+    automaticAccess: {
+      passHolders,
+      captains: captainRows,
+    },
+    candidates: activeMembers.filter((m) => !invitedSet.has(m.id)),
+  };
 }
 
 /** A8: lowest capacity across the series' live events, else the series capacity. */
@@ -345,6 +459,49 @@ export default new Hono<AppEnv>()
         }));
         const inserted =
           copies.length > 0 ? await tx.insert(series).values(copies).returning() : [];
+        const clonedSeriesIdBySource = new Map<string, string>();
+        for (let i = 0; i < sourceSeries.length; i++) {
+          const src = sourceSeries[i];
+          const dst = inserted[i];
+          if (src && dst) clonedSeriesIdBySource.set(src.id, dst.id);
+        }
+        let clonedInvitationsCount = 0;
+        if (sourceSeries.length > 0) {
+          const activeInvitees = await tx
+            .select({
+              seriesId: seriesInvitedMember.seriesId,
+              memberId: seriesInvitedMember.memberId,
+            })
+            .from(seriesInvitedMember)
+            .innerJoin(member, eq(member.id, seriesInvitedMember.memberId))
+            .where(
+              and(
+                inArray(
+                  seriesInvitedMember.seriesId,
+                  sourceSeries.map((s) => s.id),
+                ),
+                eq(member.status, "active"),
+              ),
+            );
+          const cloneNow = clock.now();
+          const inviteValues = activeInvitees.flatMap((inv) => {
+            const targetSeriesId = clonedSeriesIdBySource.get(inv.seriesId);
+            return targetSeriesId
+              ? [
+                  {
+                    seriesId: targetSeriesId,
+                    memberId: inv.memberId,
+                    invitedBy: actor.id,
+                    createdAt: cloneNow,
+                  },
+                ]
+              : [];
+          });
+          if (inviteValues.length > 0) {
+            await tx.insert(seriesInvitedMember).values(inviteValues);
+            clonedInvitationsCount = inviteValues.length;
+          }
+        }
         await audit(
           tx,
           clock,
@@ -354,7 +511,7 @@ export default new Hono<AppEnv>()
             entity: "term",
             entityId: newId,
             before: { sourceTermId: sourceId },
-            after: { term: created, seriesCount: inserted.length },
+            after: { term: created, seriesCount: inserted.length, clonedInvitationsCount },
           },
           crypto.randomUUID(),
         );
@@ -376,11 +533,28 @@ export default new Hono<AppEnv>()
           ? inArray(series.id, actor.seriesIds)
           : sql`false`;
     const rows = await c.var.db
-      .select()
+      .select({
+        series,
+        termName: term.name,
+        termStatus: term.status,
+      })
       .from(series)
+      .innerJoin(term, eq(term.id, series.termId))
       .where(where)
       .orderBy(asc(series.weekday), asc(series.startTime), asc(series.name));
-    return c.json({ series: await withCaptains(c.var.db, rows) });
+    const enriched = await withCaptains(
+      c.var.db,
+      rows.map((r) => r.series),
+    );
+    const termBySeriesId = new Map(
+      rows.map((r) => [r.series.id, { termName: r.termName, termStatus: r.termStatus }]),
+    );
+    return c.json({
+      series: enriched.map((s) => ({
+        ...s,
+        ...termBySeriesId.get(s.id),
+      })),
+    });
   })
 
   // Registered before /series/:id so "captain-candidates" is not read as an id.
@@ -465,20 +639,143 @@ export default new Hono<AppEnv>()
       // payment references (Ashok decision 2026-12-02 — not needed).
       const actor = requireActor(c);
       const includeRef = actor.role === "admin";
-      const passHolders = await c.var.db
-        .select({
-          id: pass.id,
-          memberId: member.id,
-          displayName: member.displayName,
-          ...(includeRef ? { paymentRef: member.paymentRef } : {}),
-          priceCharged: pass.priceCharged,
-          purchasedAt: pass.purchasedAt,
-        })
-        .from(pass)
-        .innerJoin(member, eq(member.id, pass.memberId))
-        .where(and(eq(pass.seriesId, found.id), eq(pass.status, "active")))
-        .orderBy(asc(member.displayName), asc(pass.purchasedAt));
-      return c.json({ series: { ...found, passHolders } });
+      const now = c.var.clock.now();
+      const [passHolders, inviteCountRow, upcomingGuestRows] = await Promise.all([
+        c.var.db
+          .select({
+            id: pass.id,
+            memberId: member.id,
+            displayName: member.displayName,
+            ...(includeRef ? { paymentRef: member.paymentRef } : {}),
+            priceCharged: pass.priceCharged,
+            purchasedAt: pass.purchasedAt,
+          })
+          .from(pass)
+          .innerJoin(member, eq(member.id, pass.memberId))
+          .where(and(eq(pass.seriesId, found.id), eq(pass.status, "active")))
+          .orderBy(asc(member.displayName), asc(pass.purchasedAt)),
+        c.var.db
+          .select({ n: count() })
+          .from(seriesInvitedMember)
+          .where(eq(seriesInvitedMember.seriesId, found.id)),
+        c.var.db
+          .select({ maxGuestsPerMember: event.maxGuestsPerMember })
+          .from(event)
+          .where(
+            and(
+              eq(event.seriesId, found.id),
+              ne(event.status, "cancelled"),
+              gt(event.endsAt, now),
+              gt(event.maxGuestsPerMember, 0),
+            ),
+          ),
+      ]);
+      const invitedCount = inviteCountRow[0]?.n ?? 0;
+      const upcomingGuestLimits = {
+        eventsWithGuests: upcomingGuestRows.length,
+        maxGuestLimit: upcomingGuestRows.reduce((max, r) => Math.max(max, r.maxGuestsPerMember), 0),
+      };
+      return c.json({
+        series: {
+          ...found,
+          passHolders,
+          invitedCount,
+          canEditAdminFields: includeRef,
+          upcomingGuestLimits,
+        },
+      });
+    },
+  )
+
+  .get(
+    "/series/:id/invitations",
+    requireGuard("captain-of-series", { seriesIdOf: seriesIdParam }),
+    async (c) => {
+      const view = await loadSeriesInvitationsView(c.var.db, c.var.clock, c.req.param("id"));
+      if (!view) return c.json({ error: "not_found" }, 404);
+      return c.json(view);
+    },
+  )
+
+  .patch(
+    "/series/:id/invitations",
+    requireGuard("captain-of-series", { seriesIdOf: seriesIdParam }),
+    async (c) => {
+      const parsed = parseInvitationPatch(await jsonBody(c));
+      if (!parsed.ok) return invalid(c, parsed.error);
+      const { db, clock } = c.var;
+      const actor = actorOf(c);
+      const id = c.req.param("id");
+      const { add, remove } = parsed.value;
+
+      const out = await db.transaction(async (tx) => {
+        const [sRow] = await tx.select().from(series).where(eq(series.id, id)).for("update");
+        if (!sRow) return fail(404, "not_found");
+        const [parent] = await tx.select().from(term).where(eq(term.id, sRow.termId));
+        if (parent?.status === "closed") return fail(409, "term_closed");
+
+        if (add.length > 0) {
+          const active = await tx
+            .select({ id: member.id })
+            .from(member)
+            .where(and(inArray(member.id, add), eq(member.status, "active")));
+          if (active.length !== add.length) {
+            return fail(422, "invalid_invited_members");
+          }
+        }
+
+        const now = clock.now();
+        let added: string[] = [];
+        if (add.length > 0) {
+          const inserted = await tx
+            .insert(seriesInvitedMember)
+            .values(
+              add.map((memberId) => ({
+                seriesId: id,
+                memberId,
+                invitedBy: actor.id,
+                createdAt: now,
+              })),
+            )
+            .onConflictDoNothing({
+              target: [seriesInvitedMember.seriesId, seriesInvitedMember.memberId],
+            })
+            .returning({ memberId: seriesInvitedMember.memberId });
+          added = inserted.map((r) => r.memberId).sort();
+        }
+
+        let removed: string[] = [];
+        if (remove.length > 0) {
+          const deleted = await tx
+            .delete(seriesInvitedMember)
+            .where(
+              and(
+                eq(seriesInvitedMember.seriesId, id),
+                inArray(seriesInvitedMember.memberId, remove),
+              ),
+            )
+            .returning({ memberId: seriesInvitedMember.memberId });
+          removed = deleted.map((r) => r.memberId).sort();
+        }
+
+        await audit(
+          tx,
+          clock,
+          {
+            actorId: actor.id,
+            action: "series.invitations_update",
+            entity: "series",
+            entityId: id,
+            after: { added, removed },
+          },
+          crypto.randomUUID(),
+        );
+
+        const view = await loadSeriesInvitationsView(tx, clock, id);
+        if (!view) return fail(404, "not_found");
+        return ok(view);
+      });
+      return out.ok ? c.json(out.value) : c.json(out.body, out.status);
     },
   )
 

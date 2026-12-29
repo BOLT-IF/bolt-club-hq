@@ -149,7 +149,12 @@ function TermDetail() {
                         }}
                       >
                         <span className="bcq-series-row__body">
-                          <span className="bcq-series-row__title">{s.name}</span>
+                          <span className="bcq-series-row__title">
+                            {s.name}{" "}
+                            {s.accessMode === "restricted" ? (
+                              <StatusChip tone="info">Invite-Only</StatusChip>
+                            ) : null}
+                          </span>
                           <span className="bcq-card__meta">
                             {FORMAT_LABEL[s.format] ?? s.format} · {WEEKDAYS[s.weekday - 1]}{" "}
                             {s.startTime} · {s.capacity} places

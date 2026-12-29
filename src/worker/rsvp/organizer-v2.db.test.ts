@@ -12,7 +12,6 @@ import {
   ledgerEntry,
   member,
   notification,
-  pass,
   rsvp,
   series,
   seriesCaptain,
@@ -1343,6 +1342,7 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
       {
         seriesId: "ser_rest",
         kind: "series",
+        createdBy: admin.id,
         title: "Invite-Only Week 1",
         format: "Mixed Doubles",
         startsAt: new Date(T_STARTS),
@@ -1361,6 +1361,7 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
       {
         seriesId: "ser_rest",
         kind: "series",
+        createdBy: admin.id,
         title: "Invite-Only Week 2",
         format: "Mixed Doubles",
         startsAt: new Date("2027-04-08T18:00:00Z"),

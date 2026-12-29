@@ -6,6 +6,7 @@ import { configureApiClient } from "../../api/client";
 import type { EventDetail, EventViewer } from "../../api/events";
 import { AttendeesPanel } from "../rsvp/AttendeesPanel";
 import { RSVP_UPDATED_EVENT } from "../rsvp/api";
+import { ToastProvider } from "../ui";
 import { OrganizerToolsHub } from "./hub";
 
 const EVENT: EventDetail = {
@@ -313,10 +314,12 @@ describe("OrganizerToolsHub & integrated AttendeesPanel roster controls", () => 
     });
 
     render(
-      <OrganizerToolsHub
-        event={{ ...EVENT, seriesAccessMode: "restricted" }}
-        viewer={managerViewer}
-      />,
+      <ToastProvider>
+        <OrganizerToolsHub
+          event={{ ...EVENT, seriesAccessMode: "restricted" }}
+          viewer={managerViewer}
+        />
+      </ToastProvider>,
     );
     const btn = screen.getByRole("button", { name: /Invited Players/i });
     fireEvent.click(btn);

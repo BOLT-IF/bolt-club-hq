@@ -67,6 +67,7 @@ export interface AddMemberPreview {
   readonly requiresOverride: boolean;
   readonly displacedOfferCount: number;
   readonly displacedSeats: readonly DisplacedSeat[];
+  readonly singleEventAccess: boolean;
   readonly expected: {
     readonly chargeSek: number;
     readonly finalCapacity: number;
@@ -520,6 +521,7 @@ export async function computeAddPreview(
   target: { id: string; displayName: string },
   existing: RsvpRow | undefined,
   now: Date = clock.now(),
+  options: { singleEventAccess?: boolean } = {},
 ): Promise<AddMemberPreview> {
   const policy = resolveEventBookingPolicy(e);
   const isV2 = policy === "v2";
@@ -597,6 +599,7 @@ export async function computeAddPreview(
     requiresOverride,
     displacedOfferCount: displacedSeats.length,
     displacedSeats,
+    singleEventAccess: options.singleEventAccess === true,
     expected: {
       chargeSek,
       finalCapacity,

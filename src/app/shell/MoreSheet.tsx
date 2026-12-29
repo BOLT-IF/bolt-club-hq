@@ -1,3 +1,6 @@
+import { useEffect, useState } from "react";
+
+import { apiFetch } from "../api/client";
 import { detectInstallContext } from "../components/install/platform";
 import { BottomSheet } from "../components/ui/BottomSheet";
 import { GroupedList } from "../components/ui/GroupedList";
@@ -18,9 +21,32 @@ export function MoreSheet({
 }) {
   const flags = useFeatureFlags();
   const { standalone } = detectInstallContext();
+  const [hasCaptainSeries, setHasCaptainSeries] = useState(false);
   const items = visibleNavItems(moreMenu, flags, isAdmin, { standalone, isSignedIn });
   const mainItems = items.filter((item) => item.id !== "sign-out");
   const signOutItem = items.find((item) => item.id === "sign-out");
+
+  useEffect(() => {
+    if (!open || !isSignedIn || isAdmin || !flags.events) return;
+    const ctrl = new AbortController();
+    apiFetch<{ series?: unknown[] }>("/series", {
+      signal: ctrl.signal,
+      redirectOnUnauthorized: false,
+    })
+      .then((res) => {
+        if (!ctrl.signal.aborted) {
+          setHasCaptainSeries(Array.isArray(res.series) && res.series.length > 0);
+        }
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) {
+          setHasCaptainSeries(false);
+        }
+      });
+    return () => {
+      ctrl.abort();
+    };
+  }, [open, isSignedIn, isAdmin, flags.events]);
 
   return (
     <BottomSheet open={open} title="More" onClose={onClose}>
@@ -36,6 +62,16 @@ export function MoreSheet({
               onClick={onClose}
             />
           ))}
+          {!isAdmin && isSignedIn && flags.events && hasCaptainSeries ? (
+            <GroupedList.Row
+              key="my-series"
+              href="/my-series"
+              label="My Series"
+              icon={<NavIcon name="events" />}
+              iconTone="amber"
+              onClick={onClose}
+            />
+          ) : null}
         </GroupedList.Section>
         {signOutItem ? (
           <GroupedList.Section>

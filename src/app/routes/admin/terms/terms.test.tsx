@@ -502,9 +502,7 @@ describe("SeriesPage", () => {
     const dialog = await screen.findByRole("dialog", { name: "Add Series" });
     const accessGroup = within(dialog).getByRole("radiogroup", { name: /Access Mode/i });
     await user.click(within(accessGroup).getByRole("radio", { name: "Invite-Only" }));
-    expect((within(dialog).getByLabelText("Guests Per Member") as HTMLInputElement).value).toBe(
-      "0",
-    );
+    expect(within(dialog).getByLabelText<HTMLInputElement>("Guests Per Member").value).toBe("0");
 
     await user.type(within(dialog).getByLabelText("Name"), "Private Night");
     await user.type(within(dialog).getByLabelText("Start Time"), "19:00");
@@ -600,7 +598,7 @@ describe("SeriesPage", () => {
       },
     });
     renderPage(<SeriesPage />);
-    expect(await screen.findByText("Invite-Only")).toBeTruthy();
+    expect((await screen.findAllByText("Invite-Only")).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByRole("button", { name: "Manage Captains" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Manage Discounted Rate Eligibility" })).toBeNull();
     expect(screen.queryByRole("link", { name: /Bo Player/ })).toBeNull();

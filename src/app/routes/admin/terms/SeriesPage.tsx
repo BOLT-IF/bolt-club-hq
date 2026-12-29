@@ -14,6 +14,7 @@ import { cx } from "../../../lib/cx";
 import { navigate } from "../../../lib/navigate";
 import { useBackTarget } from "../../../shell/AppShell";
 import { useRouteParams } from "../../registry";
+import { InvitedPlayersSheet } from "./InvitedPlayersSheet";
 import { SeriesFormSheet } from "./SeriesForm";
 import {
   AreaGate,
@@ -91,14 +92,16 @@ function SeriesDetail() {
   const toast = useToast();
   const [termName, setTermName] = useState<string | null>(null);
   const [editOpen, setEditOpen] = useState(false);
+  const [invitedOpen, setInvitedOpen] = useState(false);
   const [blocked, setBlocked] = useState<BlockedCap | null>(null);
   const [busy, setBusy] = useState(false);
 
   const loadedSeries = load.data?.series ?? null;
   const termId = loadedSeries?.termId ?? null;
+  const canEditAdminFields = loadedSeries?.canEditAdminFields ?? true;
 
   useEffect(() => {
-    if (!termId) return;
+    if (!termId || !canEditAdminFields) return;
     let cancelled = false;
     apiFetch<{ term?: { name?: string } }>(`/terms/${encodeURIComponent(termId)}`, {
       redirectOnUnauthorized: false,
@@ -114,7 +117,7 @@ function SeriesDetail() {
     return () => {
       cancelled = true;
     };
-  }, [termId]);
+  }, [termId, canEditAdminFields]);
 
   useBackTarget(
     loadedSeries
@@ -155,11 +158,17 @@ function SeriesDetail() {
           const sharePath = `/s/${series.shareSlug}`;
           const shareFullUrl =
             typeof window !== "undefined" ? `${window.location.origin}${sharePath}` : sharePath;
+          const isAdminSeries = series.canEditAdminFields ?? true;
 
           return (
             <>
               <div>
-                <h1 className="bcq-page__title">{series.name}</h1>
+                <div className="bcq-card__row">
+                  <h1 className="bcq-page__title">{series.name}</h1>
+                  {series.accessMode === "restricted" ? (
+                    <StatusChip tone="info">Invite-Only</StatusChip>
+                  ) : null}
+                </div>
                 <p className="bcq-card__meta" style={{ marginTop: "0.3rem" }}>
                   {FORMAT_LABEL[series.format] ?? series.format} · {WEEKDAYS[series.weekday - 1]}{" "}
                   {series.startTime} · Pass Cap {series.passCap}
@@ -224,6 +233,10 @@ function SeriesDetail() {
                 </div>
                 <dl className="bcq-detail-grid">
                   <div className="bcq-detail-grid__item">
+                    <dt>Access</dt>
+                    <dd>{series.accessMode === "restricted" ? "Invite-Only" : "Open"}</dd>
+                  </div>
+                  <div className="bcq-detail-grid__item">
                     <dt>Format</dt>
                     <dd>{FORMAT_LABEL[series.format] ?? series.format}</dd>
                   </div>
@@ -284,6 +297,29 @@ function SeriesDetail() {
                 </dl>
               </div>
 
+              {series.accessMode === "restricted" ? (
+                <div className="bcq-card bcq-member-summary-card">
+                  <div className="bcq-member-summary-card__info">
+                    <h2 className="bcq-card__title">Invited Players</h2>
+                    <p className="bcq-card__meta bcq-tabular-nums">
+                      {(series.invitedCount ?? 0) > 0
+                        ? `${String(series.invitedCount)} invited`
+                        : "No players invited yet"}
+                    </p>
+                  </div>
+                  <Button
+                    variant="tonal"
+                    className="bcq-btn--compact"
+                    aria-label="Manage Invited Players"
+                    onClick={() => {
+                      setInvitedOpen(true);
+                    }}
+                  >
+                    Manage
+                  </Button>
+                </div>
+              ) : null}
+
               <div className="bcq-card bcq-pass-holders-card">
                 <div className="bcq-card__row">
                   <h2 className="bcq-card__title">Pass Holders</h2>
@@ -299,37 +335,52 @@ function SeriesDetail() {
                   <ul className="bcq-pass-holders-list" aria-label="Pass Holders">
                     {(series.passHolders ?? []).map((holder) => (
                       <li key={holder.id} className="bcq-pass-holders-item">
-                        <a
-                          href={`/admin/money/members/${holder.memberId}`}
-                          className="bcq-pass-holders-row"
-                          onClick={(e) => {
-                            e.preventDefault();
-                            navigate(`/admin/money/members/${holder.memberId}`);
-                          }}
-                        >
-                          <span className="bcq-pass-holders-row__main">
-                            <span className="bcq-pass-holders-row__name">{holder.displayName}</span>
-                            <span className="bcq-pass-holders-row__meta">
-                              {holder.paymentRef ? (
-                                <>
-                                  Ref <span className="bcq-mono-code">{holder.paymentRef}</span>{" "}
-                                  ·{" "}
-                                </>
-                              ) : null}
-                              <span className="bcq-tabular-nums">{holder.priceCharged} kr</span>
+                        {isAdminSeries ? (
+                          <a
+                            href={`/admin/money/members/${holder.memberId}`}
+                            className="bcq-pass-holders-row"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              navigate(`/admin/money/members/${holder.memberId}`);
+                            }}
+                          >
+                            <span className="bcq-pass-holders-row__main">
+                              <span className="bcq-pass-holders-row__name">
+                                {holder.displayName}
+                              </span>
+                              <span className="bcq-pass-holders-row__meta">
+                                {holder.paymentRef ? (
+                                  <>
+                                    Ref <span className="bcq-mono-code">{holder.paymentRef}</span>{" "}
+                                    ·{" "}
+                                  </>
+                                ) : null}
+                                <span className="bcq-tabular-nums">{holder.priceCharged} kr</span>
+                              </span>
                             </span>
-                          </span>
-                          <span className="bcq-series-row__chevron" aria-hidden="true">
-                            <ChevronRightIcon />
-                          </span>
-                        </a>
+                            <span className="bcq-series-row__chevron" aria-hidden="true">
+                              <ChevronRightIcon />
+                            </span>
+                          </a>
+                        ) : (
+                          <div className="bcq-pass-holders-row">
+                            <span className="bcq-pass-holders-row__main">
+                              <span className="bcq-pass-holders-row__name">
+                                {holder.displayName}
+                              </span>
+                              <span className="bcq-pass-holders-row__meta">
+                                <span className="bcq-tabular-nums">{holder.priceCharged} kr</span>
+                              </span>
+                            </span>
+                          </div>
+                        )}
                       </li>
                     ))}
                   </ul>
                 )}
               </div>
 
-              {!candidates.error && candidates.data ? (
+              {isAdminSeries && !candidates.error && candidates.data ? (
                 <>
                   <MemberPickerCard
                     title="Captains"
@@ -356,11 +407,21 @@ function SeriesDetail() {
                 </>
               ) : null}
 
+              <InvitedPlayersSheet
+                open={invitedOpen}
+                seriesId={series.id}
+                onClose={() => {
+                  setInvitedOpen(false);
+                }}
+                onChanged={load.reload}
+              />
+
               <SeriesFormSheet
                 key={JSON.stringify(series)}
                 open={editOpen}
                 title="Edit Series Details"
                 initial={series}
+                canEditAdminFields={isAdminSeries}
                 submitLabel="Save Changes"
                 onClose={() => {
                   setEditOpen(false);

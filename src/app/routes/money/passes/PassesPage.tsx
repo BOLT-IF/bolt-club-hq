@@ -84,7 +84,14 @@ function OfferCard({
       <div className="bcq-pass-card__header">
         <div className="bcq-pass-card__head">
           <h3 className="bcq-pass-card__title">{formatCardTitle(offer.seriesName)}</h3>
-          <StatusChip tone="neutral">{soldOut ? "Sold Out" : formatLabel(offer.format)}</StatusChip>
+          <div className="bcq-event__chips">
+            {offer.accessMode === "restricted" ? (
+              <StatusChip tone="info">Invite-Only</StatusChip>
+            ) : null}
+            <StatusChip tone="neutral">
+              {soldOut ? "Sold Out" : formatLabel(offer.format)}
+            </StatusChip>
+          </div>
         </div>
         <p className="bcq-pass-card__meta">{metaLine}</p>
       </div>
@@ -227,9 +234,12 @@ function BuyPassSheet({
             <span className="bcq-pass-sheet__price">{offer.priceSek} kr</span>
           </div>
           <p className="bcq-pass-card__meta">{metaLine}</p>
-          {offer.discounted ? (
-            <div>
-              <StatusChip tone="info">Returning Member Rate</StatusChip>
+          {offer.accessMode === "restricted" || offer.discounted ? (
+            <div className="bcq-event__chips">
+              {offer.accessMode === "restricted" ? (
+                <StatusChip tone="info">Invite-Only</StatusChip>
+              ) : null}
+              {offer.discounted ? <StatusChip tone="info">Returning Member Rate</StatusChip> : null}
             </div>
           ) : null}
         </div>

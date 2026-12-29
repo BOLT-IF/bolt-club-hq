@@ -11,10 +11,11 @@ Flag: `FLAG_EVENTS` (`"on"` in production `wrangler.jsonc`, `"off"` in previews)
 | `PATCH /terms/:id` | admin | `name` any time; `startsOn`/`endsOn`/`season`/`clubYear` while draft; `status` one step forward |
 | `DELETE /terms/:id` | admin | empty draft only |
 | `POST /terms/:id/clone` | admin | `Idempotency-Key` required; body `{ name?, startsOn, endsOn, season?, clubYear? }` |
-| `GET /series` | member | admin: all; captain: own; others: empty |
+| `GET /series` | member | admin: all; captain: own; others: empty; includes `termName` and `termStatus` |
 | `GET /series/captain-candidates` | admin | active members |
 | `POST /series` | admin | not into a closed term; accepts optional `discountedPassPrice` (`#82`) and `accessMode` (`"open" \| "restricted"`, default `"open"`; restricted series default `maxGuestsDefault` to `0`) |
-| `GET /series/:id` | admin or captain of it | includes `captains` and `discountEligible` (`#82`) |
+| `GET /series/:id` | admin or captain of it | includes `captains`, `discountEligible` (`#82`), `invitedCount`, `canEditAdminFields`, and `upcomingGuestLimits` |
+| `GET /series/:id/invitations`, `PATCH /series/:id/invitations` | admin or captain of it | discrete `{ add?, remove? }` edits (validates new additions only; preserves inactive rows, active passes, upcoming bookings); returns `invited`, `automaticAccess` (`passHolders`, `captains`), and `candidates` (S15.2) |
 | `PATCH /series/:id` | admin; captain of it (`location`, `maxGuestsDefault`, `rsvpCloseOffsetMin`, `autoPromoteCutoffMin` only) | cap-below-sold needs `overrideCapBelowSold` (admin); admin can edit `discountedPassPrice` and `accessMode` |
 | `DELETE /series/:id` | admin | no events or passes |
 | `PUT /series/:id/captains` | admin | `{ memberIds }` replaces the set; active members only |
@@ -31,8 +32,8 @@ Every mutation writes an `audit_log` row in the same transaction.
 - **Status machine:** `draft → open_for_passes → active → closed`, forward one step at a time (`rules.ts`). Anything else is 409 `invalid_transition`.
 - **Skip-dates lock** (PLAN §6.5): moving a term to `open_for_passes` sets `skip_dates_locked` on all its series; a series created later in a non-draft term starts locked. Editing skip-dates themselves is S3.2.
 - **`pass_cap`** (A8): minimum capacity of the series' non-cancelled events, else the series capacity. Recomputed on every series edit. Lowering capacity so the cap falls below active passes sold is 409 `cap_below_passes_sold` unless an admin sends `overrideCapBelowSold: true` (recorded in the audit row).
-- **Clone:** new draft term with `cloned_from_term_id`; copies series fields (including `accessMode`) only. No events, passes, captains or skip-dates; new share slugs; `pass_cap = capacity`.
-- **Series access mode (S15.1):** `series.access_mode` (`open` | `restricted`, admin-only) and `series_invited_member` gate visibility, bookings, claims, reminders, one-off series targeting, and pass purchases/offers (granting a pass dynamically confers access while active; `series_discount_eligible` does not).
+- **Clone:** new draft term with `cloned_from_term_id`; copies series fields (including `accessMode`) and active `series_invited_member` invitees (dropping inactive/pending invitees and requiring fresh captains). No events, passes, captains or skip-dates; new share slugs; `pass_cap = capacity`.
+- **Series access mode (S15.1–S15.2):** `series.access_mode` (`open` | `restricted`, admin-only) and `series_invited_member` gate visibility, bookings, claims, reminders, one-off series targeting, and pass purchases/offers (granting a pass dynamically confers access while active; `series_discount_eligible` does not). Admins and assigned captains manage invitations outside `/admin/` via `/my-series` and `/series/:id/invited`.
 - **Series slugs:** 10 characters from a 32-symbol alphabet, from `crypto.getRandomValues`.
 
 ## Recurrence (S3.2)

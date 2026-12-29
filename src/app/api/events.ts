@@ -16,6 +16,7 @@ export interface EventDetail {
   readonly id: string;
   readonly slug: string;
   readonly seriesId: string | null;
+  readonly seriesAccessMode?: "open" | "restricted" | null;
   readonly kind: "series" | "member_oneoff" | "admin_oneoff";
   readonly title: string;
   readonly format: string;
@@ -48,6 +49,7 @@ export interface EventListResponse {
 export interface EventViewer {
   readonly canManage: boolean;
   readonly canSeeAttendees: boolean;
+  readonly eventOnlyAccess?: boolean;
 }
 
 export interface EventWithViewer {

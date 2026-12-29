@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 
 import { listEventsWithMeta, type EventDetail } from "../../api/events";
 import {
+  Button,
   ChevronRightIcon,
   EmptyState,
   ErrorState,
@@ -132,6 +133,17 @@ export function EventListPage() {
   const [attempt, setAttempt] = useState(0);
   const [filter, setFilter] = useState<FilterMode>("all");
   const [showLater, setShowLater] = useState(false);
+  const [notice, setNotice] = useState<string | null>(() => {
+    try {
+      const raw = window.sessionStorage.getItem("bcq:events-notice");
+      if (!raw) return null;
+      window.sessionStorage.removeItem("bcq:events-notice");
+      const parsed = JSON.parse(raw) as { message?: unknown } | null;
+      return typeof parsed?.message === "string" ? parsed.message : null;
+    } catch {
+      return null;
+    }
+  });
 
   const allRadioRef = useRef<HTMLButtonElement>(null);
   const passesRadioRef = useRef<HTMLButtonElement>(null);
@@ -212,6 +224,34 @@ export function EventListPage() {
           New Event
         </a>
       </div>
+      {notice ? (
+        <div className="bcq-events-notice" role="status">
+          <div className="bcq-events-notice__body">
+            <p className="bcq-events-notice__text">{notice}</p>
+            <a
+              className="bcq-events-notice__link"
+              href="/history"
+              onClick={(click) => {
+                if (click.metaKey || click.ctrlKey || click.shiftKey || click.button !== 0) return;
+                click.preventDefault();
+                navigate("/history");
+              }}
+            >
+              Attendance History
+            </a>
+          </div>
+          <Button
+            type="button"
+            variant="tonal"
+            className="bcq-btn--compact"
+            onClick={() => {
+              setNotice(null);
+            }}
+          >
+            Dismiss
+          </Button>
+        </div>
+      ) : null}
       {state.kind === "loading" ? <Skeleton label="Loading events" /> : null}
       {state.kind === "error" ? (
         <ErrorState onRetry={retry}>We couldn&apos;t load the events.</ErrorState>

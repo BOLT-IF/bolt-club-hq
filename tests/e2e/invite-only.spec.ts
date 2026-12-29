@@ -311,7 +311,7 @@ test.describe("S15.2 Invite-Only series & single-event participation (B02, B03)"
     await page.getByRole("button", { name: /More/ }).click();
     await page.getByRole("link", { name: /My Series/i }).click();
     await expect(page).toHaveURL(/\/my-series$/);
-    await expect(page.getByText("Invite-Only")).toBeVisible();
+    await expect(page.getByText("Invite-Only", { exact: true })).toBeVisible();
     await expectCleanA11yAndNoOverflow(page, "my-series 320px");
 
     await page.getByRole("link", { name: /Invited Players/i }).click();
@@ -329,7 +329,7 @@ test.describe("S15.2 Invite-Only series & single-event participation (B02, B03)"
 
     // 2. Captain opens event and adds EventOnly Eve via This Event Only.
     await page.goto("/events/invite-thu-1");
-    await page.getByRole("button", { name: "Add" }).click();
+    await page.getByRole("button", { name: "Add", exact: true }).click();
     const eveRow = page.getByRole("button", { name: /EventOnly Eve/i });
     await expect(eveRow).toContainText("This Event Only");
     await eveRow.click();
@@ -346,8 +346,8 @@ test.describe("S15.2 Invite-Only series & single-event participation (B02, B03)"
     await dialog.getByRole("button", { name: "Confirm Cancel" }).click();
 
     await expect(page).toHaveURL(/\/events$/);
-    const notice = page.getByRole("status");
-    await expect(notice).toContainText(/invite-only/i);
+    const notice = page.getByRole("status").filter({ hasText: /invite-only/i });
+    await expect(notice).toBeVisible();
     await expect(notice.getByRole("link", { name: /Attendance History/i })).toHaveAttribute(
       "href",
       "/history",

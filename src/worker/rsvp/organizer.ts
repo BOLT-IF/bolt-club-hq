@@ -730,10 +730,19 @@ export async function organizerAddMember(
           : "post_start_record";
     } else {
       if (existing?.status === "confirmed") {
+        const view = toRsvpView(existing, await guestsOf(tx, existing.id));
+        if (input.bookingAction) {
+          await recordBookingAction(tx, clock, {
+            ...input.bookingAction,
+            statusCode: 200,
+            responseJson: toStoredAddSnapshot(view, 0),
+          });
+        }
         return {
           ok: true,
-          ...(isV2 ? { isV2: true, skipIdempotencyStore: true } : {}),
-          rsvp: toRsvpView(existing, await guestsOf(tx, existing.id)),
+          ...(isV2 ? { isV2: true } : {}),
+          ...(isV2 || input.bookingAction ? { skipIdempotencyStore: true } : {}),
+          rsvp: view,
         } as const;
       }
       if (isPostClose) {

@@ -1046,7 +1046,7 @@ describe("S16.2 AddPlayerSheet (Member/Guest tabs, full 8/8 bump, closedTerm, st
     });
 
     const onRemoved = vi.fn();
-    render(
+    const { rerender } = render(
       <RosterRemoveSheet
         open
         event={v2Event({ status: "closed", capacity: 9 })}
@@ -1075,6 +1075,27 @@ describe("S16.2 AddPlayerSheet (Member/Guest tabs, full 8/8 bump, closedTerm, st
         restoreCapacity: true,
       });
     });
+
+    // Re-rendering with a fresh inline target object literal preserves toggle & does not re-fetch preview.
+    const previewCountBeforeRerender = previewCalls.length;
+    rerender(
+      <RosterRemoveSheet
+        open
+        event={v2Event({ status: "closed", capacity: 9 })}
+        target={{
+          memberId: "m_payer",
+          guestId: "g_1",
+          label: "Ravi · Guest of Ashok",
+          status: "confirmed",
+        }}
+        onClose={() => {}}
+        onRemoved={onRemoved}
+      />,
+    );
+    expect(
+      screen.getByRole<HTMLInputElement>("switch", { name: /Restore Capacity \(9 → 8\)/i }).checked,
+    ).toBe(true);
+    expect(previewCalls.length).toBe(previewCountBeforeRerender);
 
     fireEvent.change(screen.getByPlaceholderText(/Describe the mistaken entry/i), {
       target: { value: "Wrong payer" },

@@ -1277,6 +1277,20 @@ describe("S16.3 guest financial lifecycle, notifications, privacy & History (C04
       requestedAt: new Date(T_SETUP),
     });
 
+    const legAddExisting = await send(
+      "POST",
+      `/events/${legacyEv.id}/roster/add`,
+      admin.clerkUserId,
+      {
+        key: "leg-add-existing-pii-check",
+        body: { memberId: legacyHost.id },
+      },
+    );
+    expect(legAddExisting.status).toBe(200);
+    for (const row of await t.db.select().from(idempotencyRecord)) {
+      expect(row.responseBody ?? "").not.toContain("Secret Legacy Guest");
+    }
+
     const legRem = await send("POST", `/events/${legacyEv.id}/roster/remove`, admin.clerkUserId, {
       key: "leg-rem-pii-check",
       body: { memberId: legacyHost.id, guestId: "gst_leg_1" },

@@ -57,20 +57,33 @@ export function RosterRemoveSheet({
   const [reason, setReason] = useState<RosterRemoveReason>(
     completedOrEnded ? "admin_correction" : "player_cancelled",
   );
-  const [restoreCapacity, setRestoreCapacity] = useState(false);
   const [note, setNote] = useState("");
-  const [preview, setPreview] = useState<RemoveMemberPreview | null>(null);
+  const [previewState, setPreviewState] = useState<{
+    readonly targetKey: string;
+    readonly preview: RemoveMemberPreview;
+  } | null>(null);
+  const [restoreState, setRestoreState] = useState<{
+    readonly targetKey: string;
+    readonly enabled: boolean;
+  } | null>(null);
   const [loading, setLoading] = useState(open && target !== null);
   const [submitting, setSubmitting] = useState(false);
   const [staleNotice, setStaleNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const keyRef = useRef(newIdempotencyKey());
   const seqRef = useRef(0);
-  const restoreLabelId = `${target?.guestId ?? target?.memberId ?? "remove"}-restore-label`;
-  const restoreSubId = `${target?.guestId ?? target?.memberId ?? "remove"}-restore-sub`;
+  const targetMemberId = target?.memberId ?? null;
+  const targetGuestId = target?.guestId;
+  const targetKey = targetMemberId ? `${event.id}:${targetMemberId}:${targetGuestId ?? ""}` : null;
+  const preview = targetKey && previewState?.targetKey === targetKey ? previewState.preview : null;
+  const restoreCapacity =
+    targetKey && restoreState?.targetKey === targetKey ? restoreState.enabled : false;
+  const restoreLabelId = `${targetGuestId ?? targetMemberId ?? "remove"}-restore-label`;
+  const restoreSubId = `${targetGuestId ?? targetMemberId ?? "remove"}-restore-sub`;
 
   const loadPreview = async (nextReason?: RosterRemoveReason, nextRestoreCapacity?: boolean) => {
-    if (!target) return;
+    if (!targetMemberId || !targetKey) return;
+    const prevRestoreCapacity = restoreCapacity;
     const seq = ++seqRef.current;
     setLoading(true);
     setError(null);
@@ -79,18 +92,23 @@ export function RosterRemoveSheet({
       nextReason === "admin_correction" && nextRestoreCapacity !== undefined;
     try {
       const next = await previewRosterRemove(event.id, {
-        memberId: target.memberId,
-        ...(target.guestId !== undefined ? { guestId: target.guestId } : {}),
+        memberId: targetMemberId,
+        ...(targetGuestId !== undefined ? { guestId: targetGuestId } : {}),
         ...(nextReason !== undefined ? { reason: nextReason } : {}),
         ...(shouldSendRestore ? { restoreCapacity: nextRestoreCapacity } : {}),
       });
       if (seqRef.current !== seq) return;
       keyRef.current = newIdempotencyKey();
-      setPreview(next);
+      setPreviewState({ targetKey, preview: next });
       setReason(next.reason);
-      if (!next.canRestoreCapacity) setRestoreCapacity(false);
+      if (!next.canRestoreCapacity) {
+        setRestoreState({ targetKey, enabled: false });
+      }
     } catch (err) {
       if (seqRef.current !== seq) return;
+      if (shouldSendRestore) {
+        setRestoreState({ targetKey, enabled: prevRestoreCapacity });
+      }
       setError(errorText(err));
     } finally {
       if (seqRef.current === seq) setLoading(false);
@@ -98,20 +116,20 @@ export function RosterRemoveSheet({
   };
 
   useEffect(() => {
-    if (!open || !target) return;
+    if (!open || !targetMemberId || !targetKey) return;
     const ref = seqRef;
     const seq = ++ref.current;
     previewRosterRemove(event.id, {
-      memberId: target.memberId,
-      ...(target.guestId !== undefined ? { guestId: target.guestId } : {}),
+      memberId: targetMemberId,
+      ...(targetGuestId !== undefined ? { guestId: targetGuestId } : {}),
       ...(completedOrEnded ? { reason: "admin_correction" as const } : {}),
     })
       .then((next) => {
         if (ref.current !== seq) return;
         keyRef.current = newIdempotencyKey();
-        setPreview(next);
+        setPreviewState({ targetKey, preview: next });
         setReason(next.reason);
-        setRestoreCapacity(false);
+        setRestoreState({ targetKey, enabled: false });
         setError(null);
         setStaleNotice(null);
         setLoading(false);
@@ -124,18 +142,18 @@ export function RosterRemoveSheet({
     return () => {
       ref.current++;
     };
-  }, [open, event.id, target, completedOrEnded]);
+  }, [open, event.id, targetMemberId, targetGuestId, targetKey, completedOrEnded]);
 
   const selectReason = (next: RosterRemoveReason) => {
-    if (submitting || next === reason) return;
+    if (submitting || next === reason || !targetKey) return;
     setReason(next);
-    if (next !== "admin_correction") setRestoreCapacity(false);
+    if (next !== "admin_correction") setRestoreState({ targetKey, enabled: false });
     void loadPreview(next, next === "admin_correction" ? false : undefined);
   };
 
   const toggleRestoreCapacity = (next: boolean) => {
-    if (submitting) return;
-    setRestoreCapacity(next);
+    if (submitting || !targetKey) return;
+    setRestoreState({ targetKey, enabled: next });
     void loadPreview("admin_correction", next);
   };
 
@@ -175,10 +193,12 @@ export function RosterRemoveSheet({
         const body = err.body as { error?: string; preview?: RemoveMemberPreview | null } | null;
         if (body?.error === "stale_action") {
           keyRef.current = newIdempotencyKey();
-          if (body.preview) {
-            setPreview(body.preview);
+          if (body.preview && targetKey) {
+            setPreviewState({ targetKey, preview: body.preview });
             setReason(body.preview.reason);
-            if (!body.preview.canRestoreCapacity) setRestoreCapacity(false);
+            if (!body.preview.canRestoreCapacity) {
+              setRestoreState({ targetKey, enabled: false });
+            }
           }
           setStaleNotice("The roster changed. Review the updated details before confirming.");
           return;

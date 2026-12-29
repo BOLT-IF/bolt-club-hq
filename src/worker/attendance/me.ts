@@ -1,10 +1,11 @@
 import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 
-import { event, guest, ledgerEntry, rsvp } from "../../../db/schema";
+import { event, guest, ledgerEntry, member, rsvp } from "../../../db/schema";
 import { contextMiddleware } from "../core/context";
 import type { Db } from "../core/db/client";
 import { requireGuard } from "../core/permissions";
+import { canAccessEvent } from "../events/audience";
 import type { AppEnv } from "../types";
 import type { MarkableAttendance, StoredAttendance } from "./model";
 
@@ -57,6 +58,7 @@ export interface MemberAttendanceItem {
   readonly kind: "series" | "member_oneoff" | "admin_oneoff";
   readonly bookingPolicy: "legacy" | "v2";
   readonly isUpcoming: boolean;
+  readonly canOpenEvent: boolean;
   readonly rsvp: MemberAttendanceRsvp | null;
   readonly guests: readonly MemberAttendanceGuest[];
   readonly ledgerEntries: readonly MemberAttendanceLedgerEntry[];
@@ -104,8 +106,18 @@ function explainEventWhy(input: {
   }
   if (!r) {
     if (guests.length > 0) {
+      const allGuestsCancelled = guests.every(
+        (g) => g.status === "cancelled" || g.status === "late_cancelled",
+      );
+      if (
+        allGuestsCancelled &&
+        ledgerEntries.some((e) => e.kind === "reversal") &&
+        netChargedSek === 0
+      ) {
+        return "Guest entry cancelled — charge reversed.";
+      }
       return netChargedSek > 0
-        ? `Guest charge (${String(netChargedSek)} kr).`
+        ? "Guest charge — you did not attend."
         : "Guest recorded — no charge.";
     }
     return netChargedSek !== 0
@@ -208,6 +220,17 @@ export async function loadMemberAttendanceHistory(
     .where(inArray(event.id, eventIds))
     .orderBy(desc(event.startsAt), desc(event.id));
 
+  const [actorRow] = await db
+    .select({ id: member.id, role: member.role, status: member.status })
+    .from(member)
+    .where(eq(member.id, memberId))
+    .limit(1);
+  const actor = actorRow ? { ...actorRow, seriesIds: [] } : null;
+  const canOpenEntries = await Promise.all(
+    events.map(async (ev) => [ev.id, await canAccessEvent(db, actor, ev)] as const),
+  );
+  const canOpenByEventId = new Map(canOpenEntries);
+
   const rsvpByEvent = new Map(rsvps.map((r) => [r.eventId, r]));
 
   const eventById = new Map(events.map((ev) => [ev.id, ev]));
@@ -299,6 +322,7 @@ export async function loadMemberAttendanceHistory(
       kind: ev.kind,
       bookingPolicy: ev.bookingPolicy,
       isUpcoming: upcoming,
+      canOpenEvent: canOpenByEventId.get(ev.id) ?? false,
       rsvp: rsvpView,
       guests,
       ledgerEntries: entries,

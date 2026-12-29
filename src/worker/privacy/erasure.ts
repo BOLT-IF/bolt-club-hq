@@ -221,12 +221,53 @@ export async function eraseMember(
         await tx.delete(notification).where(eq(notification.memberId, targetId));
       }
 
+      const addGuestActorAudits = await tx
+        .select({ entityId: auditLog.entityId, after: auditLog.after })
+        .from(auditLog)
+        .where(and(eq(auditLog.actorId, targetId), eq(auditLog.action, "event.roster_add_guest")));
+      const addGuestNotifyKeys: string[] = [];
+      for (const row of addGuestActorAudits) {
+        if (!row.after) continue;
+        try {
+          const parsed = JSON.parse(row.after) as { guestId?: unknown };
+          if (typeof parsed.guestId === "string" && parsed.guestId.length > 0) {
+            addGuestNotifyKeys.push(`org-add-guest-notify:${row.entityId}:${parsed.guestId}`);
+          }
+        } catch {
+          // ignore non-JSON
+        }
+      }
+      if (addGuestNotifyKeys.length > 0 && before.displayName.length > 0) {
+        const targetNotifs = await tx
+          .select({ id: notification.id, body: notification.body })
+          .from(notification)
+          .where(inArray(notification.idempotencyKey, addGuestNotifyKeys));
+        const actorPrefix = `${before.displayName} added guest `;
+        for (const n of targetNotifs) {
+          let nextBody = n.body.startsWith(actorPrefix)
+            ? `${formerName} added guest ${n.body.slice(actorPrefix.length)}`
+            : n.body;
+          nextBody = nextBody.replace(
+            /(Contact )([^.]+?)( if this needs correction\.)$/,
+            (_match, pre: string, names: string, post: string) =>
+              `${pre}${names
+                .split(", ")
+                .map((part) => (part === before.displayName ? formerName : part))
+                .join(", ")}${post}`,
+          );
+          if (nextBody !== n.body) {
+            await tx.update(notification).set({ body: nextBody }).where(eq(notification.id, n.id));
+          }
+        }
+      }
+
       const memberReceipts = await tx
         .select({ id: receipt.id })
         .from(receipt)
         .where(eq(receipt.memberId, targetId));
       const receiptIds = memberReceipts.map((r) => r.id);
       const rosterNoteActions = [
+        "event.roster_add_guest",
         "event.roster_correction",
         "event.roster_remove",
         "event.roster_remove_guest",

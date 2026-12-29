@@ -10,7 +10,7 @@ import { publishEvent } from "../core/events";
 import { SKIP_IDEMPOTENCY_STORE_HEADER } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { CurrentMember, PrepaidPort } from "../core/ports";
-import { canAccessEvent } from "../events/audience";
+import { canAccessEvent, canMemberAccessEvent } from "../events/audience";
 import { isEventInDraftTerm } from "../events/model";
 import { canManageEventInTx } from "../events/rules";
 import { createNotifyPort } from "../notifications/notify";
@@ -191,13 +191,14 @@ function parseRemoveBody(
   guestId?: string;
   reason?: RemoveReason;
   note?: string;
+  restoreCapacity?: boolean;
   expected?: RemoveMemberExpected;
 } | null {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
   const obj = body as Record<string, unknown>;
   const allowed = allowExpected
-    ? new Set(["memberId", "guestId", "reason", "note", "expected"])
-    : new Set(["memberId", "guestId", "reason", "note"]);
+    ? new Set(["memberId", "guestId", "reason", "note", "restoreCapacity", "expected"])
+    : new Set(["memberId", "guestId", "reason", "note", "restoreCapacity"]);
   if (Object.keys(obj).some((k) => !allowed.has(k))) return null;
   if (typeof obj.memberId !== "string" || obj.memberId.trim() === "") return null;
   const out: {
@@ -205,6 +206,7 @@ function parseRemoveBody(
     guestId?: string;
     reason?: RemoveReason;
     note?: string;
+    restoreCapacity?: boolean;
     expected?: RemoveMemberExpected;
   } = { memberId: obj.memberId.trim() };
   if (obj.guestId !== undefined) {
@@ -218,6 +220,10 @@ function parseRemoveBody(
   if (obj.note !== undefined) {
     if (typeof obj.note !== "string" || obj.note.length > MAX_NOTE_LEN) return null;
     out.note = obj.note;
+  }
+  if (obj.restoreCapacity !== undefined) {
+    if (typeof obj.restoreCapacity !== "boolean") return null;
+    out.restoreCapacity = obj.restoreCapacity;
   }
   if (allowExpected && obj.expected !== undefined) {
     const exp = parseRemoveExpected(obj.expected);
@@ -371,15 +377,25 @@ async function applyClosedRemovalCapacity(
   reason: RemoveReason,
   capacityAfter: number,
 ): Promise<{ updatedEvent: EventRow; withdrawnOfferCount: number }> {
-  if (reason === "reduce_headcount") {
+  if (
+    reason === "reduce_headcount" ||
+    (reason === "admin_correction" && capacityAfter < e.capacity)
+  ) {
     const [evRow] = await tx
       .update(event)
       .set({ capacity: capacityAfter })
       .where(eq(event.id, e.id))
       .returning();
     if (!evRow) throw new Error("organizerRemoveMember: capacity update returned no row");
+    if (reason === "reduce_headcount") {
+      const reconciled = await reconcilePaidOffers(tx, clock, evRow, {
+        reason: "capacity_reduced",
+      });
+      return { updatedEvent: evRow, withdrawnOfferCount: reconciled.withdrawnCount };
+    }
+    const remainingConfirmed = await countConfirmedSpots(tx, e.id);
     const reconciled = await reconcilePaidOffers(tx, clock, evRow, {
-      reason: "capacity_reduced",
+      reason: remainingConfirmed < evRow.capacity ? "vacancy" : "full",
     });
     return { updatedEvent: evRow, withdrawnOfferCount: reconciled.withdrawnCount };
   }
@@ -465,6 +481,7 @@ export async function previewOrganizerRemoveMember(
     memberId: string;
     guestId?: string;
     reason?: RemoveReason;
+    restoreCapacity?: boolean;
     enforceIndependentGuestContract?: boolean;
     bookingContractHeader?: string | null;
   },
@@ -528,6 +545,11 @@ export async function previewOrganizerRemoveMember(
         targetGuest,
         input.reason,
         now,
+        {
+          ...(input.restoreCapacity !== undefined
+            ? { restoreCapacity: input.restoreCapacity }
+            : {}),
+        },
       ),
     } as const;
   });
@@ -929,7 +951,7 @@ async function resolveAddGuestContacts(tx: Tx, e: EventRow): Promise<string> {
     .where(and(eq(member.role, "admin"), eq(member.status, "active")))
     .orderBy(asc(member.displayName), asc(member.id))
     .limit(1);
-  return anyAdmin?.displayName ?? "a club organizer";
+  return anyAdmin?.displayName ?? "a club admin";
 }
 
 export async function previewOrganizerAddGuest(
@@ -1090,13 +1112,20 @@ export async function organizerAddGuest(
       .limit(1);
     const actorName = actorRow?.displayName ?? "An organizer";
     const contactNames = await resolveAddGuestContacts(tx, updatedEvent);
+    const payerCanOpen = await canAccessEvent(
+      tx,
+      { id: payer.id, role: payer.role, status: payer.status, seriesIds: [] },
+      updatedEvent,
+    );
     const notify = createNotifyPort({ db: tx, clock });
     await notify.notify({
       memberId: payer.id,
       category: "rsvp_status",
       title: "Guest added to event",
       body: `${actorName} added guest ${input.guestName} to ${updatedEvent.title} under your name (${String(chargedSek)} kr). Contact ${contactNames} if this needs correction.`,
-      link: `/events/${updatedEvent.shareSlug}`,
+      link: payerCanOpen
+        ? `/events/${updatedEvent.shareSlug}`
+        : `/history?eventId=${updatedEvent.id}`,
       idempotencyKey: `org-add-guest-notify:${updatedEvent.id}:${guestRow.id}`,
     });
 
@@ -1185,6 +1214,7 @@ export async function organizerRemoveMember(
     guestId?: string;
     reason?: RemoveReason;
     note?: string;
+    restoreCapacity?: boolean;
     expected?: RemoveMemberExpected;
     bookingAction?: BookingActionKey;
     enforceIndependentGuestContract?: boolean;
@@ -1310,6 +1340,11 @@ export async function organizerRemoveMember(
         targetGuest,
         input.reason,
         now,
+        {
+          ...(input.restoreCapacity !== undefined
+            ? { restoreCapacity: input.restoreCapacity }
+            : {}),
+        },
       );
       if (requiresChoice && input.reason === "reduce_headcount" && preview.cannotReduceToZero) {
         return { ok: false, error: "cannot_reduce_to_zero" } as const;
@@ -1420,6 +1455,9 @@ export async function organizerRemoveMember(
               affectedSeatIds: preview.expected.affectedSeatIds,
               capacityBefore: preview.capacityBefore,
               capacityAfter: updatedEvent.capacity,
+              ...(reason === "admin_correction" && updatedEvent.capacity < preview.capacityBefore
+                ? { restoredCapacity: true }
+                : {}),
               reversedSek: preview.reversedSek,
               retainedSek: preview.retainedSek,
               withdrawnOfferCount,
@@ -1430,13 +1468,14 @@ export async function organizerRemoveMember(
         );
 
         if (input.memberId !== input.actor.id) {
+          const payerCanOpen = await canMemberAccessEvent(tx, input.memberId, e);
           const notify = createNotifyPort({ db: tx, clock });
           await notify.notify({
             memberId: input.memberId,
             category: "rsvp_status",
             title: "Guest removed from event",
             body: `An organizer removed your guest ${targetGuest.name} from ${e.title}.`,
-            link: `/events/${e.shareSlug}`,
+            link: payerCanOpen ? `/events/${e.shareSlug}` : `/history?eventId=${e.id}`,
             idempotencyKey: `org-remove-guest:${e.id}:${targetGuest.id}:${String(now.getTime())}`,
           });
         }
@@ -1674,13 +1713,14 @@ export async function organizerRemoveMember(
       );
 
       if (input.memberId !== input.actor.id) {
+        const payerCanOpen = await canMemberAccessEvent(tx, input.memberId, e);
         const notify = createNotifyPort({ db: tx, clock });
         await notify.notify({
           memberId: input.memberId,
           category: "rsvp_status",
           title: "Guest removed from event",
           body: `An organizer removed your guest ${targetGuest.name} from ${e.title}.`,
-          link: `/events/${e.shareSlug}`,
+          link: payerCanOpen ? `/events/${e.shareSlug}` : `/history?eventId=${e.id}`,
           idempotencyKey: `org-remove-guest:${e.id}:${targetGuest.id}:${String(now.getTime())}`,
         });
       }
@@ -1982,6 +2022,7 @@ export default new Hono<AppEnv>()
       bookingContractHeader: c.req.header(BOOKING_CONTRACT_HEADER) ?? null,
       ...(parsed.guestId !== undefined ? { guestId: parsed.guestId } : {}),
       ...(parsed.reason !== undefined ? { reason: parsed.reason } : {}),
+      ...(parsed.restoreCapacity !== undefined ? { restoreCapacity: parsed.restoreCapacity } : {}),
     });
     if (result.ok) return c.json({ preview: result.preview });
     return reply(c, result);
@@ -2012,6 +2053,9 @@ export default new Hono<AppEnv>()
         ...(parsed.guestId !== undefined ? { guestId: parsed.guestId } : {}),
         ...(parsed.reason !== undefined ? { reason: parsed.reason } : {}),
         ...(parsed.note !== undefined ? { note: parsed.note } : {}),
+        ...(parsed.restoreCapacity !== undefined
+          ? { restoreCapacity: parsed.restoreCapacity }
+          : {}),
         ...(parsed.expected !== undefined ? { expected: parsed.expected } : {}),
         ...(bookingAction ? { bookingAction } : {}),
       });

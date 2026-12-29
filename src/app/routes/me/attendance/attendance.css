@@ -43,8 +43,8 @@
   transition: background-color 140ms var(--bcq-ease);
 }
 
-.bcq-history__item:has(.bcq-history__title:hover),
-.bcq-history__item:has(.bcq-history__title:active) {
+.bcq-history__item:has(a.bcq-history__title:hover),
+.bcq-history__item:has(a.bcq-history__title:active) {
   background: #f8fafc;
 }
 
@@ -90,12 +90,16 @@
   text-decoration: none;
 }
 
-.bcq-history__title::after {
+a.bcq-history__title::after {
   content: "";
   position: absolute;
   inset: 0;
   z-index: 1;
   border-radius: var(--bcq-radius);
+}
+
+.bcq-history__title--static {
+  cursor: default;
 }
 
 .bcq-history__title:focus-visible {
@@ -130,6 +134,20 @@
   font-variant-numeric: tabular-nums;
 }
 
+.bcq-history__restricted {
+  margin: 0;
+  color: var(--bcq-muted);
+  font: 400 0.75rem/1.35 var(--bcq-font);
+}
+
+.bcq-history__guest-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
 .bcq-history__guests,
 .bcq-history__ledger {
   position: relative;
@@ -155,6 +173,8 @@
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   color: var(--bcq-ink);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .bcq-history__money-link {

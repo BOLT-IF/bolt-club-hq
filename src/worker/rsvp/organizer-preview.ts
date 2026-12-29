@@ -1,7 +1,7 @@
-import { and, asc, eq, inArray, notExists } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, notExists, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import { guest, ledgerEntry, member, rsvp, series, term } from "../../../db/schema";
+import { auditLog, guest, ledgerEntry, member, rsvp, series, term } from "../../../db/schema";
 import type { Candidate } from "../../domain/allocation";
 import { waiverCoverSek } from "../../domain/ledger";
 import type { Clock } from "../core/clock";
@@ -151,6 +151,7 @@ export interface RemoveMemberPreview {
   readonly eventStatus: EventRow["status"];
   readonly isAdmin: boolean;
   readonly canAdminCorrect: boolean;
+  readonly canRestoreCapacity: boolean;
   readonly targetKind: "member" | "guest";
   readonly targetStatus: RsvpStatus;
   readonly isSimpleRemoval: boolean;
@@ -820,6 +821,106 @@ export async function computeGuestAddPreview(
   };
 }
 
+const CAPACITY_MUTATING_AUDIT_ACTIONS = new Set([
+  "event.capacity",
+  "event.roster_add",
+  "event.roster_add_guest",
+  "event.roster_remove",
+  "event.roster_remove_guest",
+  "event.roster_correction",
+  "event.occurrence_update",
+]);
+
+function parseAuditJson(raw: string | null): Record<string, unknown> | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // ignore non-JSON
+  }
+  return null;
+}
+
+/**
+ * Checks whether removing `targetGuest` via `admin_correction` can safely restore
+ * `event.capacity` by 1 (`e.capacity - 1`):
+ * - `targetGuest` must be a confirmed independent guest on an event with `capacity > 1`;
+ * - its `event.roster_add_guest` audit row must record `bumpCapacity: true` and `capacityAfter === e.capacity`;
+ * - no subsequent capacity-mutating audit row (`event.capacity` or roster/occurrence capacity change)
+ *   may have occurred since that add;
+ * - remaining confirmed spots after removal must fit inside `e.capacity - 1 >= 1`.
+ */
+export async function isCapacityRestoreAttributableAndSafe(
+  tx: Tx,
+  e: EventRow,
+  targetGuest: GuestRow,
+): Promise<boolean> {
+  if (targetGuest.rsvpId !== null || targetGuest.status !== "confirmed" || e.capacity <= 1) {
+    return false;
+  }
+
+  const rows = await tx
+    .select({
+      id: auditLog.id,
+      action: auditLog.action,
+      before: auditLog.before,
+      after: auditLog.after,
+      at: auditLog.at,
+    })
+    .from(auditLog)
+    .where(and(eq(auditLog.entity, "event"), eq(auditLog.entityId, e.id)))
+    .orderBy(desc(auditLog.at), sql`ctid DESC`);
+
+  let addIndex = -1;
+  let addAfter: Record<string, unknown> | null = null;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row || row.action !== "event.roster_add_guest") continue;
+    const parsed = parseAuditJson(row.after);
+    if (parsed?.guestId === targetGuest.id) {
+      addIndex = i;
+      addAfter = parsed;
+      break;
+    }
+  }
+
+  if (addIndex === -1 || !addAfter) return false;
+  if (addAfter.bumpCapacity !== true || addAfter.capacityAfter !== e.capacity) {
+    return false;
+  }
+
+  for (let i = 0; i < addIndex; i++) {
+    const newer = rows[i];
+    if (!newer || !CAPACITY_MUTATING_AUDIT_ACTIONS.has(newer.action)) continue;
+    if (newer.action === "event.capacity") return false;
+    const newerAfter = parseAuditJson(newer.after);
+    const newerBefore = parseAuditJson(newer.before);
+    if (newer.action === "event.occurrence_update") {
+      if (
+        typeof newerAfter?.capacity === "number" &&
+        typeof newerBefore?.capacity === "number" &&
+        newerAfter.capacity !== newerBefore.capacity
+      ) {
+        return false;
+      }
+      continue;
+    }
+    if (
+      typeof newerAfter?.capacityAfter === "number" &&
+      typeof newerAfter.capacityBefore === "number" &&
+      newerAfter.capacityAfter !== newerAfter.capacityBefore
+    ) {
+      return false;
+    }
+  }
+
+  const remainingConfirmed = (await countConfirmedSpots(tx, e.id)) - 1;
+  return e.capacity - 1 >= 1 && remainingConfirmed <= e.capacity - 1;
+}
+
 export async function computeRemovePreview(
   tx: Tx,
   clock: Clock,
@@ -830,6 +931,7 @@ export async function computeRemovePreview(
   targetGuest: GuestRow | null,
   requestedReason?: RemoveReason,
   now: Date = clock.now(),
+  options: { restoreCapacity?: boolean } = {},
 ): Promise<RemoveMemberPreview> {
   const policy = resolveEventBookingPolicy(e);
   const isV2 = policy === "v2";
@@ -885,9 +987,18 @@ export async function computeRemovePreview(
   const remainingConfirmed = Math.max(0, currentConfirmed - confirmedRemoved);
   const cannotReduceToZero = !isSimpleRemoval && remainingConfirmed < 1;
   const canReduceHeadcount = !isSimpleRemoval && !cannotReduceToZero;
+  const canRestoreCapacity =
+    reason === "admin_correction" &&
+    targetGuest !== null &&
+    (await isCapacityRestoreAttributableAndSafe(tx, e, targetGuest));
+  const restoringCapacity = canRestoreCapacity && options.restoreCapacity === true;
   const capacityBefore = e.capacity;
   const capacityAfter =
-    reason === "reduce_headcount" && !cannotReduceToZero ? remainingConfirmed : e.capacity;
+    reason === "reduce_headcount" && !cannotReduceToZero
+      ? remainingConfirmed
+      : restoringCapacity
+        ? e.capacity - 1
+        : e.capacity;
 
   let reversedSek = 0;
   let retainedSek = 0;
@@ -926,6 +1037,7 @@ export async function computeRemovePreview(
     eventStatus: e.status,
     isAdmin,
     canAdminCorrect: isAdmin && !isSimpleRemoval && isPostClose,
+    canRestoreCapacity,
     targetKind,
     targetStatus,
     isSimpleRemoval,

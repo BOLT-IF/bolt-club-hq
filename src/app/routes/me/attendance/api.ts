@@ -13,6 +13,7 @@ export interface MemberAttendanceGuest {
   readonly refilled: boolean;
   readonly attendance: StoredAttendance;
   readonly effectiveAttendance: MarkableAttendance | null;
+  readonly isIndependent?: boolean;
 }
 
 export interface MemberAttendanceRsvp {
@@ -26,6 +27,7 @@ export interface MemberAttendanceRsvp {
   readonly refilled: boolean;
   readonly attendance: StoredAttendance;
   readonly effectiveAttendance: MarkableAttendance | null;
+  readonly isIndependent?: boolean;
 }
 
 export interface MemberAttendanceLedgerEntry {
@@ -51,6 +53,7 @@ export interface MemberAttendanceItem {
   readonly kind: "series" | "member_oneoff" | "admin_oneoff";
   readonly bookingPolicy?: "legacy" | "v2";
   readonly isUpcoming?: boolean;
+  readonly canOpenEvent?: boolean;
   readonly rsvp: MemberAttendanceRsvp | null;
   readonly guests: readonly MemberAttendanceGuest[];
   readonly ledgerEntries: readonly MemberAttendanceLedgerEntry[];

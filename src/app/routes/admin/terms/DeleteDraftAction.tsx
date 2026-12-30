@@ -40,7 +40,12 @@ export function DeleteDraftAction({
 
   return (
     <div className="bcq-draft-actions">
-      <Button variant="destructive-tonal" onClick={() => setConfirming(true)}>
+      <Button
+        variant="destructive-tonal"
+        onClick={() => {
+          setConfirming(true);
+        }}
+      >
         Delete Draft {kind}
       </Button>
       <ConfirmDialog
@@ -55,7 +60,9 @@ export function DeleteDraftAction({
         destructive
         disabled={busy}
         onConfirm={() => void remove()}
-        onCancel={() => setConfirming(false)}
+        onCancel={() => {
+          setConfirming(false);
+        }}
       />
     </div>
   );

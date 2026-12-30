@@ -300,7 +300,9 @@ describe("TermPage", () => {
     fireEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", { name: "Delete Term" }),
     );
-    await waitFor(() => expect(window.location.pathname).toBe("/admin/terms"));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/admin/terms");
+    });
     const deletions = calls.filter((c) => c.method === "DELETE");
     expect(deletions.map((c) => c.path)).toEqual(["/terms/t1"]);
     expect(deletions[0]?.headers.get("Idempotency-Key")).toBeTruthy();
@@ -396,7 +398,9 @@ describe("SeriesPage", () => {
     expect(calls.some((c) => c.method === "DELETE")).toBe(false);
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete Series" }));
-    await waitFor(() => expect(window.location.pathname).toBe("/admin/terms/t1"));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/admin/terms/t1");
+    });
     expect(calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual(["/series/s1"]);
   });
 

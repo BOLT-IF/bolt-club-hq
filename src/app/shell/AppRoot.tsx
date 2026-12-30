@@ -121,9 +121,13 @@ function AppRootSession({
   const { isSignedIn } = viewer;
 
   useEffect(() => {
-    const refresh = () => setReconnections((count) => count + 1);
+    const refresh = () => {
+      setReconnections((count) => count + 1);
+    };
     window.addEventListener("online", refresh);
-    return () => window.removeEventListener("online", refresh);
+    return () => {
+      window.removeEventListener("online", refresh);
+    };
   }, []);
 
   useEffect(() => {

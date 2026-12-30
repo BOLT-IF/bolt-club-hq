@@ -507,7 +507,7 @@ describe("admin money routes", () => {
         reason: "adhoc",
         idempotencyKey: "charge-to-reverse",
       });
-      const requests: Array<Response | Promise<Response>> = [];
+      const requests: Promise<Response>[] = [];
 
       const [system] = await Promise.allSettled([
         t.db.transaction(async (tx) => {
@@ -517,15 +517,17 @@ describe("admin money routes", () => {
             .where(eq(ledgerEntry.id, entryId))
             .for("update");
           requests.push(
-            post(
-              "/admin/adjustments",
-              {
-                type: "reversal",
-                entryId,
-                note: "Manual correction",
-              },
-              admin.clerkUserId,
-              "manual-reversal",
+            Promise.resolve(
+              post(
+                "/admin/adjustments",
+                {
+                  type: "reversal",
+                  entryId,
+                  note: "Manual correction",
+                },
+                admin.clerkUserId,
+                "manual-reversal",
+              ),
             ),
           );
           await waitForBlockedTransaction(tx);

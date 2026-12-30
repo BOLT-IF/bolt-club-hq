@@ -155,7 +155,9 @@ describe("route registration with the shell", () => {
         <AppRoot />
       </AuthStateContext.Provider>,
     );
-    await waitFor(() => expect(profileRequests).toBe(1));
+    await waitFor(() => {
+      expect(profileRequests).toBe(1);
+    });
     window.history.pushState(null, "", "/admin");
     fireEvent(window, new PopStateEvent("popstate"));
     expect(await screen.findByRole("link", { name: /Terms & Series/ })).toBeTruthy();

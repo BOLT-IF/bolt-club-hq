@@ -472,6 +472,16 @@ describe("admin money routes", () => {
         balanceSek: 100,
       });
 
+      // Unknown memberId returns 404 member_not_found instead of 409 waiver_exceeds_balance.
+      const missing = await post(
+        "/admin/adjustments",
+        { type: "waiver", memberId: "nobody", amountSek: 50, note: "board discount" },
+        admin.clerkUserId,
+        "w-missing",
+      );
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toEqual({ error: "member_not_found" });
+
       // A waiver within the balance still works.
       const ok = await post(
         "/admin/adjustments",
@@ -481,6 +491,110 @@ describe("admin money routes", () => {
       );
       expect(ok.status).toBe(201);
       expect(await ok.json<WriteBody>()).toMatchObject({ balanceSek: 0 });
+    });
+
+    it("serialises concurrent balance waivers and entry waivers under the member lock", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const m1 = await makeMember(t.db);
+      await charge(m1.id, 100, "c-bal");
+
+      const [bw1, bw2] = await Promise.all([
+        post(
+          "/admin/adjustments",
+          { type: "waiver", memberId: m1.id, amountSek: 100, note: "first" },
+          admin.clerkUserId,
+          "bw-1",
+        ),
+        post(
+          "/admin/adjustments",
+          { type: "waiver", memberId: m1.id, amountSek: 100, note: "second" },
+          admin.clerkUserId,
+          "bw-2",
+        ),
+      ]);
+      expect([bw1.status, bw2.status].sort()).toEqual([201, 409]);
+      expect(await createLedgerService({ db: t.db, clock }).balance(m1.id)).toBe(0);
+
+      const m2 = await makeMember(t.db);
+      await charge(m2.id, 100, "c-ent");
+      const [c2] = await entriesOf(m2.id);
+      const [ew, bw] = await Promise.all([
+        post(
+          "/admin/adjustments",
+          { type: "waiver", entryId: c2?.id, note: "entry waiver" },
+          admin.clerkUserId,
+          "ew-race",
+        ),
+        post(
+          "/admin/adjustments",
+          { type: "waiver", memberId: m2.id, amountSek: 100, note: "bal waiver" },
+          admin.clerkUserId,
+          "bw-race",
+        ),
+      ]);
+      expect([ew.status, bw.status].sort()).toEqual([201, 409]);
+      expect(await createLedgerService({ db: t.db, clock }).balance(m2.id)).toBe(0);
+    });
+
+    it("caps admin reversal of a charge covered by a balance waiver and rejects fully waiver-covered charges", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const m1 = await makeMember(t.db);
+      await charge(m1.id, 100, "c-part");
+      const [c1] = await entriesOf(m1.id);
+      await post(
+        "/admin/adjustments",
+        { type: "waiver", memberId: m1.id, amountSek: 40, note: "partial goodwill" },
+        admin.clerkUserId,
+        "w-part",
+      );
+
+      const capped = await post(
+        "/admin/adjustments",
+        { type: "reversal", entryId: c1?.id, note: "mistaken charge" },
+        admin.clerkUserId,
+        "rev-part",
+      );
+      expect(capped.status).toBe(201);
+      expect(await capped.json<WriteBody>()).toMatchObject({ balanceSek: 0 });
+      const rev1 = (await entriesOf(m1.id)).find((r) => r.kind === "reversal");
+      expect(rev1?.amountSek).toBe(-60);
+
+      const m2 = await makeMember(t.db);
+      await charge(m2.id, 100, "c-full");
+      const [c2] = await entriesOf(m2.id);
+      await post(
+        "/admin/adjustments",
+        { type: "waiver", memberId: m2.id, amountSek: 100, note: "full goodwill" },
+        admin.clerkUserId,
+        "w-full",
+      );
+
+      const blocked = await post(
+        "/admin/adjustments",
+        { type: "reversal", entryId: c2?.id, note: "mistaken charge" },
+        admin.clerkUserId,
+        "rev-full",
+      );
+      expect(blocked.status).toBe(409);
+      expect(await blocked.json()).toMatchObject({
+        error: "covered_by_waiver",
+        waiverCoverSek: 100,
+      });
+      expect(await createLedgerService({ db: t.db, clock }).balance(m2.id)).toBe(0);
+
+      // With no waiver cover, full reversal preserves exact cancellation behavior.
+      const m3 = await makeMember(t.db);
+      await charge(m3.id, 100, "c-clean");
+      const [c3] = await entriesOf(m3.id);
+      const clean = await post(
+        "/admin/adjustments",
+        { type: "reversal", entryId: c3?.id, note: "mistaken charge" },
+        admin.clerkUserId,
+        "rev-clean",
+      );
+      expect(clean.status).toBe(201);
+      const rev3 = (await entriesOf(m3.id)).find((r) => r.kind === "reversal");
+      expect(rev3?.amountSek).toBe(-100);
     });
 
     it("rejects an unknown adjustment type with 400", async () => {

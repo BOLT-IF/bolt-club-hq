@@ -9,6 +9,7 @@ import {
   Button,
   ConfirmDialog,
   ErrorState,
+  SearchIcon,
   Skeleton,
   SpotsBar,
   StatusChip,
@@ -36,14 +37,19 @@ type State =
   | { readonly kind: "ready"; readonly data: EventAttendeesView };
 
 type RemoveTarget =
-  | { readonly kind: "member"; readonly member: EventAttendeeView }
+  | {
+      readonly kind: "member";
+      readonly member: Omit<EventAttendeeView, "status"> & {
+        status: EventAttendeeView["status"] | "late_cancelled";
+      };
+    }
   | {
       readonly kind: "guest";
       readonly hostMemberId: string;
       readonly hostDisplayName: string;
       readonly guestId: string;
       readonly label: string;
-      readonly status: EventAttendeeView["status"];
+      readonly status: EventAttendeeView["status"] | "late_cancelled";
     };
 
 const ATTENDEE_CHIP: Record<
@@ -194,25 +200,6 @@ function RemoveIcon() {
     >
       <path d="M18 6 6 18" />
       <path d="m6 6 12 12" />
-    </svg>
-  );
-}
-
-function SearchIcon() {
-  return (
-    <svg
-      width="15"
-      height="15"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <circle cx="11" cy="11" r="8" />
-      <path d="m21 21-4.3-4.3" />
     </svg>
   );
 }
@@ -571,7 +558,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
         {isLargeActiveList || isFiltering ? (
           <div className="bcq-attendees__search">
             <span className="bcq-attendees__search-icon">
-              <SearchIcon />
+              <SearchIcon size={15} />
             </span>
             <input
               type="search"
@@ -724,7 +711,7 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
                     const chipTone: StatusTone =
                       row.status === "late_cancelled" ? "warning" : "neutral";
                     return (
-                      <li key={row.memberId} className="bcq-attendees__item">
+                      <li key={row.guestId ?? row.memberId} className="bcq-attendees__item">
                         <div className="bcq-attendees__name-wrap">
                           <span className="bcq-attendees__name bcq-attendees__name--declined">
                             {row.displayName}
@@ -736,6 +723,41 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
                           ) : null}
                         </div>
                         <StatusChip tone={chipTone}>{chipLabel}</StatusChip>
+                        {row.status === "late_cancelled" &&
+                        caps?.canAdminCorrect &&
+                        event.bookingPolicy === "v2" ? (
+                          <Button
+                            variant="tonal"
+                            type="button"
+                            aria-label={`Correct cancellation for ${row.displayName}`}
+                            onClick={() => {
+                              setRemoveTarget(
+                                row.guestId
+                                  ? {
+                                      kind: "guest",
+                                      guestId: row.guestId,
+                                      hostMemberId: row.memberId,
+                                      hostDisplayName: row.displayName,
+                                      label: row.displayName,
+                                      status: "late_cancelled",
+                                    }
+                                  : {
+                                      kind: "member",
+                                      member: {
+                                        memberId: row.memberId,
+                                        displayName: row.displayName,
+                                        status: "late_cancelled",
+                                        guestCount: 0,
+                                        guests: [],
+                                        requestedAt: row.respondedAt ?? "",
+                                      },
+                                    },
+                              );
+                            }}
+                          >
+                            Correct
+                          </Button>
+                        ) : null}
                       </li>
                     );
                   })}
@@ -804,7 +826,15 @@ export function AttendeesPanel({ event, viewer }: SlotProps) {
                     setRemoveTarget(null);
                   }}
                   onRemoved={(label) => {
-                    setRosterNotice(`Removed ${label}.`);
+                    const status =
+                      removeTarget.kind === "guest"
+                        ? removeTarget.status
+                        : removeTarget.member.status;
+                    setRosterNotice(
+                      status === "late_cancelled"
+                        ? `Corrected the cancellation for ${label}.`
+                        : `Removed ${label}.`,
+                    );
                   }}
                 />
               ) : null

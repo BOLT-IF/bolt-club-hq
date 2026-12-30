@@ -331,6 +331,7 @@ describe("SeriesPage", () => {
   const base = {
     "GET /series/s1": {
       series: seriesRow({
+        canEditAdminFields: true,
         captains: [{ id: "m1", displayName: "Ada Captain" }],
         passHolders: [
           {
@@ -631,6 +632,14 @@ describe("SeriesPage", () => {
     expect(screen.queryByRole("button", { name: "Manage Captains" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Manage Discounted Rate Eligibility" })).toBeNull();
     expect(screen.queryByRole("link", { name: /Bo Player/ })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Edit Details" }));
+    const captainEdit = await screen.findByRole("dialog", { name: "Edit Series Details" });
+    expect(within(captainEdit).getByLabelText("Location")).toBeTruthy();
+    for (const label of ["Format", "Weekday", "Capacity", "Pass Price (kr)"]) {
+      expect(within(captainEdit).queryByLabelText(label)).toBeNull();
+    }
+    await user.click(within(captainEdit).getByRole("button", { name: "Cancel" }));
 
     await user.click(screen.getByRole("button", { name: "Manage Invited Players" }));
     const sheet = await screen.findByRole("dialog", { name: "Invited Players" });

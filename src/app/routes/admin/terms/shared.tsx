@@ -226,6 +226,7 @@ const MESSAGES: Record<string, string> = {
   invalid_captains: "Captains must be active members.",
   invalid_discount_members: "Discounted members must be active members.",
   invalid_invited_members: "Invited players must be active members.",
+  commitment_protected: "Existing bookings protect this night’s fee and RSVP deadline.",
   forbidden_field: "Only an admin can change those fields.",
   forbidden: "You don't have permission to perform this action.",
 };

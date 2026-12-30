@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { configureApiClient } from "../api/client";
+import { AuthStateContext } from "../auth/AuthProvider";
 import { registeredFrontendRoutes } from "../routes/registry";
 import { FeatureFlagsProvider } from "../lib/flags";
 import { AppRoot } from "./AppRoot";
@@ -91,6 +92,42 @@ describe("route registration with the shell", () => {
       </FeatureFlagsProvider>,
     );
     expect(screen.getByRole("button", { name: "Term" })).toBeTruthy();
+  });
+
+  it("keeps viewer requests scoped to the session and clears unread counts on sign-out", async () => {
+    const fetch = vi.fn((url: string) => {
+      const data = url.endsWith("/config")
+        ? { flags: { inbox: true } }
+        : url.endsWith("/notifications")
+          ? { items: [], unreadCount: 7 }
+          : { role: "member", status: "active", seriesIds: [] };
+      return Promise.resolve(new Response(JSON.stringify(data)));
+    });
+    configureApiClient({ fetch });
+    window.history.replaceState(null, "", "/install");
+    const { rerender } = render(
+      <AuthStateContext.Provider
+        value={{ enabled: true, isLoaded: true, isSignedIn: true, sessionId: "session-a" }}
+      >
+        <AppRoot />
+      </AuthStateContext.Provider>,
+    );
+
+    const inbox = await screen.findByRole("link", { name: "Inbox" });
+    expect(await within(inbox).findByText("7")).toBeTruthy();
+    window.history.pushState(null, "", "/unused-test-route");
+    fireEvent(window, new PopStateEvent("popstate"));
+    await screen.findByText("Nothing here yet");
+
+    rerender(
+      <AuthStateContext.Provider value={{ enabled: true, isLoaded: true, isSignedIn: false }}>
+        <AppRoot />
+      </AuthStateContext.Provider>,
+    );
+    expect(within(screen.getByRole("link", { name: "Inbox" })).queryByText("7")).toBeNull();
+    const paths = fetch.mock.calls.map(([url]) => url);
+    expect(paths.filter((url) => url === "/api/v1/me")).toHaveLength(1);
+    expect(paths.filter((url) => url === "/api/v1/notifications")).toHaveLength(1);
   });
 
   it("derives isCaptain from /me seriesIds in AppRoot without fetching /series on MoreSheet open", async () => {

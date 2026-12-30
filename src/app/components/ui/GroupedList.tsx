@@ -64,6 +64,7 @@ export type GroupedListRowProps =
       readonly href?: undefined;
       readonly onClick?: undefined;
       readonly asLabel?: boolean;
+      readonly disabledLink?: boolean;
     });
 
 function RowInner({
@@ -151,7 +152,11 @@ function GroupedListRow(props: GroupedListRowProps) {
 
   return (
     <li className="bcq-grouped-item">
-      <div className={cx("bcq-grouped-row", props.className)}>
+      <div
+        className={cx("bcq-grouped-row", props.className)}
+        role={props.disabledLink ? "link" : undefined}
+        aria-disabled={props.disabledLink || undefined}
+      >
         <RowInner {...props} />
       </div>
     </li>

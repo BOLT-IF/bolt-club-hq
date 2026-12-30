@@ -37,13 +37,6 @@ if ! jq -e '.entries | type == "array"' "$JOURNAL" >/dev/null 2>&1; then
 fi
 
 entries="$(jq -r '.entries[] | "\(.idx)\t\(.tag)"' "$JOURNAL")"
-count="$(printf '%s\n' "$entries" | grep -c . || true)"
-
-if [ "$count" -eq 0 ]; then
-  echo "check-migrations: journal has no entries (empty chain, ok)."
-  exit 0
-fi
-
 problems=0
 
 # Every idx must be unique, and the sequence must run 0..n-1 with no gap.
@@ -56,6 +49,7 @@ fi
 
 expected=0
 while IFS=$'\t' read -r idx tag; do
+  [ -n "$idx" ] || continue
   if [ "$idx" -ne "$expected" ]; then
     echo "check-migrations: gap in chain: expected idx $expected, found $idx ($tag)." >&2
     problems=1
@@ -64,13 +58,35 @@ while IFS=$'\t' read -r idx tag; do
   expected=$((expected + 1))
 done < <(printf '%s\n' "$entries" | sort -n -k1,1)
 
+# Fixtures with no snapshots can represent handcrafted chains. Once a chain has generated
+# snapshots, each journal entry must have one so Drizzle can reconstruct its history.
+has_snapshots="$(find "$DIR/meta" -maxdepth 1 -name '*_snapshot.json' -print -quit)"
 # Every tag must have its SQL file. A missing file is a broken chain.
-while IFS=$'\t' read -r _ tag; do
+while IFS=$'\t' read -r idx tag; do
+  [ -n "$tag" ] || continue
   if [ ! -f "$DIR/$tag.sql" ]; then
     echo "check-migrations: journal lists $tag but $DIR/$tag.sql is missing." >&2
     problems=1
   fi
+  if [ -n "$has_snapshots" ]; then
+    snapshot="$DIR/meta/$(printf '%04d' "$idx")_snapshot.json"
+    if [ ! -f "$snapshot" ]; then
+      echo "check-migrations: migration idx $idx is missing snapshot $snapshot." >&2
+      problems=1
+    fi
+  fi
 done <<< "$entries"
+
+# Every .sql file in $DIR must appear in _journal.json (Vitest runs all *.sql while drizzle-kit
+# only applies journaled tags, so an unjournaled .sql would pass tests and be skipped in prod).
+while IFS= read -r sql_file; do
+  [ -z "$sql_file" ] && continue
+  tag="$(basename "$sql_file" .sql)"
+  if ! printf '%s\n' "$entries" | cut -f2 | grep -Fxq "$tag"; then
+    echo "check-migrations: $sql_file is not listed in $JOURNAL." >&2
+    problems=1
+  fi
+done < <(find "$DIR" -maxdepth 1 -name '*.sql' -print | sort)
 
 # Two heads: the journal has two entries whose timestamps descend from the same prior entry.
 # A head is a migration with no successor. Duplicate sibling tags at the same position show up
@@ -90,4 +106,5 @@ if [ "$problems" -ne 0 ]; then
   exit 1
 fi
 
+count="$(printf '%s\n' "$entries" | grep -c . || true)"
 echo "check-migrations: single chain of $count migration(s)."

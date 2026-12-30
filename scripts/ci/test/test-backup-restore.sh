@@ -28,6 +28,16 @@ cat > "$STUBS/psql" <<'EOF'
 #!/usr/bin/env bash
 LOG="${STUB_LOG:?}"
 echo "psql $*" >> "$LOG"
+if [[ "$*" == *"SELECT current_database()"* ]]; then
+  for arg do
+    if [[ "$arg" == postgres://* ]]; then
+      target="${arg%%\?*}"
+      printf '%s\n' "${target##*/}"
+      exit 0
+    fi
+  done
+  exit 1
+fi
 input="$(cat)"
 if [ -n "$input" ]; then printf '%s\n' "$input" >> "$LOG.sql"; fi
 echo 1
@@ -88,8 +98,26 @@ mkdir -p "$WORK/empty"
 expect_status "drill fails when no dump exists" 1 -- \
   bash "$CI/restore-drill.sh" "$WORK/empty"
 
-# A wrong key cannot decrypt, so the drill fails.
+if grep -q '^COMMIT;' "$STUB_LOG.sql" && grep -q 'DROP SCHEMA IF EXISTS public CASCADE' "$STUB_LOG.sql"; then
+  ok "restore resets throwaway schemas and commits a valid dump"
+else
+  not_ok "restore resets throwaway schemas and commits a valid dump" "missing reset or commit"
+fi
+
+# A wrong key must fail without committing the schema reset.
+rm -f "$STUB_LOG.sql"
 expect_status "drill fails with the wrong key" 1 -- \
   env BACKUP_ENCRYPTION_KEY=wrong bash "$CI/restore-drill.sh" "$WORK/dumps"
+if grep -q '^COMMIT;' "$STUB_LOG.sql"; then
+  not_ok "wrong key does not commit the schema reset" "unexpected COMMIT"
+else
+  ok "wrong key does not commit the schema reset"
+fi
+
+# Query-param or casing differences must not bypass the live-database refusal.
+expect_status "drill refuses live database with different query params" 1 -- \
+  env DATABASE_URL="postgres://u:p@LOCALHOST:5432/club_test?sslmode=require" \
+  RESTORE_TARGET_URL="postgres://other:pw@localhost:5432/club_test" \
+  bash "$CI/restore-drill.sh" "$WORK/dumps"
 
 finish

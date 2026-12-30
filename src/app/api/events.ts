@@ -1,16 +1,10 @@
+import type { RsvpStatus as MyRsvpStatus } from "../../domain/rsvp-status";
 import { apiFetch } from "./client";
 
 export type AdhocFeeMode = "per_person" | "total";
 export type BookingPolicy = "legacy" | "v2";
 
-export type MyRsvpStatus =
-  | "requested"
-  | "confirmed"
-  | "waitlisted"
-  | "offered"
-  | "cancelled"
-  | "late_cancelled"
-  | "declined";
+export type { RsvpStatus as MyRsvpStatus } from "../../domain/rsvp-status";
 
 export interface EventDetail {
   readonly id: string;
@@ -73,23 +67,9 @@ export async function listEventsWithMeta(
   };
 }
 
-export async function listEvents(scope: "upcoming" | "past" = "upcoming"): Promise<EventDetail[]> {
-  return (await listEventsWithMeta(scope)).events;
-}
-
 export function getEventBySlug(slug: string, signal?: AbortSignal): Promise<EventWithViewer> {
   return apiFetch<EventWithViewer>(
     `/events/by-slug/${encodeURIComponent(slug)}`,
     signal ? { signal } : {},
   );
-}
-
-export function updateEvent(
-  id: string,
-  patch: { title?: string; location?: string | null },
-): Promise<EventWithViewer> {
-  return apiFetch<EventWithViewer>(`/events/${encodeURIComponent(id)}`, {
-    method: "PATCH",
-    body: patch,
-  });
 }

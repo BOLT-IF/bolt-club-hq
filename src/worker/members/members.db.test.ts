@@ -240,7 +240,7 @@ describe("members (S2.1)", () => {
       expect(rsvp.calls).toHaveLength(2);
     });
 
-    it("re-verifies status inside a member row lock before calling cancelFutureRsvps", async () => {
+    it("calls cancelFutureRsvps only once the member's inactive status is committed", async () => {
       const admin = await makeMember(t.db, { role: "admin" });
       const target = await makeMember(t.db);
       let observedStatusDuringCancel: string | undefined;

@@ -18,6 +18,9 @@ export type TickHook = (ctx: TickContext) => Promise<void>;
 
 const hooks = new Map<string, TickHook>();
 
+/** Runs last in every tick so it sees notifications queued by the producer hooks. */
+export const PUSH_SENDER_HOOK = "push-sender";
+
 export function registerTickHook(name: string, hook: TickHook): void {
   hooks.set(name, hook);
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-/** DoD 8: the story that implements ChargePort and ReversePort removes the fakes from production. */
+/** Ledger production code must remain independent of test support. */
 const sources = import.meta.glob<string>(["./*.ts", "!./*.test.ts"], {
   query: "?raw",
   import: "default",

@@ -132,9 +132,9 @@ function toForm(s: Settings): Form {
 const blank = (v: string | undefined): boolean => (v ?? "").trim() === "";
 /** Numbers go to the API as numbers; unparseable text goes as-is so the server rejects it. */
 const num = (v: string | undefined): number | string =>
-  Number.isNaN(Number(v)) ? (v ?? "") : Number(v);
+  blank(v) || Number.isNaN(Number(v)) ? (v ?? "") : Number(v);
 
-function toBody(f: Form): unknown {
+function toBody(f: Form, includeReceipt: boolean): unknown {
   const defaults: Record<string, number | string> = {};
   for (const [key] of DEFAULT_FIELDS) {
     const v = f[`default.${key}`];
@@ -164,9 +164,13 @@ function toBody(f: Form): unknown {
     defaults,
     accountCodes,
     rosterAppUrl: blank(f.rosterAppUrl) ? null : f.rosterAppUrl,
-    receipt: Object.fromEntries(
-      RECEIPT_FIELDS.map(([key]) => [key, (f[`receipt.${key}`] ?? "").trim()]),
-    ),
+    ...(includeReceipt
+      ? {
+          receipt: Object.fromEntries(
+            RECEIPT_FIELDS.map(([key]) => [key, (f[`receipt.${key}`] ?? "").trim()]),
+          ),
+        }
+      : {}),
   };
 }
 
@@ -242,7 +246,10 @@ export default function SettingsPage() {
   async function onSubmit(event: SyntheticEvent) {
     event.preventDefault();
     if (!form) return;
-    const receiptErrors = validateReceiptForm(form);
+    const receiptChanged = RECEIPT_FIELDS.some(
+      ([key]) => form[`receipt.${key}`] !== savedForm?.[`receipt.${key}`],
+    );
+    const receiptErrors = receiptChanged ? validateReceiptForm(form) : {};
     if (Object.keys(receiptErrors).length > 0) {
       setErrors(receiptErrors);
       toast.show("Check the highlighted fields", "danger");
@@ -253,7 +260,7 @@ export default function SettingsPage() {
     try {
       const saved = await apiFetch<Settings>("/admin/settings", {
         method: "PUT",
-        body: toBody(form),
+        body: toBody(form, receiptChanged),
       });
       const updated = toForm(saved);
       setForm(updated);

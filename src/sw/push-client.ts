@@ -80,8 +80,15 @@ export async function unsubscribePush(env: PushEnv = browserEnv()): Promise<void
     const subscription = await (await env.registration()).pushManager.getSubscription();
     if (!subscription) return;
     const { endpoint } = subscription.toJSON();
-    await apiFetch("/push/subscriptions", { method: "DELETE", body: { endpoint } });
-    await subscription.unsubscribe();
+    try {
+      await apiFetch("/push/subscriptions", {
+        method: "DELETE",
+        body: { endpoint },
+        redirectOnUnauthorized: false,
+      });
+    } finally {
+      await subscription.unsubscribe().catch(() => undefined);
+    }
   } catch {
     // Best effort.
   }

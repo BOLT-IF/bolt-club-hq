@@ -211,7 +211,7 @@ describe("passes routes (S5.3)", () => {
         remainingEvents: 1,
         totalEvents: 2,
         termsNotice:
-          "Covers up to 1 session; no refunds; cancelled nights not compensated. Unpaid passes may be revoked; upcoming RSVPs move to requested at the drop-in rate and already-closed sessions are billed once.",
+          "Covers up to 1 session; no refunds; cancelled nights not compensated. Covers your own seat only (not guests). Unpaid passes may be revoked; upcoming RSVPs move to requested at the drop-in rate and already-closed sessions are billed once.",
       });
 
       // Move past the last close: 0 remaining -> not offered.
@@ -219,6 +219,30 @@ describe("passes routes (S5.3)", () => {
       const none = await call(member, "GET", "/passes/offers");
       expect(none.status).toBe(200);
       expect(none.body.offers).toHaveLength(0);
+    });
+
+    it("does not double-count rescheduled events against weeklyOccurrences when term is active", async () => {
+      const m = await makeMember(t.db);
+      // Series runs Thursdays 2027-03-04 and 2027-03-11; first session is rescheduled to Friday 03-05.
+      await seedSeriesWithDates({
+        termId: "t_resched",
+        termStatus: "active",
+        seriesId: "s_resched",
+        passPrice: 1000,
+        startsOn: "2027-03-04",
+        endsOn: "2027-03-11",
+        eventDates: [{ date: "2027-03-05" }, { date: "2027-03-11" }],
+      });
+
+      const res = await call(m, "GET", "/passes/offers");
+      expect(res.status).toBe(200);
+      expect(res.body.offers).toHaveLength(1);
+      expect(res.body.offers[0]).toMatchObject({
+        seriesId: "s_resched",
+        totalEvents: 2,
+        remainingEvents: 2,
+        priceSek: 1000,
+      });
     });
 
     it("excludes cancelled events from remainingEvents and rejects purchase when 0 remain", async () => {
@@ -695,6 +719,45 @@ describe("passes routes (S5.3)", () => {
       const entries = await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.memberId, m.id));
       expect(entries).toHaveLength(1);
       expect(entries[0]).toMatchObject({ reason: "club_fee", amountSek: 85 });
+
+      // Member receives a payment_status notification disclosing the granted pass and termsNotice.
+      const notes = await t.db.select().from(notification).where(eq(notification.memberId, m.id));
+      expect(notes).toHaveLength(1);
+      expect(notes[0]?.category).toBe("payment_status");
+      expect(notes[0]?.body).toContain("granted");
+      expect(notes[0]?.body).toContain("Covers your own seat only (not guests).");
+      expect(notes[0]?.body.toLowerCase()).toContain("revok");
+    });
+
+    it("applies self-ledger guard to 0 kr admin pass grants and flags solo-admin grants in audit", async () => {
+      await seedSeriesWithDates({
+        passCap: 3,
+        startsOn: "2027-03-04",
+        endsOn: "2027-03-11",
+        eventDates: [{ date: "2027-03-04" }, { date: "2027-03-11" }],
+      });
+
+      // Solo active admin can grant themselves a 0 kr comp pass, flagged in audit.
+      const soloRes = await call(admin, "POST", "/admin/passes", {
+        body: { memberId: admin.id, seriesId: "ser_1", priceSek: 0 },
+        key: "solo-grant-0",
+      });
+      expect(soloRes.status).toBe(201);
+      const soloPassId = soloRes.body.pass.id as string;
+      const [soloAudit] = await t.db
+        .select()
+        .from(auditLog)
+        .where(and(eq(auditLog.entity, "pass"), eq(auditLog.entityId, soloPassId)));
+      expect(JSON.parse(soloAudit?.after ?? "{}")).toMatchObject({ selfLedgerFlagged: true });
+
+      // Adding a second active admin blocks self-grant of a 0 kr comp pass.
+      const secondAdmin = await makeMember(t.db, { role: "admin" });
+      const blocked = await call(secondAdmin, "POST", "/admin/passes", {
+        body: { memberId: secondAdmin.id, seriesId: "ser_1", priceSek: 0 },
+        key: "self-grant-blocked",
+      });
+      expect(blocked.status).toBe(403);
+      expect(blocked.body.error).toBe("self_ledger_blocked");
     });
 
     it("enforces guards and Idempotency-Key on POST routes", async () => {

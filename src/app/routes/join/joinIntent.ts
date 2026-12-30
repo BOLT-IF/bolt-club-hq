@@ -1,4 +1,4 @@
-import { ApiError, apiFetch, newIdempotencyKey } from "../../api/client";
+import { apiFetch, isFinalRefusal, newIdempotencyKey } from "../../api/client";
 import { isPaidClubEvent } from "../../components/rsvp/api";
 
 /**
@@ -58,14 +58,23 @@ export type CompleteResult =
   | { readonly kind: "open_event"; readonly eventSlug: string }
   | { readonly kind: "dropped"; readonly eventSlug: string };
 
-const isClientError = (e: unknown) => e instanceof ApiError && e.status >= 400 && e.status < 500;
+let inFlight: Promise<CompleteResult> | null = null;
 
 /**
  * Sends the stored RSVP once the member is active. Never overwrites an RSVP they already
- * have. A refusal (RSVPs closed, event gone) drops the intent; a network or server error
- * keeps it for the next open.
+ * have. A final refusal (RSVPs closed, event gone) drops the intent; transient errors
+ * (network, 5xx, 409 idempotency_key_in_progress) keep it for the next open.
  */
-export async function completeJoinRsvpIntent(now: number = Date.now()): Promise<CompleteResult> {
+export function completeJoinRsvpIntent(now: number = Date.now()): Promise<CompleteResult> {
+  if (inFlight) return inFlight;
+  const run = runCompleteJoinRsvpIntent(now).finally(() => {
+    if (inFlight === run) inFlight = null;
+  });
+  inFlight = run;
+  return run;
+}
+
+async function runCompleteJoinRsvpIntent(now: number): Promise<CompleteResult> {
   const intent = peekJoinRsvpIntent(now);
   if (!intent) {
     clearJoinRsvpIntent();
@@ -73,10 +82,10 @@ export async function completeJoinRsvpIntent(now: number = Date.now()): Promise<
   }
   const { eventSlug } = intent;
   try {
-    const me = await apiFetch<{ status: string }>("/me");
+    const me = await apiFetch<{ status: string }>("/me", { redirectOnUnauthorized: false });
     if (me.status !== "active") return { kind: "waiting" };
   } catch (error) {
-    return isClientError(error) ? { kind: "waiting" } : { kind: "retry" };
+    return isFinalRefusal(error) ? { kind: "waiting" } : { kind: "retry" };
   }
   try {
     const { event } = await apiFetch<{
@@ -98,7 +107,7 @@ export async function completeJoinRsvpIntent(now: number = Date.now()): Promise<
     clearJoinRsvpIntent();
     return { kind: "done", eventSlug };
   } catch (error) {
-    if (!isClientError(error)) return { kind: "retry" };
+    if (!isFinalRefusal(error)) return { kind: "retry" };
     clearJoinRsvpIntent();
     return { kind: "dropped", eventSlug };
   }

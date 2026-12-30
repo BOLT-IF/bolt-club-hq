@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, like, or, sql } from "drizzle-orm";
+import { and, eq, inArray, like, or } from "drizzle-orm";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
 import {
@@ -21,10 +21,12 @@ import {
 } from "../../../db/schema";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
-import type { Db, Tx } from "../core/db/client";
+import type { Db } from "../core/db/client";
 import type { CurrentMember } from "../core/ports";
 import { createLedgerService } from "../ledger/service";
+import { isLastAdmin, lockActiveAdmins } from "../members/active-admins";
 import { getRsvpCancel } from "../members/rsvp-cancel";
+import { rosterAuditActions, rosterAuditFor } from "./audit-subject";
 import { ClerkDeleteError, getClerkErase } from "./clerk";
 
 type MemberRow = typeof member.$inferSelect;
@@ -80,25 +82,6 @@ function pseudonymizeAuditJson(
   } catch {
     return redactInvalid ? "[redacted]" : raw;
   }
-}
-
-async function lockActiveAdmins(tx: Tx): Promise<string[]> {
-  const rows = await tx
-    .select({ id: member.id })
-    .from(member)
-    .where(and(eq(member.role, "admin"), eq(member.status, "active")))
-    .orderBy(asc(member.id))
-    .for("update");
-  return rows.map((r) => r.id);
-}
-
-function isLastAdmin(admins: string[], target: MemberRow): boolean {
-  return (
-    target.role === "admin" &&
-    target.status === "active" &&
-    admins.length === 1 &&
-    admins[0] === target.id
-  );
 }
 
 export type EraseResult =
@@ -283,20 +266,9 @@ export async function eraseMember(
         .from(receipt)
         .where(eq(receipt.memberId, targetId));
       const receiptIds = memberReceipts.map((r) => r.id);
-      const rosterNoteActions = [
-        "event.roster_add_guest",
-        "event.roster_correction",
-        "event.roster_remove",
-        "event.roster_remove_guest",
-      ];
       const auditConditions = [
         and(eq(auditLog.entity, "member"), eq(auditLog.entityId, targetId)),
-        eq(auditLog.actorId, targetId),
-        and(
-          eq(auditLog.entity, "event"),
-          inArray(auditLog.action, rosterNoteActions),
-          sql`CASE WHEN ${auditLog.after} IS NOT NULL AND ${auditLog.after} LIKE '{%' THEN (${auditLog.after}::jsonb->>'beneficiaryMemberId') = ${targetId} ELSE FALSE END`,
-        ),
+        rosterAuditFor(targetId),
       ];
       if (joinRequestIds.length > 0) {
         auditConditions.push(
@@ -314,7 +286,7 @@ export async function eraseMember(
         .where(or(...auditConditions));
       for (const row of relatedAudits) {
         const redactInvalid = row.entity === "member" && row.entityId === targetId;
-        const redactNote = row.entity === "event" && rosterNoteActions.includes(row.action);
+        const redactNote = row.entity === "event" && rosterAuditActions.includes(row.action);
         const nextBefore = pseudonymizeAuditJson(row.before, targetId, redactInvalid, redactNote);
         const nextAfter = pseudonymizeAuditJson(row.after, targetId, redactInvalid, redactNote);
         if (nextBefore !== row.before || nextAfter !== row.after) {

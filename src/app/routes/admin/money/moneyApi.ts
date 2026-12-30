@@ -148,6 +148,8 @@ const MESSAGES: Record<string, string> = {
   already_reversed: "That entry has already been reversed or waived.",
   cannot_reverse_reversal: "A reversal can't be reversed. Add a charge instead.",
   cannot_reverse_pass: "Use Revoke Pass instead of reversing a pass charge.",
+  pass_waiver_requires_confirm: "Confirm that the pass should stay active, or use Revoke Pass.",
+  covered_by_waiver: "This charge is already fully covered by a waiver.",
   not_waivable: "Only charges can be waived.",
   pass_not_found: "That pass no longer exists. Reload the page.",
   pass_already_revoked: "That pass has already been revoked.",

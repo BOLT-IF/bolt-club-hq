@@ -1,3 +1,4 @@
+import { readOptionalJson } from "../core/body";
 import { and, asc, eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 
@@ -261,7 +262,7 @@ export async function claimSpot(
         isV2 && target.offerId
           ? `guest:${target.id}:${target.offerId}`
           : `guest:${target.id}:${String(now.getTime())}`,
-        input.prepaid ? { prepaid: input.prepaid } : {},
+        { ...(input.prepaid ? { prepaid: input.prepaid } : {}), skipIfAlreadyCharged: true },
       );
       const chargedSek = chargeRes.reused || !chargeRes.entryId ? 0 : eventSeatFeeSek(e);
 
@@ -347,7 +348,7 @@ export async function claimSpot(
       row.tier,
       null,
       isV2 && row.offerId ? `${row.id}:${row.offerId}` : `${row.id}:${String(now.getTime())}`,
-      input.prepaid ? { prepaid: input.prepaid } : {},
+      { ...(input.prepaid ? { prepaid: input.prepaid } : {}), skipIfAlreadyCharged: true },
     );
     const chargedSek = chargeRes.reused || !chargeRes.entryId ? 0 : eventSeatFeeSek(e);
 
@@ -401,7 +402,7 @@ export default new Hono<AppEnv>().use(CLAIM_PATH, contextMiddleware()).post(
     cacheClientErrors: true,
   }),
   async (c) => {
-    const rawBody: unknown = await c.req.json().catch(() => ({}));
+    const rawBody = await readOptionalJson(c);
     const parsed = parseClaimBody(rawBody);
     if (!parsed) return c.json({ error: "invalid_body" }, 400);
     const eventId = c.req.param("id");

@@ -44,13 +44,33 @@ export const pad2 = (n: number) => String(n).padStart(2, "0");
 function parseDate(date: string): { y: number; m: number; d: number } {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
   if (!match) throw new Error(`stockholm: bad date ${date}`);
-  return { y: Number(match[1]), m: Number(match[2]), d: Number(match[3]) };
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  const check = new Date(Date.UTC(y, m - 1, d));
+  if (
+    m < 1 ||
+    m > 12 ||
+    d < 1 ||
+    d > 31 ||
+    check.getUTCFullYear() !== y ||
+    check.getUTCMonth() + 1 !== m ||
+    check.getUTCDate() !== d
+  ) {
+    throw new Error(`stockholm: invalid calendar date ${date}`);
+  }
+  return { y, m, d };
 }
 
 function parseTime(time: string): { h: number; min: number } {
   const match = /^(\d{2}):(\d{2})$/.exec(time);
   if (!match) throw new Error(`stockholm: bad time ${time}`);
-  return { h: Number(match[1]), min: Number(match[2]) };
+  const h = Number(match[1]);
+  const min = Number(match[2]);
+  if (h > 23 || min > 59) {
+    throw new Error(`stockholm: invalid time ${time}`);
+  }
+  return { h, min };
 }
 
 /** Calendar date ↔ epoch-day maths in UTC: no zone, no DST. */
@@ -126,11 +146,16 @@ export function utcToStockholmInput(iso: string): string {
 
 /** `"YYYY-MM-DDTHH:mm"` (or with `:ss`) in `Europe/Stockholm` → UTC ISO string, or `null` if invalid. */
 export function stockholmInputToUtc(value: string): string | null {
-  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2})?$/.exec(value.trim());
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::(\d{2}))?$/.exec(value.trim());
   if (!match) return null;
-  const [, date, time] = match;
+  const [, date, time, sec] = match;
   if (!date || !time) return null;
-  return stockholmToUtc(date, time);
+  if (sec !== undefined && Number(sec) > 59) return null;
+  try {
+    return stockholmToUtc(date, time);
+  } catch {
+    return null;
+  }
 }
 
 /** UTC ISO instant of 00:00 Stockholm time on `day` (`YYYY-MM-DD`). */

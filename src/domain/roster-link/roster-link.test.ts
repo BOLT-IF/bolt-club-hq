@@ -245,4 +245,24 @@ describe("roster-link domain (S8.3)", () => {
     const fragment = encodeRosterImportPayload(payload);
     expect(fragment.length).toBeLessThan(2000);
   });
+
+  it("caps payload at 200 players and fragment at 8,192 characters", () => {
+    const players = Array.from({ length: 220 }, (_, i) => ({
+      name: `Player ${String(i + 1).padStart(3, "0")} ${"X".repeat(80)}`,
+      rosterName: `P${String(i + 1).padStart(3, "0")} ${"Y".repeat(40)}`,
+      guest: false,
+      tier: 1,
+      confirmedAt: new Date(Date.UTC(2027, 0, 10, 10, 0, i)),
+    }));
+    const payload = buildRosterImportPayload(
+      { title: "Big Session", startsAt: new Date("2027-01-14T18:00:00Z") },
+      players,
+    );
+    expect(payload.players).toHaveLength(200);
+    const fragment = encodeRosterImportPayload(payload);
+    expect(fragment.length).toBeLessThanOrEqual(8192);
+    const decoded = decodeRosterImportFragment(fragment);
+    expect(decoded.players.length).toBeLessThan(200);
+    expect(decoded.players[0]?.name).toBe(payload.players[0]?.name);
+  });
 });

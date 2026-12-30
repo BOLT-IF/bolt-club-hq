@@ -1,6 +1,8 @@
 export const ROSTER_IMPORT_VERSION = 1 as const;
 export const ROSTER_IMPORT_SOURCE = "bolt-club-hq" as const;
 const MAX_FIELD_LEN = 120;
+export const MAX_ROSTER_PLAYERS = 200;
+export const MAX_ROSTER_FRAGMENT_LEN = 8192;
 
 export interface RosterEventInput {
   readonly title: string;
@@ -60,14 +62,14 @@ export function buildRosterImportPayload(
   event: RosterEventInput,
   players: readonly RosterPlayerInput[],
 ): RosterImportV1Payload {
-  const sorted = [...players].sort(comparePlayers);
-  const format = event.format?.trim();
+  const sorted = [...players].sort(comparePlayers).slice(0, MAX_ROSTER_PLAYERS);
+  const format = event.format?.trim().slice(0, MAX_FIELD_LEN);
 
   return {
     v: ROSTER_IMPORT_VERSION,
     source: ROSTER_IMPORT_SOURCE,
     event: {
-      title: event.title.trim(),
+      title: event.title.trim().slice(0, MAX_FIELD_LEN),
       starts_at: formatUtcIso(event.startsAt),
       ...(format ? { format } : {}),
     },
@@ -100,9 +102,26 @@ function fromBase64Url(encoded: string): Uint8Array {
   return bytes;
 }
 
-/** Encodes a `roster-import/v1` payload as unpadded base64url UTF-8 JSON. */
+/** Encodes a `roster-import/v1` payload as unpadded base64url UTF-8 JSON (capped at 8,192 chars). */
 export function encodeRosterImportPayload(payload: RosterImportV1Payload): string {
-  return toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
+  const encoded = toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
+  if (encoded.length <= MAX_ROSTER_FRAGMENT_LEN) return encoded;
+  // Trim trailing lowest-priority players so the fragment stays within contract bounds.
+  let lo = 0;
+  let hi = payload.players.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const candidate = toBase64Url(
+      new TextEncoder().encode(
+        JSON.stringify({ ...payload, players: payload.players.slice(0, mid) }),
+      ),
+    );
+    if (candidate.length <= MAX_ROSTER_FRAGMENT_LEN) lo = mid;
+    else hi = mid - 1;
+  }
+  return toBase64Url(
+    new TextEncoder().encode(JSON.stringify({ ...payload, players: payload.players.slice(0, lo) })),
+  );
 }
 
 /** Decodes a `roster-import/v1` base64url fragment back into its JSON payload. */

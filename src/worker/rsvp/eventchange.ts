@@ -2,16 +2,7 @@ import { and, asc, eq, inArray, isNull, notExists, or } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { alias } from "drizzle-orm/pg-core";
 
-import {
-  event,
-  guest,
-  ledgerEntry,
-  member,
-  rsvp,
-  series,
-  seriesCaptain,
-  type AdhocFeeMode,
-} from "../../../db/schema";
+import { event, guest, ledgerEntry, rsvp, series, type AdhocFeeMode } from "../../../db/schema";
 import { waiverCoverSek } from "../../domain/ledger";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
@@ -29,6 +20,7 @@ import { createLedgerService } from "../ledger/service";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { closeEventLocked } from "./close";
+import { resolveEventContactNames } from "./event-contacts";
 import { resolveEventBookingPolicy } from "./policy";
 import { eventSeatFeeSek } from "./refill";
 
@@ -50,34 +42,6 @@ const stockholmDeadlineFmt = new Intl.DateTimeFormat("en-GB", {
 
 function formatStockholmDeadline(d: Date): string {
   return stockholmDeadlineFmt.format(d);
-}
-
-async function resolveEventContactNames(
-  tx: Tx,
-  e: Pick<typeof event.$inferSelect, "seriesId" | "createdBy">,
-): Promise<string> {
-  if (e.seriesId !== null) {
-    const captains = await tx
-      .select({ displayName: member.displayName })
-      .from(seriesCaptain)
-      .innerJoin(member, eq(member.id, seriesCaptain.memberId))
-      .where(and(eq(seriesCaptain.seriesId, e.seriesId), eq(member.status, "active")))
-      .orderBy(asc(member.displayName), asc(member.id));
-    if (captains.length > 0) return captains.map((c) => c.displayName).join(", ");
-  }
-  const [creator] = await tx
-    .select({ displayName: member.displayName, status: member.status })
-    .from(member)
-    .where(eq(member.id, e.createdBy))
-    .limit(1);
-  if (creator && creator.status === "active") return creator.displayName;
-  const [anyAdmin] = await tx
-    .select({ displayName: member.displayName })
-    .from(member)
-    .where(and(eq(member.role, "admin"), eq(member.status, "active")))
-    .orderBy(asc(member.displayName), asc(member.id))
-    .limit(1);
-  return anyAdmin?.displayName ?? "a club admin";
 }
 
 export function isInMaterialChangeWindow(e: { materialChangeAt: Date | null }, now: Date): boolean {
@@ -132,6 +96,9 @@ async function reverseIfNotPartiallyWaived(
     entryId: row.id,
     idempotencyKey: `${keyPrefix}:${row.id}`,
   });
+  // The reversal shifts FIFO payment/waiver cover onto later charges, so a cached
+  // itemization is stale: the next charge for this member must be re-evaluated.
+  itemizedCache.delete(row.memberId);
   return "reversed";
 }
 
@@ -757,7 +724,9 @@ export async function updateEventDetails(
         Math.min(now.getTime() + FREE_CANCEL_WINDOW_MS, updated.startsAt.getTime()),
       );
       const deadlineStr = formatStockholmDeadline(freeUntil);
-      const contactNames = await resolveEventContactNames(tx, updated);
+      const contactNames = (
+        await resolveEventContactNames(tx, updated, { adminFallback: true })
+      ).join(", ");
       const feeSek = eventSeatFeeSek(updated);
       const feePart = feeSek > 0 ? ` (${String(feeSek)} kr)` : "";
 

@@ -120,7 +120,13 @@ export async function focusOrOpen(
   const windows = await clients.matchAll({ type: "window", includeUncontrolled: true });
   const open = windows.find((w) => new URL(w.url).origin === origin);
   if (open) {
-    await open.navigate?.(target);
+    if (open.url !== target) {
+      try {
+        await open.navigate?.(target);
+      } catch {
+        // Still focus the open window if navigate fails on a backgrounded client.
+      }
+    }
     await open.focus();
     return;
   }

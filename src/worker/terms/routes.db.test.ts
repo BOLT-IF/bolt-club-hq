@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-call -- response bodies are asserted field by field; typing every shape adds nothing. */
 import { and, eq } from "drizzle-orm";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   auditLog,
@@ -535,6 +535,28 @@ describe("terms, series, captains, clone (S3.1)", () => {
       await seedPass("s1", "p1");
       await t.db.insert(seriesCaptain).values({ seriesId: "s1", memberId: captain.id });
     }
+
+    it("retries share slugs already in the database or reserved for another copy", async () => {
+      await seedTerm("t1", "active");
+      await seedSeries("s1", "t1", { shareSlug: "2222222222" });
+      await seedSeries("s2", "t1");
+      const random = vi
+        .spyOn(crypto, "getRandomValues")
+        .mockReturnValueOnce(new Uint8Array(10).fill(0))
+        .mockReturnValueOnce(new Uint8Array(10).fill(1))
+        .mockReturnValueOnce(new Uint8Array(10).fill(1))
+        .mockReturnValueOnce(new Uint8Array(10).fill(2));
+      try {
+        const res = await call(admin, "POST", "/terms/t1/clone", cloneBody, {
+          "Idempotency-Key": "repeat-slug",
+        });
+        expect(res.status).toBe(201);
+        const copied = await t.db.select().from(series).where(eq(series.termId, res.body.term.id));
+        expect(copied.map((entry) => entry.shareSlug).sort()).toEqual(["3333333333", "4444444444"]);
+      } finally {
+        random.mockRestore();
+      }
+    });
 
     it("copies the series into a new draft term, without events, passes or skip-dates", async () => {
       await seedSource();

@@ -7,6 +7,7 @@ export interface AuthState {
   readonly enabled: boolean;
   readonly isLoaded: boolean;
   readonly isSignedIn: boolean;
+  readonly sessionId?: string | null;
 }
 
 export const AuthStateContext = createContext<AuthState>({
@@ -77,9 +78,16 @@ function ClerkApiBridge() {
 }
 
 function ClerkStateProvider({ children }: { readonly children: ReactNode }) {
-  const { isLoaded, isSignedIn } = useAuth();
+  const { isLoaded, isSignedIn, sessionId } = useAuth();
   return (
-    <AuthStateContext.Provider value={{ enabled: true, isLoaded, isSignedIn: Boolean(isSignedIn) }}>
+    <AuthStateContext.Provider
+      value={{
+        enabled: true,
+        isLoaded,
+        isSignedIn: Boolean(isSignedIn),
+        sessionId: sessionId ?? null,
+      }}
+    >
       {children}
     </AuthStateContext.Provider>
   );

@@ -26,6 +26,8 @@ export interface CloseDueOptions {
   targetEventId?: string;
   /** Prioritize this share slug if due (e.g. GET /events/by-slug/:slug). */
   targetSlug?: string;
+  /** Close only the target, never unrelated overdue events (keeps lock scope to one event). */
+  onlyTarget?: boolean;
 }
 
 function buildCloseNotification(
@@ -476,7 +478,7 @@ export async function closeDueEvents(
   }
 
   const remaining = limit === null ? null : limit - ids.length;
-  if (remaining === null || remaining > 0) {
+  if (!options.onlyTarget && (remaining === null || remaining > 0)) {
     const cond = targetId !== undefined ? and(baseCond, ne(event.id, targetId)) : baseCond;
     const query = db
       .select({ id: event.id })

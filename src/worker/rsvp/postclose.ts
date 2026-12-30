@@ -1,15 +1,7 @@
 import { and, asc, eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 
-import {
-  clubSettings,
-  event,
-  guest,
-  member,
-  rsvp,
-  series,
-  seriesCaptain,
-} from "../../../db/schema";
+import { clubSettings, event, guest, member, rsvp, series } from "../../../db/schema";
 import { promote } from "../../domain/allocation";
 import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
@@ -20,12 +12,18 @@ import type { PrepaidPort } from "../core/ports";
 import { canAccessEvent, canMemberAccessEvent } from "../events/audience";
 import { isEventInDraftTerm } from "../events/model";
 import { rsvpTier } from "../events/oneoff-rules";
+import { createLedgerService } from "../ledger/service";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
+import { readOptionalJson } from "../core/body";
 import { closeDueEvents } from "./close";
 import { recordBookingAction, type BookingActionKey } from "./contracts";
 import { rsvpDeps } from "./deps";
-import { isInMaterialChangeWindow, reverseMemberEventCharges } from "./eventchange";
+import {
+  FREE_CANCEL_WINDOW_MS,
+  isInMaterialChangeWindow,
+  reverseMemberEventCharges,
+} from "./eventchange";
 import {
   type EventRow,
   type GuestRow,
@@ -50,6 +48,9 @@ import {
   withBookingActionRecovery,
   type StaleActionError,
 } from "./offers";
+import { recordLateCancellationCharge } from "./late-cancellation";
+import { inspectSeatCharges } from "./organizer-preview";
+import { resolveEventContactNames } from "./event-contacts";
 import { resolveEventBookingPolicy } from "./policy";
 import {
   afterSeatsFilled,
@@ -130,16 +131,24 @@ function parseCancelBody(body: unknown): {
   action?: CancelAction;
   expectedStatus?: RsvpStatus;
   expectedFreeCancel?: boolean;
+  expectedReversalSek?: number;
 } | null {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
   const obj = body as Record<string, unknown>;
-  const allowed = new Set(["guestId", "action", "expectedStatus", "expectedFreeCancel"]);
+  const allowed = new Set([
+    "guestId",
+    "action",
+    "expectedStatus",
+    "expectedFreeCancel",
+    "expectedReversalSek",
+  ]);
   if (Object.keys(obj).some((k) => !allowed.has(k))) return null;
   const out: {
     guestId?: string;
     action?: CancelAction;
     expectedStatus?: RsvpStatus;
     expectedFreeCancel?: boolean;
+    expectedReversalSek?: number;
   } = {};
   if (obj.guestId !== undefined) {
     if (typeof obj.guestId !== "string" || obj.guestId.trim() === "") return null;
@@ -158,6 +167,10 @@ function parseCancelBody(body: unknown): {
   if (obj.expectedFreeCancel !== undefined) {
     if (typeof obj.expectedFreeCancel !== "boolean") return null;
     out.expectedFreeCancel = obj.expectedFreeCancel;
+  }
+  if (obj.expectedReversalSek !== undefined) {
+    if (!isSafeNonNegInt(obj.expectedReversalSek)) return null;
+    out.expectedReversalSek = obj.expectedReversalSek;
   }
   return out;
 }
@@ -217,26 +230,6 @@ async function getCutoffMinutes(db: Db | Tx, e: Pick<EventRow, "seriesId">): Pro
     .from(clubSettings)
     .where(eq(clubSettings.id, 1));
   return settings?.cutoff ?? DEFAULT_CUTOFF_MIN;
-}
-
-async function contactNamesForEvent(
-  db: Db | Tx,
-  e: Pick<EventRow, "seriesId" | "createdBy">,
-): Promise<string[]> {
-  if (e.seriesId) {
-    const captains = await db
-      .select({ displayName: member.displayName })
-      .from(seriesCaptain)
-      .innerJoin(member, eq(member.id, seriesCaptain.memberId))
-      .where(and(eq(seriesCaptain.seriesId, e.seriesId), eq(member.status, "active")))
-      .orderBy(asc(member.displayName));
-    if (captains.length > 0) return captains.map((c) => c.displayName);
-  }
-  const [creator] = await db
-    .select({ displayName: member.displayName })
-    .from(member)
-    .where(and(eq(member.id, e.createdBy), eq(member.status, "active")));
-  return creator ? [creator.displayName] : [];
 }
 
 export async function runPromotionAndRefill(
@@ -598,7 +591,7 @@ export async function putLateRsvp(
             keyPrefix: "free-cancel",
           });
         }
-        await cancelGuestRow(tx, g, now, freeWindow);
+        await cancelGuestRow(tx, g, now, freeWindow, clock, isV2);
       } else if (name !== g.name) {
         await tx.update(guest).set({ name }).where(eq(guest.id, g.id));
       }
@@ -645,9 +638,12 @@ async function cancelGuestRow(
   g: GuestRow,
   now: Date,
   freeWindow: boolean,
+  clock: Clock,
+  isV2: boolean,
 ): Promise<boolean> {
   const wasConfirmed = g.status === "confirmed";
   const isLate = wasConfirmed && !freeWindow;
+  if (isLate && isV2) await recordLateCancellationCharge(tx, clock, g, now);
   await tx
     .update(guest)
     .set({
@@ -671,6 +667,7 @@ export async function lateCancelRsvp(
     action?: CancelAction;
     expectedStatus?: RsvpStatus;
     expectedFreeCancel?: boolean;
+    expectedReversalSek?: number;
     bookingAction?: BookingActionKey;
     enforceAccess?: boolean;
   },
@@ -683,10 +680,10 @@ export async function lateCancelRsvp(
     }
   }
 
-  await closeDueEvents(db, clock, { targetEventId: input.eventId });
+  await closeDueEvents(db, clock, { targetEventId: input.eventId, onlyTarget: true });
 
   return db.transaction(async (tx) => {
-    const [e] = await tx.select().from(event).where(eq(event.id, input.eventId)).for("update");
+    const e = await lockBookingEvent(tx, input.eventId);
     if (!e) return { ok: false, error: "not_found" } as const;
     const isV2 = resolveEventBookingPolicy(e) === "v2";
     if (isV2) {
@@ -715,6 +712,29 @@ export async function lateCancelRsvp(
 
     const currentGuests = await guestsOf(tx, row.id);
     const freeWindow = isInMaterialChangeWindow(e, now);
+
+    if (input.expectedReversalSek !== undefined) {
+      // Waiver writes take the same member lock. Check the displayed amount before any mutation.
+      await tx
+        .select({ id: member.id })
+        .from(member)
+        .where(eq(member.id, input.memberId))
+        .for("update");
+      const confirmedGuestIds = currentGuests
+        .filter((g) => g.status === "confirmed" && (!input.guestId || input.guestId === g.id))
+        .map((g) => g.id);
+      const amount = freeWindow
+        ? (
+            await inspectSeatCharges(tx, clock, e, input.memberId, {
+              includeMember: !input.guestId && row.status === "confirmed",
+              guestIds: confirmedGuestIds,
+            })
+          ).reversedSek
+        : null;
+      if (amount !== input.expectedReversalSek) {
+        return { ok: false, error: "stale_action", reason: "reversal_changed" } as const;
+      }
+    }
 
     if (input.guestId) {
       const target = currentGuests.find((g) => g.id === input.guestId && isActive(g.status));
@@ -747,7 +767,7 @@ export async function lateCancelRsvp(
           keyPrefix: "free-cancel",
         });
       }
-      const wasConfirmed = await cancelGuestRow(tx, target, now, freeWindow);
+      const wasConfirmed = await cancelGuestRow(tx, target, now, freeWindow, clock, isV2);
 
       if (wasConfirmed) {
         await runPromotionAndRefill(tx, clock, e, row.id);
@@ -802,6 +822,7 @@ export async function lateCancelRsvp(
     }
 
     const isLate = hostWasConfirmed && !freeWindow;
+    if (isLate && isV2) await recordLateCancellationCharge(tx, clock, row, now);
     const [cancelled] = await tx
       .update(rsvp)
       .set({
@@ -823,7 +844,7 @@ export async function lateCancelRsvp(
     let freedSpot = hostWasConfirmed;
     for (const g of currentGuests) {
       if (!isActive(g.status)) continue;
-      if (await cancelGuestRow(tx, g, now, freeWindow)) freedSpot = true;
+      if (await cancelGuestRow(tx, g, now, freeWindow, clock, isV2)) freedSpot = true;
     }
 
     if (freedSpot) {
@@ -866,6 +887,7 @@ export default new Hono<AppEnv>()
     const hasStarted = e.startsAt <= now;
     const bookingPolicy = resolveEventBookingPolicy(e);
 
+    const freeCancel = !hasStarted && e.status === "closed" && isInMaterialChangeWindow(e, now);
     const status = await c.var.db.transaction(
       async (tx) => {
         const row = await findRsvp(tx, eventId, memberId);
@@ -889,6 +911,26 @@ export default new Hono<AppEnv>()
           (row?.status === "offered" || activeGuests.some((g) => g.status === "offered"));
         const offerId = hasStarted || row?.status !== "offered" ? null : (row.offerId ?? null);
         const seatFeeSek = isUnsettledTotalEvent(e) ? null : eventSeatFeeSek(e);
+        let freeCancelReversal: { bookingSek: number; guestSek: Record<string, number> } | null =
+          null;
+        if (freeCancel && row && isActive(row.status)) {
+          const confirmedGuests = activeGuests.filter((g) => g.status === "confirmed");
+          const itemized = new Map<
+            string,
+            Awaited<ReturnType<ReturnType<typeof createLedgerService>["itemize"]>>
+          >();
+          const quote = (includeMember: boolean, guestIds: string[]) =>
+            inspectSeatCharges(tx, c.var.clock, e, memberId, { includeMember, guestIds }, itemized);
+          const booking = await quote(
+            row.status === "confirmed",
+            confirmedGuests.map((g) => g.id),
+          );
+          const guestSek: Record<string, number> = {};
+          for (const g of confirmedGuests) {
+            guestSek[g.id] = (await quote(false, [g.id])).reversedSek;
+          }
+          freeCancelReversal = { bookingSek: booking.reversedSek, guestSek };
+        }
         return {
           rsvp: row ? toView(row, rowGuests, { hideExpiredOffers: hasStarted }) : null,
           freeSpots,
@@ -899,9 +941,15 @@ export default new Hono<AppEnv>()
           seatFeeSek,
           coveredByPass: memberFee.coveredByPass,
           hasRetainedCharge: memberFee.hasRetainedCharge,
-          inFreeCancelWindow: isInMaterialChangeWindow(e, now),
+          inFreeCancelWindow: freeCancel,
+          freeCancelReversal,
           freeCancelUntil: e.materialChangeAt
-            ? new Date(e.materialChangeAt.getTime() + 24 * 60 * 60_000).toISOString()
+            ? new Date(
+                Math.min(
+                  e.materialChangeAt.getTime() + FREE_CANCEL_WINDOW_MS,
+                  e.startsAt.getTime(),
+                ),
+              ).toISOString()
             : null,
           offerExpired,
           offerId,
@@ -913,7 +961,7 @@ export default new Hono<AppEnv>()
 
     const [cutoffMin, contactNames] = await Promise.all([
       getCutoffMinutes(c.var.db, e),
-      contactNamesForEvent(c.var.db, e),
+      resolveEventContactNames(c.var.db, e),
     ]);
     const isPastCutoff = now.getTime() >= e.startsAt.getTime() - cutoffMin * 60_000;
     const canDirectJoin =
@@ -936,14 +984,14 @@ export default new Hono<AppEnv>()
     LATE_PATH,
     requireGuard("member"),
     withBookingActionRecovery(`PUT /api/v1${LATE_PATH}`, {
-      parse: (raw) => parseLateBody(raw ?? {}),
+      parse: parseLateBody,
       actionOf: (parsed) => parsed.action ?? "join",
-      hashPayload: (raw) => raw ?? {},
+      hashPayload: (raw) => raw,
       hydrate: hydrateBookingActionResponse,
       cacheClientErrors: true,
     }),
     async (c) => {
-      const rawBody: unknown = await c.req.json().catch(() => ({}));
+      const rawBody = await readOptionalJson(c);
       const parsed = parseLateBody(rawBody);
       if (!parsed) return c.json({ error: "invalid_body" }, 400);
       const eventId = c.req.param("id");
@@ -978,14 +1026,14 @@ export default new Hono<AppEnv>()
     CANCEL_PATH,
     requireGuard("member"),
     withBookingActionRecovery(`POST /api/v1${CANCEL_PATH}`, {
-      parse: (raw) => parseCancelBody(raw ?? {}),
+      parse: parseCancelBody,
       actionOf: (parsed) => parsed.action ?? "late_cancel",
-      hashPayload: (raw) => raw ?? {},
+      hashPayload: (raw) => raw,
       hydrate: hydrateBookingActionResponse,
       cacheClientErrors: true,
     }),
     async (c) => {
-      const rawBody: unknown = await c.req.json().catch(() => ({}));
+      const rawBody = await readOptionalJson(c);
       const parsed = parseCancelBody(rawBody);
       if (!parsed) return c.json({ error: "invalid_body" }, 400);
       const eventId = c.req.param("id");
@@ -1013,6 +1061,9 @@ export default new Hono<AppEnv>()
         ...(parsed.expectedStatus !== undefined ? { expectedStatus: parsed.expectedStatus } : {}),
         ...(parsed.expectedFreeCancel !== undefined
           ? { expectedFreeCancel: parsed.expectedFreeCancel }
+          : {}),
+        ...(parsed.expectedReversalSek !== undefined
+          ? { expectedReversalSek: parsed.expectedReversalSek }
           : {}),
         ...(bookingAction ? { bookingAction } : {}),
       });

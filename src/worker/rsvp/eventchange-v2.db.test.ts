@@ -6,7 +6,9 @@ import {
   auditLog,
   clubSettings,
   event,
+  guest,
   ledgerEntry,
+  rsvp,
   notification,
   receipt,
   receiptEntry,
@@ -26,6 +28,7 @@ import { createTestDatabase, type TestDatabase } from "../test-support/database"
 import { makeMember } from "../test-support/factories";
 import { FakePrepaid, FakePublishOg } from "../test-support/fakes";
 import type { AppEnv } from "../types";
+import claimRoutes from "./claim";
 import { closeEvent } from "./close";
 import { configureRsvpDeps } from "./deps";
 import eventchangeRoutes from "./eventchange";
@@ -48,6 +51,7 @@ describe("S14.1 commitment-safe edits (event + recurrence) & partially waived re
     new Hono<AppEnv>()
       .use("*", requestIdMiddleware({ now: () => clock.now().getTime() }))
       .route("/", rsvpRoutes)
+      .route("/", claimRoutes)
       .route("/", postcloseRoutes)
       .route("/", eventchangeRoutes)
       .route("/", organizerRoutes)
@@ -149,6 +153,226 @@ describe("S14.1 commitment-safe edits (event + recurrence) & partially waived re
     configureRsvpDeps({});
     configureEventsDeps({});
     await t.close();
+  });
+
+  it.each([
+    ["PUT", "/rsvp"],
+    ["PUT", "/rsvp/late"],
+    ["POST", "/rsvp/late-cancel"],
+    ["POST", "/claim"],
+  ])("rejects malformed JSON on %s %s", async (method, endpoint) => {
+    const player = await makeMember(t.db);
+    const response = await app().request(
+      "/events/missing" + endpoint,
+      {
+        method,
+        headers: {
+          [TEST_IDENTITY_HEADER]: player.clerkUserId,
+          "Idempotency-Key": "malformed-json",
+          "Content-Type": "application/json",
+        },
+        body: "{",
+      },
+      testEnv,
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "invalid_body" });
+  });
+
+  it("rechecks waiver allocation after reversing another charge for the same payer", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const payer = await makeMember(t.db);
+    const cancelled = await seedSeriesAndEvent(admin.id, { adhocFee: 85 });
+    const other = await seedSeriesAndEvent(admin.id, { startsAt: at(72), endsAt: at(74) });
+    const ledger = createLedgerService({ db: t.db, clock });
+    const first = await ledger.charge({
+      memberId: payer.id,
+      eventId: cancelled.id,
+      amountSek: 100,
+      reason: "adhoc",
+      idempotencyKey: "fifo-first",
+    });
+    clock.set(at(1));
+    await ledger.charge({
+      memberId: payer.id,
+      eventId: other.id,
+      amountSek: 100,
+      reason: "adhoc",
+      idempotencyKey: "fifo-other",
+    });
+    clock.set(at(2));
+    const last = await ledger.charge({
+      memberId: payer.id,
+      eventId: cancelled.id,
+      amountSek: 85,
+      reason: "adhoc",
+      idempotencyKey: "fifo-last",
+    });
+    clock.set(at(3));
+    await ledger.recordPayment({
+      memberId: payer.id,
+      amountSek: 100,
+      actor: { ...admin, seriesIds: [] },
+      idempotencyKey: "fifo-payment",
+    });
+    clock.set(at(4));
+    await ledger.adjust({
+      memberId: payer.id,
+      amountSek: -75,
+      reason: "waiver",
+      note: "Waive fees",
+      actor: { ...admin, seriesIds: [] },
+      idempotencyKey: "fifo-waiver",
+    });
+
+    const response = await send("POST", `/events/${cancelled.id}/cancel`, admin.clerkUserId, {
+      body: { reason: "Court unavailable" },
+    });
+    expect(response.status).toBe(200);
+    expect(await ledger.balance(payer.id)).toBe(10);
+    const rows = await t.db.select().from(ledgerEntry).where(eq(ledgerEntry.kind, "reversal"));
+    expect(rows.map((row) => row.reversesEntryId)).toEqual([first.entryId]);
+    const [review] = await t.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.action, "ledger.reversal_review_needed"));
+    expect(review?.entityId).toBe(last.entryId);
+  });
+
+  it("quotes the booking and individual guest reversals and refuses a stale quote", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const player = await makeMember(t.db);
+    const ev = await seedSeriesAndEvent(admin.id, { adhocFee: 85 });
+    const base = `/events/${ev.id}/rsvp`;
+    await send("PUT", base, player.clerkUserId, { body: { guests: ["Ravi"] } });
+    clock.set(at(24));
+    expect(await closeEvent(t.db, clock, ev.id)).toBe(true);
+    clock.set(at(25));
+    await t.db.update(event).set({ materialChangeAt: clock.now() }).where(eq(event.id, ev.id));
+    const [guestSeat] = await t.db.select().from(guest).where(eq(guest.eventId, ev.id));
+    if (!guestSeat) throw new Error("Missing guest");
+    const state = await send("GET", base + "/postclose", player.clerkUserId);
+    expect(await state.json()).toMatchObject({
+      freeCancelReversal: { bookingSek: 170, guestSek: { [guestSeat.id]: 85 } },
+    });
+
+    const ledger = createLedgerService({ db: t.db, clock });
+    await ledger.adjust({
+      memberId: player.id,
+      amountSek: -10,
+      reason: "waiver",
+      note: "Partial waiver",
+      actor: { ...admin, seriesIds: [] },
+      idempotencyKey: "after-free-quote",
+    });
+    const cancel = await send("POST", base + "/late-cancel", player.clerkUserId, {
+      body: { action: "late_cancel", expectedFreeCancel: true, expectedReversalSek: 170 },
+    });
+    expect(cancel.status).toBe(409);
+    expect(await cancel.json()).toMatchObject({
+      error: "stale_action",
+      reason: "reversal_changed",
+    });
+    const [seat] = await t.db.select().from(rsvp).where(eq(rsvp.eventId, ev.id));
+    expect(seat?.status).toBe("confirmed");
+    expect(await ledger.balance(player.id)).toBe(160);
+  });
+
+  it.each([true, false])(
+    "corrects a late cancellation with recorded charge attribution: %s",
+    async (attributed) => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const player = await makeMember(t.db);
+      const ev = await seedSeriesAndEvent(admin.id, { adhocFee: 85 });
+      await send("PUT", `/events/${ev.id}/rsvp`, player.clerkUserId, { body: { guests: [] } });
+      clock.set(at(24));
+      expect(await closeEvent(t.db, clock, ev.id)).toBe(true);
+      clock.set(at(26));
+      const cancelled = await send(
+        "POST",
+        `/events/${ev.id}/rsvp/late-cancel`,
+        player.clerkUserId,
+        {
+          body: { action: "late_cancel" },
+        },
+      );
+      expect(cancelled.status).toBe(200);
+      if (!attributed)
+        await t.db.delete(auditLog).where(eq(auditLog.action, "event.late_cancellation_charge"));
+      clock.set(at(51));
+      const path = `/events/${ev.id}/roster/remove`;
+      const body = { memberId: player.id, reason: "admin_correction" };
+      const quote = await send("POST", path + "/preview", admin.clerkUserId, { body });
+      expect(quote.status).toBe(200);
+      const { preview } = await quote.json<{ preview: { expected: unknown } }>();
+      expect(preview).toMatchObject({
+        reversedSek: attributed ? 85 : 0,
+        reviewNeededCount: attributed ? 0 : 1,
+      });
+      const corrected = await send("POST", path, admin.clerkUserId, {
+        body: {
+          ...body,
+          expected: preview.expected,
+          note: "Received the cancellation request on time",
+        },
+      });
+      expect(corrected.status).toBe(200);
+      const [seat] = await t.db.select().from(rsvp).where(eq(rsvp.eventId, ev.id));
+      expect(seat).toMatchObject({
+        status: "cancelled",
+        firstLateCancelledAt: null,
+        cancelledAt: at(26),
+      });
+      const ledger = createLedgerService({ db: t.db, clock });
+      expect(await ledger.balance(player.id)).toBe(attributed ? 0 : 85);
+      const reviews = await t.db
+        .select()
+        .from(auditLog)
+        .where(eq(auditLog.action, "ledger.reversal_review_needed"));
+      expect(reviews).toHaveLength(attributed ? 0 : 1);
+    },
+  );
+
+  it("corrects a linked late guest without cancelling the host or changing capacity", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const player = await makeMember(t.db);
+    const ev = await seedSeriesAndEvent(admin.id, { adhocFee: 85 });
+    const path = `/events/${ev.id}`;
+    await send("PUT", path + "/rsvp", player.clerkUserId, { body: { guests: ["Ravi"] } });
+    clock.set(at(24));
+    expect(await closeEvent(t.db, clock, ev.id)).toBe(true);
+    const [guestSeat] = await t.db.select().from(guest).where(eq(guest.eventId, ev.id));
+    if (!guestSeat) throw new Error("Missing guest");
+    clock.set(at(26));
+    const cancelled = await send("POST", path + "/rsvp/late-cancel", player.clerkUserId, {
+      body: { action: "late_cancel", guestId: guestSeat.id },
+    });
+    expect(cancelled.status).toBe(200);
+    const adminRoster = await send("GET", path + "/attendees", admin.clerkUserId);
+    expect(await adminRoster.json()).toMatchObject({
+      declined: [{ guestId: guestSeat.id, status: "late_cancelled" }],
+    });
+    const memberRoster = await send("GET", path + "/attendees", player.clerkUserId);
+    expect(await memberRoster.json()).toMatchObject({ declined: [] });
+    const body = { memberId: player.id, guestId: guestSeat.id, reason: "admin_correction" };
+    const quote = await send("POST", path + "/roster/remove/preview", admin.clerkUserId, { body });
+    expect(quote.status).toBe(200);
+    const { preview } = await quote.json<{ preview: { expected: unknown } }>();
+    expect(preview).toMatchObject({
+      reversedSek: 85,
+      capacityAfter: ev.capacity,
+      canRestoreCapacity: false,
+    });
+    const corrected = await send("POST", path + "/roster/remove", admin.clerkUserId, {
+      body: { ...body, expected: preview.expected, note: "Documented timely guest cancellation" },
+    });
+    expect(corrected.status).toBe(200);
+    expect(await corrected.json()).toMatchObject({
+      rsvp: { status: "confirmed" },
+      guest: { id: guestSeat.id, status: "cancelled" },
+      capacityAfter: ev.capacity,
+    });
+    expect(await createLedgerService({ db: t.db, clock }).balance(player.id)).toBe(85);
   });
 
   it("Scenario 16: partially waived 85 kr charge flags ledger.reversal_review_needed without recrediting forgiven debt, and keeps issued receipt immutable", async () => {

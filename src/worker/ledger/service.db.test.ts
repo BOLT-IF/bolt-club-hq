@@ -525,6 +525,73 @@ describe("ledger service", () => {
       const again = await ledger.reverse({ entryId: charged.entryId, idempotencyKey: "r1" });
       expect(again).toEqual({ entryId: first.entryId, created: false });
       expect(await rowsOf(m.id)).toHaveLength(2);
+
+      // Mismatched reason or amount with the same key must throw idempotency_conflict.
+      expect(
+        await codeOf(
+          ledger.reverse({
+            entryId: charged.entryId,
+            idempotencyKey: "r1",
+            reason: "waiver",
+            note: "mismatch",
+          }),
+        ),
+      ).toBe("idempotency_conflict");
+      expect(
+        await codeOf(
+          ledger.reverse({
+            entryId: charged.entryId,
+            idempotencyKey: "r1",
+            amountSek: 100,
+          }),
+        ),
+      ).toBe("idempotency_conflict");
+    });
+
+    it("partial reversal replay matches only the same amount and reason", async () => {
+      const m = await makeMember(t.db);
+      const charged = await ledger.charge({
+        memberId: m.id,
+        amountSek: 150,
+        reason: "adhoc",
+        idempotencyKey: "c-part",
+      });
+      const first = await ledger.reverse({
+        entryId: charged.entryId,
+        idempotencyKey: "rp-1",
+        reason: "waiver",
+        note: "partial",
+        amountSek: 50,
+      });
+      const replay = await ledger.reverse({
+        entryId: charged.entryId,
+        idempotencyKey: "rp-1",
+        reason: "waiver",
+        note: "partial",
+        amountSek: 50,
+      });
+      expect(replay).toEqual({ entryId: first.entryId, created: false });
+      expect(
+        await codeOf(
+          ledger.reverse({
+            entryId: charged.entryId,
+            idempotencyKey: "rp-1",
+            reason: "waiver",
+            note: "partial",
+            amountSek: 60,
+          }),
+        ),
+      ).toBe("idempotency_conflict");
+      expect(
+        await codeOf(
+          ledger.reverse({
+            entryId: charged.entryId,
+            idempotencyKey: "rp-1",
+            reason: "waiver",
+            note: "partial",
+          }),
+        ),
+      ).toBe("idempotency_conflict");
     });
 
     it("concurrent reversals of one entry under different keys produce exactly one reversal", async () => {

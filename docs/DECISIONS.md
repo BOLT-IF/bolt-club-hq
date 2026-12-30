@@ -4,6 +4,17 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2026-12-30: Late cancellation correction and bulk receipt retries
+
+- Admin correction can amend a late-cancelled seat without changing capacity or reissuing offers. Reverse an eligible charge only when the cancellation recorded its original entry. For older or unverified entries, correct the history and flag the charge for manual ledger review, as confirmed by Ashok. Clear the first late cancellation timestamp only when it belongs to the corrected cancellation.
+- A fresh bulk receipt run uses fresh per-member keys. A retry of an uncertain attempt keeps its key and payload. A definitive stale-preview refusal permits a refreshed preview and a fresh key. The server continues to check for already receipted entries.
+
+## 2026-12-30: Audit remediation for payment-claim retries, privacy and restore drills
+
+- Serialize payment-claim submissions on the member row. A fresh key for a matching pending claim still returns `duplicate_claim`. Existing claims stay available for review, and retries can find claims stored under the earlier ID format.
+- Privacy export includes audit snapshots for the member as subject, including roster beneficiary records. Erasure preserves snapshots about other members. Import replay stores row results without email and uses the matching request to reconstruct the response.
+- Give the disposable restore database a name distinct from production even when it lives on a separate Neon branch. Check the names returned by both connections and commit the reset and restore together.
+
 ## 2026-12-29: S16.3 guest financial lifecycle, event-change notices, privacy & History
 
 - **`/history?eventId=...` fallback link for restricted guest payers:** `organizerAddGuest`, `organizerRemoveMember` guest notices, `updateEventDetails`, and `cancelEvent` check `canAccessEvent` / `canMemberAccessEvent` before setting notification links: payers who hold access route to `/events/<shareSlug>`, while absent or uninvited payers on restricted series route to `/history?eventId=<eventId>` without exposing roster endpoints (`GET /events/:id` and `/attendees` remain `403 not_eligible`).

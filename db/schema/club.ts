@@ -17,6 +17,7 @@ import {
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
+import { RSVP_STATUSES } from "../../src/domain/rsvp-status";
 import { member } from "./identity";
 import { ledgerEntry } from "./money";
 
@@ -221,15 +222,7 @@ export const pass = pgTable("pass", {
   grantedBy: text("granted_by").references(() => member.id),
 });
 
-export const rsvpStatus = pgEnum("rsvp_status", [
-  "requested",
-  "confirmed",
-  "waitlisted",
-  "offered",
-  "cancelled",
-  "late_cancelled",
-  "declined",
-]);
+export const rsvpStatus = pgEnum("rsvp_status", RSVP_STATUSES);
 export const attendance = pgEnum("attendance", ["unknown", "attended", "no_show"]);
 
 export const rsvp = pgTable(

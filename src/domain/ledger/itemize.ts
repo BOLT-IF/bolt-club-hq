@@ -80,50 +80,9 @@ function sortedLiveRows<R extends LedgerRow>(
  * reason "waiver" — that the FIFO allocation applied to the charge `targetId`.
  * Waived debt is forgiven: it must never be reversed back into credit when the
  * charge is undone another way (pass revocation, F-I2-001 / issue #198).
- *
- * Mirrors itemize's walk exactly: both sides allocate the same `matched` kronor
- * in (createdAt, id) order, so the k-th debit-kronor is covered by the k-th
- * credit-kronor; a cursor over the credits tracks which kronor land on the target.
  */
 export function waiverCoverSek(rows: readonly LedgerRow[], targetId: string): number {
-  const { sorted, live } = sortedLiveRows(rows);
-  const target = sorted.find((row) => row.id === targetId);
-  if (target === undefined || target.amountSek <= 0) return 0;
-
-  const isWaiver = (row: LedgerRow) => row.amountSek < 0 && row.reason === "waiver";
-  const debits = live.filter((row) => row.amountSek > 0);
-  const credits = live.filter((row) => row.amountSek < 0);
-  const debitTotal = debits.reduce((sum, row) => sum + row.amountSek, 0);
-  const creditTotal = credits.reduce((sum, row) => sum - row.amountSek, 0);
-  const matched = Math.min(debitTotal, creditTotal);
-
-  let toAllocate = matched;
-  let ci = 0;
-  let cu = 0; // kronor of credits[ci] already consumed by the cursor
-  let waiverCover = 0;
-  const advance = (kronor: number, countWaiver: boolean): void => {
-    let left = kronor;
-    while (left > 0 && ci < credits.length) {
-      const credit = credits[ci];
-      if (credit === undefined) break;
-      const avail = -credit.amountSek - cu;
-      const use = Math.min(avail, left);
-      if (countWaiver && isWaiver(credit)) waiverCover += use;
-      left -= use;
-      cu += use;
-      if (cu >= -credit.amountSek) {
-        ci += 1;
-        cu = 0;
-      }
-    }
-  };
-  for (const debit of debits) {
-    const take = Math.min(debit.amountSek, toAllocate);
-    advance(take, debit.id === targetId);
-    toAllocate -= take;
-    if (toAllocate === 0) break;
-  }
-  return Math.min(waiverCover, target.amountSek);
+  return chargeCovers(rows).get(targetId)?.waiverSek ?? 0;
 }
 
 /** How a debit's allocated kronor were covered (S12.1 receipts; cash = `kind: "payment"` only). */
@@ -132,6 +91,8 @@ export interface ChargeCover {
   allocatedSek: number;
   /** Of those, kronor from non-cash credit: waivers, partial reversals, negative adjustments. */
   nonCashSek: number;
+  /** Kronor from credits stamped with reason "waiver". */
+  waiverSek: number;
   /** createdAt of the payment that supplied the debit's last cash kronor, or null if none did. */
   lastCashAt: number | null;
 }
@@ -139,12 +100,13 @@ export interface ChargeCover {
 const isCash = (row: LedgerRow): boolean => row.kind === "payment";
 
 /**
- * One FIFO walk over the live rows — the same `sortedLiveRows` and credit cursor as
- * `waiverCoverSek` — recording which credits cover each live debit. Entries cancelled by an
- * exact reversal (and the reversals themselves) have no entry in the map.
+ * FIFO credit breakdown for each live debit. Exact reversal pairs have no entry in the map.
  */
 export function chargeCovers(rows: readonly LedgerRow[]): Map<string, ChargeCover> {
-  const { live } = sortedLiveRows(rows);
+  return coversForLiveRows(sortedLiveRows(rows).live);
+}
+
+function coversForLiveRows(live: readonly LedgerRow[]): Map<string, ChargeCover> {
   const debits = live.filter((row) => row.amountSek > 0);
   const credits = live.filter((row) => row.amountSek < 0);
   const debitTotal = debits.reduce((sum, row) => sum + row.amountSek, 0);
@@ -155,7 +117,7 @@ export function chargeCovers(rows: readonly LedgerRow[]): Map<string, ChargeCove
   let ci = 0;
   let cu = 0; // kronor of credits[ci] already consumed by the cursor
   for (const debit of debits) {
-    const cover: ChargeCover = { allocatedSek: 0, nonCashSek: 0, lastCashAt: null };
+    const cover: ChargeCover = { allocatedSek: 0, nonCashSek: 0, waiverSek: 0, lastCashAt: null };
     covers.set(debit.id, cover);
     let left = Math.min(debit.amountSek, toAllocate);
     toAllocate -= left;
@@ -166,6 +128,7 @@ export function chargeCovers(rows: readonly LedgerRow[]): Map<string, ChargeCove
       cover.allocatedSek += use;
       if (isCash(credit)) cover.lastCashAt = credit.createdAt;
       else cover.nonCashSek += use;
+      if (credit.reason === "waiver") cover.waiverSek += use;
       left -= use;
       cu += use;
       if (cu >= -credit.amountSek) {
@@ -222,7 +185,21 @@ export function paidAtFromCover(
  * treated as an ordinary entry, so the balance is always the plain sum.
  */
 export function itemize<R extends LedgerRow>(rows: readonly R[]): ItemizeResult<R> {
-  const { sorted, cancelledBy, cancellingIds, live } = sortedLiveRows(rows);
+  return itemizeSorted(rows, sortedLiveRows(rows));
+}
+
+/** Receipts need both item status and credit sources. Sort and resolve exact reversals once. */
+export function itemizeWithCovers<R extends LedgerRow>(
+  rows: readonly R[],
+): ItemizeResult<R> & { covers: Map<string, ChargeCover> } {
+  const prepared = sortedLiveRows(rows);
+  return { ...itemizeSorted(rows, prepared), covers: coversForLiveRows(prepared.live) };
+}
+
+function itemizeSorted<R extends LedgerRow>(
+  rows: readonly R[],
+  { sorted, cancelledBy, cancellingIds, live }: ReturnType<typeof sortedLiveRows<R>>,
+): ItemizeResult<R> {
   const debitTotal = live.reduce((sum, row) => (row.amountSek > 0 ? sum + row.amountSek : sum), 0);
   const creditTotal = live.reduce((sum, row) => (row.amountSek < 0 ? sum - row.amountSek : sum), 0);
   const matched = Math.min(debitTotal, creditTotal);

@@ -320,92 +320,93 @@ export function SeriesFormSheet({
             ) : null}
           </div>
         ) : null}
-        <TextField
-          label="Name"
-          placeholder="e.g. Sunday Social MD"
-          value={form.name}
-          onChange={set("name")}
-          disabled={!canEditAdminFields}
-          required
-        />
-        <div className="bcq-terms-grid-2">
-          <SelectField
-            label="Format"
-            value={form.format}
-            onChange={set("format")}
-            options={FORMATS.map((f) => ({ value: f, label: FORMAT_LABEL[f] ?? f }))}
-          />
-          <SelectField
-            label="Weekday"
-            value={form.weekday}
-            onChange={set("weekday")}
-            options={WEEKDAYS.map((label, i) => ({ value: String(i + 1), label }))}
-          />
-        </div>
-        <div className="bcq-terms-grid-2">
-          <TextField
-            label="Start Time"
-            type="time"
-            value={form.startTime}
-            onChange={set("startTime")}
-            disabled={!canEditAdminFields}
-            required
-          />
-          <TextField
-            label="Duration (Minutes)"
-            type="number"
-            placeholder="90"
-            value={form.durationMin}
-            onChange={set("durationMin")}
-            disabled={!canEditAdminFields}
-            required
-          />
-        </div>
+        {canEditAdminFields ? (
+          <>
+            <TextField
+              label="Name"
+              placeholder="e.g. Sunday Social MD"
+              value={form.name}
+              onChange={set("name")}
+              required
+            />
+            <div className="bcq-terms-grid-2">
+              <SelectField
+                label="Format"
+                value={form.format}
+                onChange={set("format")}
+                options={FORMATS.map((f) => ({ value: f, label: FORMAT_LABEL[f] ?? f }))}
+              />
+              <SelectField
+                label="Weekday"
+                value={form.weekday}
+                onChange={set("weekday")}
+                options={WEEKDAYS.map((label, i) => ({ value: String(i + 1), label }))}
+              />
+            </div>
+            <div className="bcq-terms-grid-2">
+              <TextField
+                label="Start Time"
+                type="time"
+                value={form.startTime}
+                onChange={set("startTime")}
+                required
+              />
+              <TextField
+                label="Duration (Minutes)"
+                type="number"
+                placeholder="90"
+                value={form.durationMin}
+                onChange={set("durationMin")}
+                required
+              />
+            </div>
+          </>
+        ) : null}
         <TextField
           label="Location"
           placeholder="e.g. Sollentuna Rackethall"
           value={form.location}
           onChange={set("location")}
         />
-        <div className="bcq-terms-grid-2">
-          <TextField
-            label="Capacity"
-            type="number"
-            placeholder="20"
-            value={form.capacity}
-            onChange={set("capacity")}
-            disabled={!canEditAdminFields}
-            required
-          />
-          <TextField
-            label="Pass Price (kr)"
-            type="number"
-            placeholder="1350"
-            value={form.passPrice}
-            onChange={set("passPrice")}
-            disabled={!canEditAdminFields}
-            required
-          />
-        </div>
-        <div className="bcq-terms-grid-2">
-          <TextField
-            label="Discounted Price (kr, Optional)"
-            type="number"
-            placeholder="Optional"
-            value={form.discountedPassPrice}
-            onChange={set("discountedPassPrice")}
-            disabled={!canEditAdminFields}
-          />
-          <TextField
-            label="Drop-In Fee (kr)"
-            type="number"
-            placeholder="85"
-            value={form.adhocFee}
-            onChange={set("adhocFee")}
-            disabled={!canEditAdminFields}
-            required
-          />
-        </div>
+        {canEditAdminFields ? (
+          <>
+            <div className="bcq-terms-grid-2">
+              <TextField
+                label="Capacity"
+                type="number"
+                placeholder="20"
+                value={form.capacity}
+                onChange={set("capacity")}
+                required
+              />
+              <TextField
+                label="Pass Price (kr)"
+                type="number"
+                placeholder="1350"
+                value={form.passPrice}
+                onChange={set("passPrice")}
+                required
+              />
+            </div>
+            <div className="bcq-terms-grid-2">
+              <TextField
+                label="Discounted Price (kr, Optional)"
+                type="number"
+                placeholder="Optional"
+                value={form.discountedPassPrice}
+                onChange={set("discountedPassPrice")}
+              />
+              <TextField
+                label="Drop-In Fee (kr)"
+                type="number"
+                placeholder="85"
+                value={form.adhocFee}
+                onChange={set("adhocFee")}
+                required
+              />
+            </div>
+          </>
+        ) : null}
         <div className="bcq-terms-grid-2">
           <TextField
             label="Guests Per Member"

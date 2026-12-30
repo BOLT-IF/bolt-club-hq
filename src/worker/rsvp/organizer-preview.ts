@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, notExists } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, notExists, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { auditLog, guest, ledgerEntry, member, rsvp, series, term } from "../../../db/schema";
@@ -9,6 +9,7 @@ import type { Db, Tx } from "../core/db/client";
 import type { CurrentMember, PrepaidPort } from "../core/ports";
 import { createLedgerService } from "../ledger/service";
 import { isInMaterialChangeWindow } from "./eventchange";
+import { inspectLateCancellationCharge } from "./late-cancellation";
 import {
   type EventRow,
   type GuestRow,
@@ -137,6 +138,7 @@ export interface AddGuestPreview {
 }
 
 export interface RemoveMemberExpected {
+  readonly cancelledAt?: string;
   readonly reason: RemoveReason;
   readonly reversedSek: number;
   readonly retainedSek: number;
@@ -321,6 +323,7 @@ export function parseRemoveExpected(value: unknown): RemoveMemberExpected | null
   const obj = value as Record<string, unknown>;
   const allowed = new Set([
     "reason",
+    "cancelledAt",
     "reversedSek",
     "retainedSek",
     "reviewNeededCount",
@@ -330,6 +333,7 @@ export function parseRemoveExpected(value: unknown): RemoveMemberExpected | null
   ]);
   if (Object.keys(obj).some((k) => !allowed.has(k))) return null;
   if (
+    (obj.cancelledAt !== undefined && typeof obj.cancelledAt !== "string") ||
     !isRemoveReason(obj.reason) ||
     !isSafeNonNegInt(obj.reversedSek) ||
     !isSafeNonNegInt(obj.retainedSek) ||
@@ -342,6 +346,7 @@ export function parseRemoveExpected(value: unknown): RemoveMemberExpected | null
   }
   return {
     reason: obj.reason,
+    ...(typeof obj.cancelledAt === "string" ? { cancelledAt: obj.cancelledAt } : {}),
     reversedSek: obj.reversedSek,
     retainedSek: obj.retainedSek,
     reviewNeededCount: obj.reviewNeededCount,
@@ -444,6 +449,7 @@ export function expectedRemoveMatches(
   live: RemoveMemberExpected,
 ): boolean {
   return (
+    expected.cancelledAt === live.cancelledAt &&
     expected.reason === live.reason &&
     expected.reversedSek === live.reversedSek &&
     expected.retainedSek === live.retainedSek &&
@@ -510,12 +516,12 @@ export async function inspectSeatCharges(
     hasReusedCharge: false,
     totalActiveSek: 0,
   };
-  if (resolveEventBookingPolicy(e) !== "v2") return zero;
+  const isV2 = resolveEventBookingPolicy(e) === "v2";
 
   const reusedIds = new Set<string>();
   const reversibleCandidateIds: string[] = [];
 
-  if (seatScope.includeMember) {
+  if (isV2 && seatScope.includeMember) {
     const [row] = await tx
       .select({
         activeChargeEntryId: rsvp.activeChargeEntryId,
@@ -530,7 +536,7 @@ export async function inspectSeatCharges(
   }
 
   const gIds = seatScope.guestIds ? [...new Set(seatScope.guestIds)] : [];
-  if (gIds.length > 0) {
+  if (isV2 && gIds.length > 0) {
     const guestRows = await tx
       .select({ activeChargeEntryId: guest.activeChargeEntryId })
       .from(guest)
@@ -543,7 +549,13 @@ export async function inspectSeatCharges(
   }
 
   const allIds = [...new Set([...reusedIds, ...reversibleCandidateIds])];
-  if (allIds.length === 0) return zero;
+  if (isV2 ? allIds.length === 0 : !seatScope.includeMember && gIds.length === 0) return zero;
+  const scope = isV2
+    ? inArray(ledgerEntry.id, allIds)
+    : or(
+        seatScope.includeMember ? isNull(ledgerEntry.guestId) : undefined,
+        gIds.length > 0 ? inArray(ledgerEntry.guestId, gIds) : undefined,
+      );
 
   const reversal = alias(ledgerEntry, "reversal");
   const unreversed = await tx
@@ -551,7 +563,7 @@ export async function inspectSeatCharges(
     .from(ledgerEntry)
     .where(
       and(
-        inArray(ledgerEntry.id, allIds),
+        scope,
         eq(ledgerEntry.eventId, e.id),
         eq(ledgerEntry.memberId, memberId),
         eq(ledgerEntry.kind, "charge"),
@@ -598,6 +610,9 @@ export async function inspectSeatCharges(
       retainedSek += row.amountSek;
     } else {
       reversedSek += row.amountSek;
+      // Mirror the real reversal: it shifts FIFO payment/waiver cover onto later charges,
+      // so later rows must be evaluated without this one (matches `reverseIfNotPartiallyWaived`).
+      itemizedEntries = itemizedEntries.filter((entry) => entry.id !== row.id);
     }
   }
 
@@ -946,7 +961,15 @@ export async function computeRemovePreview(
 
   const targetKind = targetGuest ? "guest" : "member";
   const targetStatus = targetGuest ? targetGuest.status : (row?.status ?? "cancelled");
-  const isSimpleRemoval = !isV2 || !isPostClose || targetStatus !== "confirmed";
+  const targetSeat = targetGuest ?? row;
+  const historicalCorrection =
+    isV2 &&
+    isPostClose &&
+    targetStatus === "late_cancelled" &&
+    requestedReason === "admin_correction" &&
+    actor.role === "admin";
+  const isSimpleRemoval =
+    !isV2 || !isPostClose || (targetStatus !== "confirmed" && !historicalCorrection);
   const reason: RemoveReason = isSimpleRemoval
     ? "simple"
     : requestedReason && requestedReason !== "simple"
@@ -963,7 +986,7 @@ export async function computeRemovePreview(
       ]
     : [
         ...(row ? [{ seatId: row.id, kind: "member" as const, displayName: hostName }] : []),
-        ...currentGuests
+        ...(historicalCorrection ? [] : currentGuests)
           .filter((g) => isActiveStatus(g.status))
           .map((g) => ({
             seatId: g.id,
@@ -973,22 +996,25 @@ export async function computeRemovePreview(
       ];
   const affectedSeatIds = sortedIds(affectedSeats.map((s) => s.seatId));
 
-  const confirmedGuestIds = targetGuest
-    ? targetGuest.status === "confirmed"
-      ? [targetGuest.id]
-      : []
-    : currentGuests
-        .filter((g) => isActiveStatus(g.status) && g.status === "confirmed")
-        .map((g) => g.id);
+  const confirmedGuestIds = historicalCorrection
+    ? []
+    : targetGuest
+      ? targetGuest.status === "confirmed"
+        ? [targetGuest.id]
+        : []
+      : currentGuests
+          .filter((g) => isActiveStatus(g.status) && g.status === "confirmed")
+          .map((g) => g.id);
   const includeMember = !targetGuest && row?.status === "confirmed";
   const confirmedRemoved = (includeMember ? 1 : 0) + confirmedGuestIds.length;
 
   const currentConfirmed = await countConfirmedSpots(tx, e.id);
   const remainingConfirmed = Math.max(0, currentConfirmed - confirmedRemoved);
   const cannotReduceToZero = !isSimpleRemoval && remainingConfirmed < 1;
-  const canReduceHeadcount = !isSimpleRemoval && !cannotReduceToZero;
+  const canReduceHeadcount = !historicalCorrection && !isSimpleRemoval && !cannotReduceToZero;
   const canRestoreCapacity =
     reason === "admin_correction" &&
+    !historicalCorrection &&
     targetGuest !== null &&
     (await isCapacityRestoreAttributableAndSafe(tx, e, targetGuest));
   const restoringCapacity = canRestoreCapacity && options.restoreCapacity === true;
@@ -1005,7 +1031,13 @@ export async function computeRemovePreview(
   let reviewNeededCount = 0;
   let hasReusedCharge = false;
 
-  if (!isSimpleRemoval) {
+  if (historicalCorrection && targetSeat) {
+    ({ reversedSek, retainedSek, reviewNeededCount } = await inspectLateCancellationCharge(
+      tx,
+      clock,
+      targetSeat,
+    ));
+  } else if (!isSimpleRemoval) {
     const charges = await inspectSeatCharges(tx, clock, e, payerMemberId, {
       includeMember,
       guestIds: confirmedGuestIds,
@@ -1023,7 +1055,13 @@ export async function computeRemovePreview(
   }
 
   let withdrawnOfferCount = 0;
-  if (isV2 && e.status === "closed" && beforeStart && !isUnsettledTotalEvent(e)) {
+  if (
+    !historicalCorrection &&
+    isV2 &&
+    e.status === "closed" &&
+    beforeStart &&
+    !isUnsettledTotalEvent(e)
+  ) {
     const freeSpotsAfter = Math.max(0, capacityAfter - remainingConfirmed);
     if (freeSpotsAfter === 0) {
       const displaced = await loadOutstandingOfferedSeats(tx, e.id, new Set(affectedSeatIds));
@@ -1057,6 +1095,9 @@ export async function computeRemovePreview(
     withdrawnOfferCount,
     expected: {
       reason,
+      ...(historicalCorrection && targetSeat?.cancelledAt
+        ? { cancelledAt: targetSeat.cancelledAt.toISOString() }
+        : {}),
       reversedSek,
       retainedSek,
       reviewNeededCount,
@@ -1350,10 +1391,6 @@ export interface StoredGuestAddSnapshot {
   readonly chargedSek: number;
   readonly capacityBefore: number;
   readonly capacityAfter: number;
-}
-
-export function toStoredGuestAddSnapshot(snap: StoredGuestAddSnapshot): StoredGuestAddSnapshot {
-  return snap;
 }
 
 export async function hydrateGuestAddActionResponse(

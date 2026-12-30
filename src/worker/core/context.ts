@@ -92,11 +92,12 @@ export function contextMiddleware(): MiddlewareHandler<AppEnv> {
       return;
     }
     const { release } = deps;
+    // QA harness (WHITEBOX-PLAN-v2 §2): pin "now" for this request when ENV=test and
+    // X-Test-Now is sent; otherwise the injected clock. Throws under other ENVs, so it must
+    // run BEFORE the pool is opened: a throw after `deps.db` would leak the Hyperdrive socket.
+    const pinnedNow = testNowFromRequest(c.env, c.req.raw);
     const db = await deps.db(c.env);
     c.set("db", db);
-    // QA harness (WHITEBOX-PLAN-v2 §2): pin "now" for this request when ENV=test and
-    // X-Test-Now is sent; otherwise the injected clock. Throws under other ENVs.
-    const pinnedNow = testNowFromRequest(c.env, c.req.raw);
     c.set("clock", pinnedNow ? new FixedClock(pinnedNow) : deps.clock);
     try {
       const clerkUserId =

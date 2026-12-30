@@ -1,7 +1,8 @@
 import { and, asc, eq, isNull, notExists } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import { guest, ledgerEntry, rsvp } from "../../../db/schema";
+import { guest, ledgerEntry, member, rsvp } from "../../../db/schema";
+import { waiverCoverSek } from "../../domain/ledger";
 import type { Clock } from "../core/clock";
 import type { Tx } from "../core/db/client";
 import type { PrepaidPort } from "../core/ports";
@@ -278,20 +279,36 @@ export async function afterSeatsFilled(
       target.kind === "guest" ? target.id : null,
     );
 
+    let reversed = false;
     if (unreversedCharge) {
-      await ledger.reverse({
-        entryId: unreversedCharge.id,
-        idempotencyKey: `refill:${unreversedCharge.id}`,
-      });
+      await tx
+        .select({ id: member.id })
+        .from(member)
+        .where(eq(member.id, target.memberId))
+        .for("update");
+      const itemized = await ledger.itemize(target.memberId);
+      if (
+        waiverCoverSek(
+          itemized.items.map((item) => item.entry),
+          unreversedCharge.id,
+        ) === 0
+      ) {
+        await ledger.reverse({
+          entryId: unreversedCharge.id,
+          idempotencyKey: `refill:${unreversedCharge.id}`,
+        });
+        reversed = true;
+      }
     }
 
     await notify.notify({
       memberId: target.memberId,
       category: "rsvp_status",
       title: "Spot refilled",
-      body: unreversedCharge
-        ? `Your cancelled spot for ${e.title} was refilled and your ${String(unreversedCharge.amountSek)} kr charge was reversed.`
-        : `Your cancelled spot for ${e.title} was refilled.`,
+      body:
+        reversed && unreversedCharge
+          ? `Your cancelled spot for ${e.title} was refilled and your ${String(unreversedCharge.amountSek)} kr charge was reversed.`
+          : `Your cancelled spot for ${e.title} was refilled.`,
       link: `/events/${e.shareSlug}`,
       idempotencyKey: `refill-notify:${e.id}:${target.kind}:${target.id}:${String(now.getTime())}`,
     });

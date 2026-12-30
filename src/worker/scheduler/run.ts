@@ -7,7 +7,7 @@ import { readLastTick, recordTick } from "../ops/health";
 import { alertStaleTick } from "./alert";
 import "./hooks";
 import { pingHealthcheck } from "./ping";
-import { tickHooks, type TickContext } from "./registry";
+import { PUSH_SENDER_HOOK, tickHooks, type TickContext } from "./registry";
 import {
   LAST_RUN_KEY,
   LOCK_KEY,
@@ -210,29 +210,41 @@ export async function runTick(
     if (due) await env.KV.delete(NEXT_DUE_KEY);
 
     const scheduledAt = new Date(controller.scheduledTime);
+    // Sequential, not concurrent: hooks share KV `next_due_at` (markDue read-then-write is not
+    // atomic, so a later wake-up could overwrite an earlier one) and the push sender must see
+    // the notifications that producer hooks (close, reminders, polls) queue in this same tick.
+    // Each hook is still isolated: one failing or slow hook is recorded and the rest run.
     const named: Array<[string, () => Promise<void>]> = [
       ...cronHooksFor(controller.cron).map((hook, i): [string, () => Promise<void>] => [
         `cron#${String(i)}`,
         () => hook({ scheduledAt, cron: controller.cron }),
       ]),
-      ...[...tickHooks()].map(([name, hook]): [string, () => Promise<void>] => [
-        name,
-        async () => {
-          const ctx: TickContext = {
-            db: await getDb(),
-            clock,
-            now: startedAt,
-            cron: controller.cron,
-            kv: env.KV,
-          };
-          await hook(ctx);
-        },
-      ]),
+      ...[...tickHooks()]
+        .sort(([a], [b]) => Number(a === PUSH_SENDER_HOOK) - Number(b === PUSH_SENDER_HOOK))
+        .map(([name, hook]): [string, () => Promise<void>] => [
+          name,
+          async () => {
+            const ctx: TickContext = {
+              db: await getDb(),
+              clock,
+              now: startedAt,
+              cron: controller.cron,
+              kv: env.KV,
+            };
+            await hook(ctx);
+          },
+        ]),
     ];
 
-    const results = await Promise.allSettled(
-      named.map(([, run]) => withinBound(Promise.resolve().then(run), boundMs)),
-    );
+    const results: PromiseSettledResult<void>[] = [];
+    for (const [, run] of named) {
+      try {
+        await withinBound(Promise.resolve().then(run), boundMs);
+        results.push({ status: "fulfilled", value: undefined });
+      } catch (reason) {
+        results.push({ status: "rejected", reason });
+      }
+    }
     const failures: RunSummary["failures"] = [];
     let firstError: unknown;
     results.forEach((result, i) => {

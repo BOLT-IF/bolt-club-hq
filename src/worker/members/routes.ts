@@ -1,13 +1,15 @@
-import { and, asc, eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 
 import { member } from "../../../db/schema";
 import { audit } from "../core/audit";
 import { contextMiddleware } from "../core/context";
 import type { Tx } from "../core/db/client";
-import type { CurrentMember } from "../core/ports";
+import { isUniqueViolation } from "../core/db/errors";
 import { requireGuard } from "../core/permissions";
+import type { CurrentMember } from "../core/ports";
 import type { AppEnv } from "../types";
+import { isLastAdmin, lockActiveAdmins } from "./active-admins";
 import { invitesRoutes } from "./invites";
 import { joinRoutes } from "./join";
 import { getRsvpCancel } from "./rsvp-cancel";
@@ -59,14 +61,6 @@ async function body(c: Context): Promise<Record<string, unknown> | null> {
     : null;
 }
 
-/** pg unique_violation, however drizzle wraps it. */
-function isUniqueViolation(error: unknown): boolean {
-  const code = (e: unknown) => (e as { code?: unknown } | undefined)?.code;
-  return (
-    code(error) === "23505" || code((error as { cause?: unknown } | undefined)?.cause) === "23505"
-  );
-}
-
 /** Runs `fn` in a transaction and turns `Refused` into its JSON answer. */
 async function guarded(c: Context<AppEnv>, fn: (tx: Tx) => Promise<Response>): Promise<Response> {
   try {
@@ -78,30 +72,10 @@ async function guarded(c: Context<AppEnv>, fn: (tx: Tx) => Promise<Response>): P
   }
 }
 
-/**
- * Locks every active admin in id order, so two concurrent demotions serialise. After the wait
- * Postgres re-checks the predicate, so a row the first transaction demoted drops out.
- */
-async function lockActiveAdmins(tx: Tx): Promise<string[]> {
-  const rows = await tx
-    .select({ id: member.id })
-    .from(member)
-    .where(and(eq(member.role, "admin"), eq(member.status, "active")))
-    .orderBy(asc(member.id))
-    .for("update");
-  return rows.map((r) => r.id);
-}
-
 async function lockMember(tx: Tx, id: string): Promise<MemberRow> {
   const [row] = await tx.select().from(member).where(eq(member.id, id)).for("update");
   return row ?? refuse(404, "not_found");
 }
-
-const isLastAdmin = (admins: string[], target: MemberRow) =>
-  target.role === "admin" &&
-  target.status === "active" &&
-  admins.length === 1 &&
-  admins[0] === target.id;
 
 /** The guard already refused anonymous callers; this narrows the type without a `!`. */
 function actorOf(c: Context<AppEnv>): CurrentMember {
@@ -297,18 +271,24 @@ routes.patch("/members/:id/status", context, requireGuard("admin"), async (c) =>
   });
 
   if (result.ok && cancel.at) {
-    const cancelAt = cancel.at;
-    await c.var.db.transaction(async (tx) => {
-      const current = await lockMember(tx, id);
-      if (current.status !== "inactive") return;
+    // Runs on the pool, one short transaction per event (inside the RSVP cancel port): holding
+    // `member FOR UPDATE` across several events' `series`/`event` locks could deadlock with a
+    // concurrent exit that visits the same events in another order.
+    // shortcut: a reactivation landing between the status commit and this call is not re-checked,
+    // so its future RSVPs would be cancelled; admins re-RSVP, and exit/reactivate is rare.
+    const [current] = await c.var.db
+      .select({ status: member.status })
+      .from(member)
+      .where(eq(member.id, id));
+    if (current?.status === "inactive") {
       await getRsvpCancel().cancelFutureRsvps({
-        db: tx,
+        db: c.var.db,
         clock: c.var.clock,
         memberId: id,
-        at: cancelAt,
-        idempotencyKey: `member-deactivate:${id}:${cancelAt.toISOString()}`,
+        at: cancel.at,
+        idempotencyKey: `member-deactivate:${id}:${cancel.at.toISOString()}`,
       });
-    });
+    }
   }
   return result;
 });

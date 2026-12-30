@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
 
-import { auditLog, ledgerEntry, member } from "../../../db/schema";
+import { auditLog, idempotencyRecord, ledgerEntry, member } from "../../../db/schema";
 import { clerkRequestDeps } from "../auth/wiring";
 import {
   TEST_PUBLISHABLE_KEY,
@@ -180,6 +180,21 @@ describe("Member import with opening balances (S11.2)", () => {
   });
 
   describe("re-running the import is idempotent", () => {
+    it("replays the import without storing member email addresses in the cache", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const body = { rows: [{ displayName: "Ada", email: "ada@club.test", openingBalanceSek: 0 }] };
+      const first = await postImport(admin, body, "no-email");
+      expect(first.status).toBe(200);
+      const payload = await first.json<ImportResponse>();
+      expect(payload.results[0]?.email).toBe("ada@club.test");
+      const [record] = await t.db.select().from(idempotencyRecord);
+      expect(record?.responseBody).toBeTruthy();
+      expect(record?.responseBody).not.toContain("ada@club.test");
+      const replay = await postImport(admin, body, "no-email");
+      expect(replay.headers.get("Idempotent-Replayed")).toBe("true");
+      expect(await replay.json()).toEqual(payload);
+    });
+
     it("replays same HTTP Idempotency-Key and stays idempotent across new HTTP keys", async () => {
       const admin = await makeMember(t.db, { role: "admin" });
       const rows = [

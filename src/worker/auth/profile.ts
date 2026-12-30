@@ -1,4 +1,4 @@
-import { envString } from "./clerk";
+import { envString } from "../core/env";
 import { primaryVerifiedEmail, type ClerkUserLike } from "./members";
 
 export interface ClerkProfile {

@@ -61,7 +61,10 @@ describe("admin settings page", () => {
 
   beforeEach(() => {
     calls = [];
-    respond = (call) => (call.method === "PUT" ? json(200, call.body) : json(200, loaded));
+    respond = (call) =>
+      call.method === "PUT"
+        ? json(200, { ...loaded, ...(call.body as Partial<typeof loaded>) })
+        : json(200, loaded);
     configureApiClient({
       fetch: (url, init) => {
         const raw = init?.body;
@@ -128,6 +131,21 @@ describe("admin settings page", () => {
     });
     expect((put.body as { bank: Record<string, unknown> }).bank).not.toHaveProperty("iban");
     expect((put.body as { bank: Record<string, unknown> }).bank).not.toHaveProperty("bankgiro");
+  });
+
+  it("allows unrelated edits when saved receipt details are incomplete", async () => {
+    respond = (call) =>
+      call.method === "PUT"
+        ? json(200, { ...loaded, ...(call.body as Partial<typeof loaded>) })
+        : json(200, { ...loaded, receipt: { ...loaded.receipt, orgNr: "" } });
+    renderPage();
+    fireEvent.change(await screen.findByLabelText("Club Name"), { target: { value: "BOLT Club" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Settings" }));
+
+    expect(await screen.findByText("Settings saved")).toBeTruthy();
+    const put = calls.find((call) => call.method === "PUT");
+    expect(put?.body).toMatchObject({ clubName: "BOLT Club" });
+    expect(put?.body).not.toHaveProperty("receipt");
   });
 
   it("shows the server's field errors next to the field", async () => {

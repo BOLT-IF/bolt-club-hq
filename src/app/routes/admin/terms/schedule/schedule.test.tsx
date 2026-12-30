@@ -57,7 +57,7 @@ const listing = (
     { date: "2027-03-28", skipped: false, event: null },
     { date: "2027-04-04", skipped: true, event: null },
   ],
-  ...(over.canEditAdminFields !== undefined ? { canEditAdminFields: over.canEditAdminFields } : {}),
+  canEditAdminFields: over.canEditAdminFields ?? true,
 });
 
 let calls: Call[];

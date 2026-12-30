@@ -5,7 +5,7 @@ import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
 import type { Db, Tx } from "../core/db/client";
 import { createNotifyPort, type NotifyDeps } from "../notifications/notify";
-import { findEvent, resolveAudience } from "./audience";
+import { resolveAudience } from "./audience";
 import type { BroadcastDraft } from "./validate";
 
 export interface SendDeps {
@@ -41,11 +41,8 @@ export function sendBroadcast(deps: SendDeps, input: BroadcastInput): Promise<Br
       return { broadcastId: input.id, recipientCount: after.recipientCount ?? 0 };
     }
 
-    const memberIds = await resolveAudience(tx, input.audience);
-    const link =
-      input.audience.kind === "event_rsvps"
-        ? `/events/${(await findEvent(tx, input.audience.eventId))?.shareSlug ?? ""}`
-        : undefined;
+    const { memberIds, eventSlug } = await resolveAudience(tx, input.audience);
+    const link = eventSlug === undefined ? undefined : `/events/${eventSlug}`;
 
     const notifier = createNotifyPort({
       db: tx,

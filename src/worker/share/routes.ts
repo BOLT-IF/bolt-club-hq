@@ -24,7 +24,7 @@ function clerkCustomOrigin(rawUrl: string): string | null {
   }
 }
 
-export function shareCspForUrl(rawUrl: string): string {
+function shareCspForUrl(rawUrl: string): string {
   const customClerk = clerkCustomOrigin(rawUrl);
   const clerkHosts = [customClerk, "https://*.clerk.accounts.dev", "https://*.clerk.com"]
     .filter((v): v is string => Boolean(v))
@@ -41,8 +41,6 @@ export function shareCspForUrl(rawUrl: string): string {
     "frame-ancestors 'none'",
   ].join("; ");
 }
-
-export const SHARE_CSP = shareCspForUrl("");
 
 async function loadSpaHtml(c: Context<AppEnv>): Promise<string | null> {
   const assets = (c.env as { ASSETS?: Fetcher } | undefined)?.ASSETS;

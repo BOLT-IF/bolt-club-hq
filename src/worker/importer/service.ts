@@ -8,6 +8,7 @@ import { preprovisionedClerkId } from "../auth/wiring";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
 import type { Db, Tx } from "../core/db/client";
+import { isUniqueViolation } from "../core/db/errors";
 import type { CurrentMember } from "../core/ports";
 import { createLedgerService } from "../ledger/service";
 import type { ValidatedImportRow } from "./validate";
@@ -41,13 +42,6 @@ export interface ImportMembersResult {
 
 export function openingBalanceKey(memberId: string): string {
   return `import-opening:${memberId}`;
-}
-
-function isUniqueViolation(error: unknown): boolean {
-  const code = (e: unknown) => (e as { code?: unknown } | undefined)?.code;
-  return (
-    code(error) === "23505" || code((error as { cause?: unknown } | undefined)?.cause) === "23505"
-  );
 }
 
 async function insertPreprovisionedMember(

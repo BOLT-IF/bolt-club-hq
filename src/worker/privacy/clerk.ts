@@ -1,3 +1,5 @@
+import { envString } from "../core/env";
+
 export interface ClerkErasePort {
   deleteUser(input: { clerkUserId: string; env: Cloudflare.Env }): Promise<void>;
 }
@@ -7,11 +9,6 @@ export class ClerkDeleteError extends Error {
     super(message);
     this.name = "ClerkDeleteError";
   }
-}
-
-function readSecret(env: Cloudflare.Env): string {
-  const raw: unknown = Reflect.get(env, "CLERK_SECRET_KEY");
-  return typeof raw === "string" ? raw.trim() : "";
 }
 
 /**
@@ -26,7 +23,7 @@ export function createClerkUserDeleter(fetchImpl: typeof fetch = fetch): ClerkEr
       if (clerkUserId.startsWith("erased:") || clerkUserId.startsWith("preprovisioned:")) {
         return;
       }
-      const secret = readSecret(env);
+      const secret = envString(env, "CLERK_SECRET_KEY");
       if (!secret) {
         const envName: unknown = Reflect.get(env, "ENV");
         if (envName === "production") {

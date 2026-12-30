@@ -5,7 +5,8 @@ import { audit } from "../core/audit";
 import { systemClock, type Clock } from "../core/clock";
 import { memberLookup, type RequestDeps } from "../core/context";
 import type { Db } from "../core/db/client";
-import { createAuthenticator, envString } from "./clerk";
+import { envString } from "../core/env";
+import { createAuthenticator } from "./clerk";
 import { displayNameFor, isBootstrapEmail, newPaymentRef } from "./members";
 import { createProfileLoader, type ClerkProfile, type ProfileLoader } from "./profile";
 

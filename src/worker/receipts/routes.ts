@@ -96,8 +96,8 @@ const adminGuard = requireGuard("admin");
 /**
  * Scoped per actor and concrete path, so one key can't replay across receipts or members.
  * Receipts POSTs (review of #234, fix 2):
- * - a 4xx is not kept: the claim is released, so the same key (e.g. S12.8's deterministic
- *   `bulk-receipt:{kind}:{key}:{memberId}`) can retry once the problem is fixed;
+ * - a 4xx is not kept: the claim is released, so a failed attempt can retry once the
+ *   problem is fixed;
  * - a 201 snapshot is stored as a PII-free locator `{ receiptId }`, never the payer, address,
  *   personnummer or lines, and a replay rebuilds the answer from the database: the snapshot
  *   while the receipt is active, 410 `receipt_not_active` (status only) once it isn't (⚑4).

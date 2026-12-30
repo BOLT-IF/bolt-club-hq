@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from "react";
 
 import { InstallPrompt } from "../components/install";
 import { useClientOutdated } from "../lib/clientVersion";
@@ -42,7 +42,7 @@ export function useBackTarget(
   const label = target?.label ?? null;
   const fallback = target?.fallback ?? null;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!label || !fallback) return;
     setOverride({ path: currentPath, label, fallback });
     return () => {
@@ -86,8 +86,11 @@ function backTargetFor(
   if (path.startsWith("/admin/")) {
     return { label: "Admin", fallback: "/admin" };
   }
-  if (path.startsWith("/money/")) {
+  if (path.startsWith("/money/") || path === "/passes") {
     return { label: "Money", fallback: "/money" };
+  }
+  if (path.startsWith("/polls/")) {
+    return { label: "Polls", fallback: "/polls" };
   }
   return { label: "Back", fallback: "/" };
 }

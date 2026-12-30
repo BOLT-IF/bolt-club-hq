@@ -1,3 +1,4 @@
+import type { RsvpStatus } from "../../domain/rsvp-status";
 import { and, asc, eq, inArray, ne } from "drizzle-orm";
 
 import { event, guest, member, rsvp } from "../../../db/schema";
@@ -13,7 +14,7 @@ import { ACTIVE_STATUSES } from "./roster";
 export type EventRow = typeof event.$inferSelect;
 export type RsvpRow = typeof rsvp.$inferSelect;
 export type GuestRow = typeof guest.$inferSelect;
-export type RsvpStatus = RsvpRow["status"];
+export type { RsvpStatus } from "../../domain/rsvp-status";
 
 export const MAX_GUEST_NAME = 60;
 /** PLAN A4: guests have a display name only. A blank name is shown as "Guest". */
@@ -498,6 +499,7 @@ export interface EventAttendeeView {
 }
 
 export interface DeclinedMemberView {
+  guestId?: string;
   memberId: string;
   displayName: string;
   status: "declined" | "cancelled" | "late_cancelled";
@@ -529,7 +531,7 @@ export interface EventAttendeesView {
 export async function getEventAttendees(
   db: Db,
   eventId: string,
-  options?: { includeGuestIds?: boolean; viewerMemberId?: string },
+  options?: { includeGuestIds?: boolean; includeLateGuests?: boolean; viewerMemberId?: string },
 ): Promise<EventAttendeesView | null> {
   return db.transaction(
     async (tx) => {
@@ -632,6 +634,21 @@ export async function getEventAttendees(
           ),
         );
 
+      const lateGuests =
+        options?.includeLateGuests === true
+          ? await tx
+              .select({
+                guestId: guest.id,
+                memberId: guest.hostMemberId,
+                payer: member.displayName,
+                cancelledAt: guest.cancelledAt,
+                requestedAt: guest.requestedAt,
+              })
+              .from(guest)
+              .innerJoin(member, eq(member.id, guest.hostMemberId))
+              .where(and(eq(guest.eventId, eventId), eq(guest.status, "late_cancelled")))
+              .orderBy(asc(guest.id))
+          : [];
       const isOrganizer = options?.includeGuestIds === true;
       const declined: DeclinedMemberView[] = notGoingRows
         .map((row): DeclinedMemberView => {
@@ -651,6 +668,15 @@ export async function getEventAttendees(
             respondedAt: (row.cancelledAt ?? row.requestedAt).toISOString(),
           };
         })
+        .concat(
+          lateGuests.map((row): DeclinedMemberView => ({
+            guestId: row.guestId,
+            memberId: row.memberId,
+            displayName: `Guest of ${row.payer}`,
+            status: "late_cancelled",
+            respondedAt: (row.cancelledAt ?? row.requestedAt).toISOString(),
+          })),
+        )
         .sort((a, b) => {
           const timeDiff = Date.parse(b.respondedAt) - Date.parse(a.respondedAt);
           if (timeDiff !== 0) return timeDiff;

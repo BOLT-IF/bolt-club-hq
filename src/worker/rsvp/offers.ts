@@ -3,6 +3,7 @@ import type { Context, MiddlewareHandler } from "hono";
 
 import { event, guest, member, rsvp, series } from "../../../db/schema";
 import type { Roster } from "../../domain/allocation";
+import { readOptionalJson } from "../core/body";
 import type { Clock } from "../core/clock";
 import type { Tx } from "../core/db/client";
 import { idempotent, SKIP_IDEMPOTENCY_STORE_HEADER } from "../core/idempotency";
@@ -34,7 +35,8 @@ export type StaleActionReason =
   | "booking_cancelled"
   | "queue_exists"
   | "no_seat"
-  | "status_changed";
+  | "status_changed"
+  | "reversal_changed";
 
 export interface StaleActionError {
   readonly ok: false;
@@ -327,7 +329,7 @@ export function withBookingActionRecovery<P>(
 
     const eventId = c.req.param("id");
     if (!eventId) return response;
-    const raw: unknown = await c.req.json().catch(() => null);
+    const raw = await readOptionalJson(c);
     const parsed = options.parse(raw);
     if (!parsed) return response;
     const payload = options.hashPayload ? options.hashPayload(raw, parsed) : parsed;

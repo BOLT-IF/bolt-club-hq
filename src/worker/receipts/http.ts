@@ -170,13 +170,3 @@ export function parseStateHash(body: Record<string, unknown>): string {
   if (typeof body.stateHash !== "string") throw invalidBody();
   return body.stateHash;
 }
-
-/** True for a Postgres unique violation on `constraint` (drizzle may wrap it in `cause`). */
-export function isUniqueViolation(error: unknown, constraint: string): boolean {
-  for (let e: unknown = error, depth = 0; e && depth < 3; depth++) {
-    const pg = e as { code?: unknown; constraint?: unknown; cause?: unknown };
-    if (pg.code === "23505" && pg.constraint === constraint) return true;
-    e = pg.cause;
-  }
-  return false;
-}

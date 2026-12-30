@@ -21,7 +21,7 @@ import type { Db, Tx } from "../core/db/client";
 import { idempotent } from "../core/idempotency";
 import { canManageSeriesInTx, requireActor, requireGuard } from "../core/permissions";
 import { ACTIVE_BOOKING_STATUSES } from "../events/audience";
-import { randomSlug } from "../events/slugs";
+import { uniqueSlug } from "../events/slugs";
 import { markDue } from "../scheduler/schedule";
 import type { AppEnv } from "../types";
 import recurrenceRoutes from "./recurrence-routes";
@@ -61,6 +61,17 @@ const actorOf = (c: Context<AppEnv>) => {
 
 const jsonBody = async (c: Context<AppEnv>): Promise<unknown> =>
   c.req.json().catch(() => null) as Promise<unknown>;
+
+function uniqueSeriesSlug(tx: Tx, reserved?: ReadonlySet<string>): Promise<string> {
+  return uniqueSlug(async (candidate) => {
+    if (reserved?.has(candidate)) return true;
+    const [existing] = await tx
+      .select({ id: series.id })
+      .from(series)
+      .where(eq(series.shareSlug, candidate));
+    return existing !== undefined;
+  });
+}
 
 async function withCaptains(q: Q, rows: readonly SeriesRow[]) {
   if (rows.length === 0) return [];
@@ -436,29 +447,35 @@ export default new Hono<AppEnv>()
           .returning();
 
         // Series only: no events, passes, captains or skip-dates travel with a clone.
-        const copies = sourceSeries.map((s) => ({
-          id: crypto.randomUUID(),
-          termId: newId,
-          name: s.name,
-          format: s.format,
-          level: s.level,
-          weekday: s.weekday,
-          startTime: s.startTime,
-          durationMin: s.durationMin,
-          location: s.location,
-          capacity: s.capacity,
-          passPrice: s.passPrice,
-          discountedPassPrice: s.discountedPassPrice,
-          adhocFee: s.adhocFee,
-          maxGuestsDefault: s.maxGuestsDefault,
-          rsvpCloseOffsetMin: s.rsvpCloseOffsetMin,
-          autoPromoteCutoffMin: s.autoPromoteCutoffMin,
-          shareSlug: randomSlug(),
-          skipDates: [],
-          skipDatesLocked: false,
-          passCap: s.capacity,
-          accessMode: s.accessMode,
-        }));
+        const copies: (typeof series.$inferInsert)[] = [];
+        const reservedSlugs = new Set<string>();
+        for (const s of sourceSeries) {
+          const shareSlug = await uniqueSeriesSlug(tx, reservedSlugs);
+          reservedSlugs.add(shareSlug);
+          copies.push({
+            id: crypto.randomUUID(),
+            termId: newId,
+            name: s.name,
+            format: s.format,
+            level: s.level,
+            weekday: s.weekday,
+            startTime: s.startTime,
+            durationMin: s.durationMin,
+            location: s.location,
+            capacity: s.capacity,
+            passPrice: s.passPrice,
+            discountedPassPrice: s.discountedPassPrice,
+            adhocFee: s.adhocFee,
+            maxGuestsDefault: s.maxGuestsDefault,
+            rsvpCloseOffsetMin: s.rsvpCloseOffsetMin,
+            autoPromoteCutoffMin: s.autoPromoteCutoffMin,
+            shareSlug,
+            skipDates: [],
+            skipDatesLocked: false,
+            passCap: s.capacity,
+            accessMode: s.accessMode,
+          });
+        }
         const inserted =
           copies.length > 0 ? await tx.insert(series).values(copies).returning() : [];
         const clonedSeriesIdBySource = new Map<string, string>();
@@ -606,7 +623,7 @@ export default new Hono<AppEnv>()
         .values({
           id,
           ...values,
-          shareSlug: randomSlug(),
+          shareSlug: await uniqueSeriesSlug(tx),
           skipDates: [],
           // Skip-dates lock at open_for_passes and stay locked (PLAN §6.5).
           skipDatesLocked: parent.status !== "draft",

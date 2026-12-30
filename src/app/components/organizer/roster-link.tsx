@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { apiFetch } from "../../api/client";
 import type { SlotProps } from "../../routes/events/slots";
+import { RSVP_UPDATED_EVENT } from "../rsvp/api";
 import { Button, ErrorState, Skeleton } from "../ui";
 import "./roster-link.css";
 
@@ -34,6 +35,20 @@ export function RosterLinkPanel({ event, viewer }: SlotProps) {
     setState({ kind: "loading" });
     setReloadKey((k) => k + 1);
   }, []);
+
+  useEffect(() => {
+    if (!visible) return;
+    const onUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<{ eventId?: string }>).detail;
+      if (!detail.eventId || detail.eventId === event.id) {
+        setReloadKey((k) => k + 1);
+      }
+    };
+    window.addEventListener(RSVP_UPDATED_EVENT, onUpdated);
+    return () => {
+      window.removeEventListener(RSVP_UPDATED_EVENT, onUpdated);
+    };
+  }, [event.id, visible]);
 
   useEffect(() => {
     if (!visible) return;

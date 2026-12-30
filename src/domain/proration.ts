@@ -70,5 +70,5 @@ export function computePassOffer(input: PassOfferInput): PassOfferCalculation {
 export function passTermsNotice(eventsCovered: number): string {
   assertNonNegInt(eventsCovered, "eventsCovered");
   const unit = eventsCovered === 1 ? "session" : "sessions";
-  return `Covers up to ${String(eventsCovered)} ${unit}; no refunds; cancelled nights not compensated.`;
+  return `Covers up to ${String(eventsCovered)} ${unit}; no refunds; cancelled nights not compensated. Covers your own seat only (not guests). Unpaid passes may be revoked; upcoming RSVPs move to requested at the drop-in rate and already-closed sessions are billed once.`;
 }

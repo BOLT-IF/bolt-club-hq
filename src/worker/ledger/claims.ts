@@ -1,13 +1,14 @@
-import { and, asc, desc, eq, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
 import { ledgerEntry, member, paymentClaim } from "../../../db/schema";
-import { LedgerError } from "../../domain/ledger";
+import { LedgerError, MAX_AMOUNT_SEK } from "../../domain/ledger";
+import { stockholmDate } from "../../domain/stockholm";
 import { audit } from "../core/audit";
 import { contextMiddleware } from "../core/context";
 import type { Tx } from "../core/db/client";
-import { idempotent as createIdempotent } from "../core/idempotency";
+import { idempotent as createIdempotent, sha256 } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import type { CurrentMember } from "../core/ports";
 import { createNotifyPort } from "../notifications/notify";
@@ -15,7 +16,6 @@ import type { AppEnv } from "../types";
 import { createLedgerService, ledgerEntryIdFor } from "./service";
 
 const TEXT_MAX = 500;
-const MAX_SEK = 2_147_483_647;
 
 type ClaimRow = typeof paymentClaim.$inferSelect;
 
@@ -43,8 +43,6 @@ const idempotent = createIdempotent((c) => `POST /api/v1${c.req.path}`);
 
 /** The ledger key of the one payment a claim can ever create. */
 export const claimPaymentKey = (claimId: string): string => `claim:${claimId}`;
-
-const stockholmDay = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Stockholm" });
 
 /** "YYYY-MM-DD" that is a real calendar day, or null. */
 function parseDay(value: unknown): string | null {
@@ -117,51 +115,71 @@ claimsRoutes.post("/me/payment-claims", context, member_, idempotent, async (c) 
     typeof amount !== "number" ||
     !Number.isSafeInteger(amount) ||
     amount <= 0 ||
-    amount > MAX_SEK
+    amount > MAX_AMOUNT_SEK
   ) {
     return c.json({ error: "invalid_amount" }, 400);
   }
-  if (!paidOn || paidOn > stockholmDay.format(c.var.clock.now())) {
+  if (!paidOn || paidOn > stockholmDate(c.var.clock.now())) {
     return c.json({ error: "invalid_paid_on" }, 400);
   }
   if (typeof note !== "string" || note.length > TEXT_MAX) {
     return c.json({ error: "invalid_note" }, 400);
   }
   const me = actorOf(c).id;
-  // A re-submitted "I paid" (double tap, lost first response, fresh key) must not
-  // create a second claim for the same payment (F-I1-011): an identical PENDING
-  // claim (same member, amount, paid-on) is refused and the admin queue already
-  // shows the first one.
-  const duplicate = await c.var.db
-    .select({ id: paymentClaim.id })
-    .from(paymentClaim)
-    .where(
-      and(
-        eq(paymentClaim.memberId, me),
-        eq(paymentClaim.amountSek, amount),
-        eq(paymentClaim.paidOn, new Date(`${paidOn}T00:00:00Z`)),
-        eq(paymentClaim.status, "pending"),
-      ),
-    )
-    .limit(1);
-  if (duplicate.length > 0) {
-    return c.json({ error: "duplicate_claim", claimId: duplicate[0]?.id }, 409);
-  }
-  // Derived from the HTTP key, so a lost replay record still can't create a second claim.
-  const id = `clm_${me}_${c.req.header("Idempotency-Key") ?? ""}`;
-  await c.var.db
-    .insert(paymentClaim)
-    .values({
-      id,
-      memberId: me,
-      amountSek: amount,
-      paidOn: new Date(`${paidOn}T00:00:00Z`),
-      note: note.trim() === "" ? null : note.trim(),
-    })
-    .onConflictDoNothing({ target: paymentClaim.id });
-  const [row] = await c.var.db.select().from(paymentClaim).where(eq(paymentClaim.id, id));
-  if (!row) throw new Error("claims: insert returned no row");
-  return c.json(view(row), 201);
+  const paidOnDate = new Date(`${paidOn}T00:00:00Z`);
+  const key = c.req.header("Idempotency-Key") ?? "";
+  const legacyId = `clm_${me}_${key}`;
+  const id = `clm_${(await sha256(JSON.stringify([me, key]))).slice(0, 24)}`;
+  const normalizedNote = note.trim() || null;
+
+  return c.var.db.transaction(async (tx) => {
+    // All submissions for one member serialize, including requests using different HTTP keys.
+    // This works before migrations and leaves any historical duplicates for the admin to resolve.
+    const [target] = await tx
+      .select({ status: member.status })
+      .from(member)
+      .where(eq(member.id, me))
+      .for("no key update");
+    if (target?.status !== "active" && target?.status !== "inactive") {
+      return c.json({ error: "not_found" }, 404);
+    }
+    const [existing] = await tx
+      .select()
+      .from(paymentClaim)
+      .where(and(eq(paymentClaim.memberId, me), inArray(paymentClaim.id, [id, legacyId])))
+      .limit(1);
+    if (existing) {
+      if (
+        existing.amountSek !== amount ||
+        existing.paidOn.getTime() !== paidOnDate.getTime() ||
+        existing.note !== normalizedNote
+      ) {
+        return c.json({ error: "idempotency_key_payload_mismatch" }, 409);
+      }
+      return c.json(view(existing), 201);
+    }
+
+    const [duplicate] = await tx
+      .select({ id: paymentClaim.id })
+      .from(paymentClaim)
+      .where(
+        and(
+          eq(paymentClaim.memberId, me),
+          eq(paymentClaim.amountSek, amount),
+          eq(paymentClaim.paidOn, paidOnDate),
+          eq(paymentClaim.status, "pending"),
+        ),
+      )
+      .orderBy(asc(paymentClaim.id))
+      .limit(1);
+    if (duplicate) return c.json({ error: "duplicate_claim", claimId: duplicate.id }, 409);
+    const [inserted] = await tx
+      .insert(paymentClaim)
+      .values({ id, memberId: me, amountSek: amount, paidOn: paidOnDate, note: normalizedNote })
+      .returning();
+    if (!inserted) throw new Error("claims: insert returned no row");
+    return c.json(view(inserted), 201);
+  });
 });
 
 /** Pending claims (oldest payment first) plus recent decided claims (newest first). */

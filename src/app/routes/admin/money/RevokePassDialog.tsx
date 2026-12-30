@@ -57,15 +57,25 @@ function formatSessionDate(iso: string): string {
  * admin sees exact reversal amounts, partial waivers, overdue closes, open dates/guests, and
  * retroactive session charges.
  */
+interface RevokePassDialogProps {
+  readonly onClose: () => void;
+  readonly onRevoked: () => void;
+}
+
 export function RevokePassDialog({
+  target,
+  ...callbacks
+}: RevokePassDialogProps & { readonly target: RevokePassTarget | null }) {
+  return target ? (
+    <OpenRevokePassDialog key={target.passId} target={target} {...callbacks} />
+  ) : null;
+}
+
+function OpenRevokePassDialog({
   target,
   onClose,
   onRevoked,
-}: {
-  readonly target: RevokePassTarget | null;
-  readonly onClose: () => void;
-  readonly onRevoked: () => void;
-}) {
+}: RevokePassDialogProps & { readonly target: RevokePassTarget }) {
   const toast = useToast();
   const [previewEntry, setPreviewEntry] = useState<{
     readonly passId: string;
@@ -74,10 +84,9 @@ export function RevokePassDialog({
   const [revoking, setRevoking] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
   const keyRef = useRef<string>(newIdempotencyKey());
-  const passId = target?.passId ?? null;
+  const { passId } = target;
 
   useEffect(() => {
-    if (!passId) return;
     keyRef.current = newIdempotencyKey();
     const controller = new AbortController();
     apiFetch<PassRevokePreview>(`/admin/passes/${encodeURIComponent(passId)}/revoke-preview`, {
@@ -103,10 +112,10 @@ export function RevokePassDialog({
   }, [passId, reloadTick]);
 
   const preview: PreviewState =
-    passId && previewEntry?.passId === passId ? previewEntry.state : { kind: "loading" };
+    previewEntry?.passId === passId ? previewEntry.state : { kind: "loading" };
 
   const handleConfirm = () => {
-    if (!target || preview.kind !== "ready" || revoking) return;
+    if (preview.kind !== "ready" || revoking) return;
     setRevoking(true);
     apiFetch(`/admin/passes/${encodeURIComponent(target.passId)}/revoke`, {
       method: "POST",
@@ -135,7 +144,7 @@ export function RevokePassDialog({
 
   return (
     <BottomSheet
-      open={target !== null}
+      open
       title="Revoke Pass?"
       onClose={() => {
         if (!revoking) onClose();
@@ -163,97 +172,96 @@ export function RevokePassDialog({
         </div>
       }
     >
-      {target ? (
-        <div className="bcq-revoke-preview">
-          <p className="bcq-confirm__text">
-            Revoke {target.memberName}&apos;s {target.seriesLabel || "season pass"}? This frees the
-            pass seat and removes pass priority.
-          </p>
+      <div className="bcq-revoke-preview">
+        <p className="bcq-confirm__text">
+          Revoke {target.memberName}&apos;s {target.seriesLabel || "season pass"}? This frees the
+          pass seat and removes pass priority.
+        </p>
 
-          {preview.kind === "loading" ? (
-            <Skeleton lines={3} label="Loading revocation preview" />
-          ) : preview.kind === "error" ? (
-            <div className="bcq-revoke-preview__error" role="alert">
-              <p className="bcq-revoke-preview__note">
-                We couldn’t load the revocation preview. Try again before revoking this pass.
+        {preview.kind === "loading" ? (
+          <Skeleton lines={3} label="Loading revocation preview" />
+        ) : preview.kind === "error" ? (
+          <div className="bcq-revoke-preview__error" role="alert">
+            <p className="bcq-revoke-preview__note">
+              We couldn’t load the revocation preview. Try again before revoking this pass.
+            </p>
+            <Button
+              type="button"
+              variant="tonal"
+              onClick={() => {
+                setPreviewEntry(null);
+                setReloadTick((n) => n + 1);
+              }}
+            >
+              Try Again
+            </Button>
+          </div>
+        ) : (
+          <div className="bcq-revoke-preview__body">
+            <p className="bcq-revoke-preview__row">
+              <span>Pass charge reversal</span>
+              <strong className="bcq-num">{String(preview.data.reverseAmountSek)} kr</strong>
+            </p>
+
+            {preview.data.waiverCoverSek > 0 ? (
+              <p className="bcq-revoke-preview__callout">
+                Includes {String(preview.data.waiverCoverSek)} kr waiver — only the remaining{" "}
+                {String(preview.data.reverseAmountSek)} kr charge will be reversed.
               </p>
-              <Button
-                type="button"
-                variant="tonal"
-                onClick={() => {
-                  setPreviewEntry(null);
-                  setReloadTick((n) => n + 1);
-                }}
-              >
-                Try Again
-              </Button>
-            </div>
-          ) : (
-            <div className="bcq-revoke-preview__body">
-              <p className="bcq-revoke-preview__row">
-                <span>Pass charge reversal</span>
-                <strong className="bcq-num">{String(preview.data.reverseAmountSek)} kr</strong>
+            ) : null}
+
+            {preview.data.overdueClosedCount > 0 ? (
+              <p className="bcq-revoke-preview__callout">
+                {String(preview.data.overdueClosedCount)} overdue{" "}
+                {preview.data.overdueClosedCount === 1 ? "session was" : "sessions were"} closed
+                first to calculate final charges.
               </p>
+            ) : null}
 
-              {preview.data.waiverCoverSek > 0 ? (
-                <p className="bcq-revoke-preview__callout">
-                  Includes {String(preview.data.waiverCoverSek)} kr waiver — only the remaining{" "}
-                  {String(preview.data.reverseAmountSek)} kr charge will be reversed.
+            {preview.data.affectedOpenSessions.length > 0 ? (
+              <div className="bcq-revoke-preview__section">
+                <p className="bcq-revoke-preview__subhead">Open Sessions Downgraded</p>
+                <ul className="bcq-revoke-preview__list">
+                  {preview.data.affectedOpenSessions.map((session) => (
+                    <li key={session.eventId} className="bcq-revoke-preview__item">
+                      <span className="bcq-revoke-preview__item-title">{session.title}</span>
+                      <span className="bcq-revoke-preview__item-meta">
+                        {formatSessionDate(session.startsAt)} · RSVP closes{" "}
+                        {formatSessionDate(session.rsvpCloseAt)} · {String(session.adhocFee)} kr
+                        drop-in if confirmed
+                        {session.activeGuestCount > 0
+                          ? ` · ${String(session.activeGuestCount)} ${session.activeGuestCount === 1 ? "guest" : "guests"}`
+                          : ""}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : (
+              <p className="bcq-revoke-preview__note">No open RSVPs will be downgraded.</p>
+            )}
+
+            {preview.data.retroChargedSessions.length > 0 ? (
+              <div className="bcq-revoke-preview__section">
+                <p className="bcq-revoke-preview__subhead">Used Sessions Retro-Charged</p>
+                <ul className="bcq-revoke-preview__list">
+                  {preview.data.retroChargedSessions.map((session) => (
+                    <li key={session.eventId} className="bcq-revoke-preview__item">
+                      <span className="bcq-revoke-preview__item-title">{session.title}</span>
+                      <span className="bcq-revoke-preview__item-meta">
+                        {formatSessionDate(session.startsAt)} · {String(session.adhocFee)} kr
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <p className="bcq-revoke-preview__total">
+                  Total retroactive charge: {String(preview.data.totalRetroChargeSek)} kr
                 </p>
-              ) : null}
-
-              {preview.data.overdueClosedCount > 0 ? (
-                <p className="bcq-revoke-preview__callout">
-                  {String(preview.data.overdueClosedCount)} overdue{" "}
-                  {preview.data.overdueClosedCount === 1 ? "session was" : "sessions were"} closed
-                  first to calculate final charges.
-                </p>
-              ) : null}
-
-              {preview.data.affectedOpenSessions.length > 0 ? (
-                <div className="bcq-revoke-preview__section">
-                  <p className="bcq-revoke-preview__subhead">Open Sessions Downgraded</p>
-                  <ul className="bcq-revoke-preview__list">
-                    {preview.data.affectedOpenSessions.map((session) => (
-                      <li key={session.eventId} className="bcq-revoke-preview__item">
-                        <span className="bcq-revoke-preview__item-title">{session.title}</span>
-                        <span className="bcq-revoke-preview__item-meta">
-                          {formatSessionDate(session.startsAt)} · {String(session.adhocFee)} kr
-                          drop-in if confirmed
-                          {session.activeGuestCount > 0
-                            ? ` · ${String(session.activeGuestCount)} ${session.activeGuestCount === 1 ? "guest" : "guests"}`
-                            : ""}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : (
-                <p className="bcq-revoke-preview__note">No open RSVPs will be downgraded.</p>
-              )}
-
-              {preview.data.retroChargedSessions.length > 0 ? (
-                <div className="bcq-revoke-preview__section">
-                  <p className="bcq-revoke-preview__subhead">Used Sessions Retro-Charged</p>
-                  <ul className="bcq-revoke-preview__list">
-                    {preview.data.retroChargedSessions.map((session) => (
-                      <li key={session.eventId} className="bcq-revoke-preview__item">
-                        <span className="bcq-revoke-preview__item-title">{session.title}</span>
-                        <span className="bcq-revoke-preview__item-meta">
-                          {formatSessionDate(session.startsAt)} · {String(session.adhocFee)} kr
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                  <p className="bcq-revoke-preview__total">
-                    Total retroactive charge: {String(preview.data.totalRetroChargeSek)} kr
-                  </p>
-                </div>
-              ) : null}
-            </div>
-          )}
-        </div>
-      ) : null}
+              </div>
+            ) : null}
+          </div>
+        )}
+      </div>
     </BottomSheet>
   );
 }

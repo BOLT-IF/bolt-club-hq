@@ -1,15 +1,8 @@
+import type { ItemStatus } from "../../domain/ledger/itemize";
 import { apiFetch } from "./client";
 
 /** FIFO status of one entry (src/domain/ledger/itemize.ts). */
-export type LedgerItemStatus =
-  | "unpaid"
-  | "partly_paid"
-  | "paid"
-  | "unapplied"
-  | "partly_applied"
-  | "applied"
-  | "reversed"
-  | "reversal";
+export type LedgerItemStatus = ItemStatus;
 
 /** One row of `GET /me/ledger`. Whole kronor; positive = owed, negative = money in. */
 export interface LedgerItem {

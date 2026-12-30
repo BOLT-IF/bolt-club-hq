@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
-import { LedgerError } from "../../domain/ledger";
+import { LedgerError, MAX_AMOUNT_SEK } from "../../domain/ledger";
 import { contextMiddleware } from "../core/context";
 import { idempotent as createIdempotent } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
@@ -92,7 +92,7 @@ function parseAdminGrantBody(
       typeof raw.priceSek !== "number" ||
       !Number.isSafeInteger(raw.priceSek) ||
       raw.priceSek < 0 ||
-      raw.priceSek > 2_147_483_647
+      raw.priceSek > MAX_AMOUNT_SEK
     ) {
       return { ok: false, error: "invalid_amount" };
     }

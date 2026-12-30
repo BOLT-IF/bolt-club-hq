@@ -1,13 +1,8 @@
 import { decodeJwt, verifyJwt } from "@clerk/backend/jwt";
 
 import type { Clock } from "../core/clock";
+import { envString } from "../core/env";
 import type { RequestDeps } from "../core/context";
-
-/** Reads a Worker var or secret that is not in the generated `Env` type. */
-export function envString(env: Cloudflare.Env, name: string): string | undefined {
-  const value: unknown = Reflect.get(env, name);
-  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
-}
 
 /**
  * A Clerk publishable key is `pk_test_` or `pk_live_` followed by base64 of
@@ -28,6 +23,8 @@ export function frontendApiFromPublishableKey(key: string): string | null {
 export const JWKS_MIN_REFETCH_MS = 60_000;
 /** Cached keys older than this are refreshed on next use (Clerk rotates rarely). */
 export const JWKS_MAX_AGE_MS = 60 * 60_000;
+/** A hung Clerk Frontend API must not stall sign-in for every request. */
+const JWKS_FETCH_TIMEOUT_MS = 5_000;
 
 interface JwksCache {
   keys: Map<string, JsonWebKey>;
@@ -48,29 +45,24 @@ export interface AuthenticatorOptions {
 export function createAuthenticator(options: AuthenticatorOptions): RequestDeps["authenticate"] {
   const doFetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
   const caches = new Map<string, JwksCache>();
-  const inflight = new Map<string, Promise<JwksCache | null>>();
 
-  function refresh(frontendApi: string): Promise<JwksCache | null> {
-    const pending = inflight.get(frontendApi);
-    if (pending) return pending;
-    const run = (async (): Promise<JwksCache | null> => {
-      try {
-        const res = await doFetch(`https://${frontendApi}/.well-known/jwks.json`);
-        if (!res.ok) return null;
-        const body = await res.json<{ keys?: (JsonWebKey & { kid?: string })[] }>();
-        const keys = new Map<string, JsonWebKey>();
-        for (const jwk of body.keys ?? []) if (jwk.kid) keys.set(jwk.kid, jwk);
-        const fresh = { keys, fetchedAt: options.clock.now().getTime() };
-        caches.set(frontendApi, fresh);
-        return fresh;
-      } catch {
-        return null;
-      } finally {
-        inflight.delete(frontendApi);
-      }
-    })();
-    inflight.set(frontendApi, run);
-    return run;
+  // No cross-request promise sharing: a Workers request may not await I/O started by another
+  // request, so two cold concurrent requests each fetch (the cache write is idempotent).
+  async function refresh(frontendApi: string): Promise<JwksCache | null> {
+    try {
+      const res = await doFetch(`https://${frontendApi}/.well-known/jwks.json`, {
+        signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS),
+      });
+      if (!res.ok) return null;
+      const body = await res.json<{ keys?: (JsonWebKey & { kid?: string })[] }>();
+      const keys = new Map<string, JsonWebKey>();
+      for (const jwk of body.keys ?? []) if (jwk.kid) keys.set(jwk.kid, jwk);
+      const fresh = { keys, fetchedAt: options.clock.now().getTime() };
+      caches.set(frontendApi, fresh);
+      return fresh;
+    } catch {
+      return null;
+    }
   }
 
   async function keyFor(frontendApi: string, kid: string): Promise<JsonWebKey | null> {

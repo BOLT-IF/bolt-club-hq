@@ -376,7 +376,15 @@ export function createLedgerService(deps: LedgerDeps): LedgerService {
           .from(ledgerEntry)
           .where(eq(ledgerEntry.idempotencyKey, input.idempotencyKey));
         if (sameKey) {
-          if (sameKey.kind !== "reversal" || sameKey.reversesEntryId !== original.id) {
+          const expectedAmount =
+            input.amountSek === undefined ? -original.amountSek : -input.amountSek;
+          if (
+            sameKey.kind !== "reversal" ||
+            sameKey.reversesEntryId !== original.id ||
+            sameKey.memberId !== original.memberId ||
+            sameKey.reason !== reason ||
+            sameKey.amountSek !== expectedAmount
+          ) {
             throw new LedgerError(
               "idempotency_conflict",
               `idempotency key ${input.idempotencyKey} was used for a different entry`,

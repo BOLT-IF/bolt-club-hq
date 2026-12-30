@@ -7,8 +7,7 @@
   border: 1px solid var(--bcq-line);
   border-radius: var(--bcq-radius);
 }
-.bcq-rsvp > *,
-.bcq-rsvp__status > * {
+.bcq-rsvp > * {
   margin: 0;
 }
 .bcq-rsvp__head {
@@ -21,7 +20,6 @@
   margin: 0;
   font-size: 1.125rem;
 }
-.bcq-rsvp__status,
 .bcq-rsvp__form,
 .bcq-rsvp__field,
 .bcq-rsvp__actions {
@@ -173,12 +171,6 @@
   color: var(--bcq-danger);
   overflow-wrap: anywhere;
 }
-.bcq-rsvp__notice {
-  margin: 0;
-  font: 500 0.875rem/1.35 var(--bcq-font);
-  color: #15803d;
-  overflow-wrap: anywhere;
-}
 .bcq-rsvp__refresh-error {
   display: flex;
   flex-wrap: wrap;
@@ -222,11 +214,6 @@
 }
 .bcq-attendees__item + .bcq-attendees__item {
   border-top: 1px solid var(--bcq-divider);
-}
-.bcq-attendees__item--split {
-  margin-top: 0.25rem;
-  padding-top: 0.65rem;
-  border-top: 1px solid var(--bcq-line) !important;
 }
 .bcq-attendees__left {
   display: flex;
@@ -358,21 +345,6 @@
 .bcq-attendees__toggle:active {
   transform: scale(0.98);
 }
-.bcq-attendees__declined {
-  margin-top: 0.5rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid var(--bcq-line);
-}
-.bcq-attendees__subhead {
-  margin: 0 0 0.25rem;
-  font: 600 0.75rem/1.25 var(--bcq-font);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--bcq-muted);
-}
-.bcq-attendees__name--declined {
-  color: var(--bcq-muted);
-}
 .bcq-attendees__title-group {
   display: flex;
   align-items: center;
@@ -459,12 +431,6 @@
   background: #fffbeb;
   border: 1px solid #fde68a;
   color: #92400e;
-}
-.bcq-rsvp__callout-icon {
-  display: inline-flex;
-  flex-shrink: 0;
-  margin-top: 0.1rem;
-  color: #b45309;
 }
 .bcq-rsvp__callout-text {
   margin: 0;
@@ -565,16 +531,6 @@
   background: #fff7ed;
   color: #c2410c;
   font: 600 0.75rem/1 var(--bcq-font);
-}
-.bcq-attendees__declined {
-  margin-top: 0.75rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid var(--bcq-line);
-}
-.bcq-attendees__subhead {
-  margin: 0 0 0.25rem;
-  font: 600 0.8125rem/1.25 var(--bcq-font);
-  color: var(--bcq-muted);
 }
 .bcq-attendees__name--declined {
   color: var(--bcq-muted);

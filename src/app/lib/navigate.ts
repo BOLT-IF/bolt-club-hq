@@ -19,11 +19,16 @@ export function useCurrentPath(): string {
   return useSyncExternalStore(subscribe, currentPath, () => "/");
 }
 
-/** Client-side navigation. Does nothing when already on the target path. */
-export function navigate(path: string): void {
-  if (window.location.pathname === path) return;
-  window.history.pushState({ [APP_STATE_KEY]: true }, "", path);
-  // pushState does not fire popstate; dispatch it so useCurrentPath re-renders.
+/** Client-side navigation. Does nothing when already on the exact target URL. */
+export function navigate(path: string, options?: { readonly replace?: boolean }): void {
+  const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (current === path) return;
+  if (options?.replace) {
+    window.history.replaceState(window.history.state, "", path);
+  } else {
+    window.history.pushState({ [APP_STATE_KEY]: true }, "", path);
+  }
+  // pushState/replaceState do not fire popstate; dispatch it so useCurrentPath re-renders.
   const state: unknown = window.history.state;
   window.dispatchEvent(new PopStateEvent("popstate", { state }));
 }

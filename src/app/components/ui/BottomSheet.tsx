@@ -33,6 +33,9 @@ function CloseIcon() {
   );
 }
 
+const openSheetStack: symbol[] = [];
+let savedBodyOverflow: string | null = null;
+
 /**
  * Modal sheet anchored to the bottom of the screen, portaled above the bottom nav bar.
  * Supports internal scrolling with an optional sticky footer, Escape/backdrop dismiss,
@@ -48,14 +51,19 @@ export function BottomSheet({ open, title, onClose, footer, children }: BottomSh
 
   useEffect(() => {
     if (!open) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    const token = Symbol("BottomSheet");
+    if (openSheetStack.length === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+    }
+    openSheetStack.push(token);
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const panel = panelRef.current;
     const first = panel?.querySelector<HTMLElement>(FOCUSABLE) ?? panel;
     first?.focus();
 
     function onKey(event: KeyboardEvent) {
+      if (openSheetStack[openSheetStack.length - 1] !== token) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onCloseRef.current();
@@ -78,7 +86,12 @@ export function BottomSheet({ open, title, onClose, footer, children }: BottomSh
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prevOverflow;
+      const idx = openSheetStack.lastIndexOf(token);
+      if (idx !== -1) openSheetStack.splice(idx, 1);
+      if (openSheetStack.length === 0) {
+        document.body.style.overflow = savedBodyOverflow ?? "";
+        savedBodyOverflow = null;
+      }
       previous?.focus();
     };
   }, [open]);

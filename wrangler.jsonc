@@ -56,8 +56,8 @@
     "FLAG_PRIVACY": "off",
     // Receipts (E12). Requires FLAG_MONEY as well.
     "FLAG_RECEIPTS": "on",
-    // Booking v2 paid club booking rules (E14). Keep off until Gate A.
-    "FLAG_BOOKING_V2": "off",
+    // Booking v2 is the default policy for new paid club events.
+    "FLAG_BOOKING_V2": "on",
     // Optional. Sentry DSN for Worker error reports. Set the real value as a secret
     // (`wrangler secret put SENTRY_DSN`); unset means no reporting (see docs/DECISIONS.md, S0.7).
     // "SENTRY_DSN": "",

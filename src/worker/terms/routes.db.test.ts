@@ -396,18 +396,80 @@ describe("terms, series, captains, clone (S3.1)", () => {
       expect((await call(admin, "PATCH", "/series/s1", { name: "x" })).status).toBe(409);
     });
 
-    it("deletes a series with no events or passes, not one with either", async () => {
+    it("deletes a draft series and its generated events and records the deletion", async () => {
       await seedTerm();
       await seedSeries("s1");
       await seedSeries("s2");
-      await seedSeries("s3");
-      await seedEvent("s2", "e1", 10);
-      await seedPass("s3", "p1");
+      await seedEvent("s1", "e1", 10);
+      await seedEvent("s1", "e2", 10, "cancelled");
+      await seedEvent("s2", "e3", 10);
       await t.db.insert(seriesCaptain).values({ seriesId: "s1", memberId: captain.id });
-      expect((await call(admin, "DELETE", "/series/s1")).status).toBe(204);
-      expect((await call(admin, "DELETE", "/series/s2")).status).toBe(409);
-      expect((await call(admin, "DELETE", "/series/s3")).status).toBe(409);
+
+      expect((await call(admin, "GET", "/series/s1")).body.series.termStatus).toBe("draft");
+      const key = { "Idempotency-Key": "delete-draft-series-s1" };
+      expect((await call(admin, "DELETE", "/series/s1", undefined, key)).status).toBe(204);
+      const retry = await call(admin, "DELETE", "/series/s1", undefined, key);
+      expect(retry.status).toBe(204);
+      expect(retry.res.headers.get("Idempotent-Replayed")).toBe("true");
+      expect(await t.db.select({ id: event.id }).from(event)).toEqual([{ id: "e3" }]);
       expect(await t.db.select().from(seriesCaptain)).toHaveLength(0);
+      expect(await t.db.select({ id: series.id }).from(series)).toEqual([{ id: "s2" }]);
+      const audits = await t.db.select().from(auditLog).where(eq(auditLog.action, "series.delete"));
+      expect(audits).toMatchObject([{ entityId: "s1", actorId: admin.id }]);
+    });
+
+    it("protects booked draft events and rolls back cleanup when a draft has a pass", async () => {
+      await seedTerm();
+      await seedSeries("s1");
+      await seedSeries("s2");
+      await seedEvent("s1", "booked", 10);
+      await seedEvent("s2", "has-pass", 10);
+      await seedPass("s2", "p1");
+      await t.db.insert(rsvp).values({
+        id: "r1",
+        eventId: "booked",
+        memberId: plain.id,
+        status: "confirmed",
+        tier: 1,
+        requestedAt: new Date("2027-01-04T09:00:00Z"),
+      });
+
+      for (const id of ["s1", "s2"]) {
+        const result = await call(admin, "DELETE", `/series/${id}`);
+        expect(result).toMatchObject({ status: 409, body: { error: "series_in_use" } });
+      }
+      expect(await t.db.select().from(event)).toHaveLength(2);
+      expect(await t.db.select().from(series)).toHaveLength(2);
+      expect(
+        await t.db.select().from(auditLog).where(eq(auditLog.action, "series.delete")),
+      ).toEqual([]);
+    });
+
+    it.each(["open_for_passes", "active", "closed"] as const)(
+      "protects a series with no events or passes when its term is %s",
+      async (status) => {
+        await seedTerm("t1", status);
+        await seedSeries("s1");
+        expect(await call(admin, "DELETE", "/series/s1")).toMatchObject({
+          status: 409,
+          body: { error: "series_not_deletable" },
+        });
+      },
+    );
+
+    it("checks the term status after a concurrent opening commits", async () => {
+      await seedTerm();
+      await seedSeries("s1");
+      let deleting!: ReturnType<typeof call>;
+      await t.db.transaction(async (tx) => {
+        await tx.update(term).set({ status: "open_for_passes" }).where(eq(term.id, "t1"));
+        deleting = call(admin, "DELETE", "/series/s1");
+        await waitForBlockedTransaction(tx);
+      });
+      expect(await deleting).toMatchObject({
+        status: 409,
+        body: { error: "series_not_deletable" },
+      });
     });
   });
 

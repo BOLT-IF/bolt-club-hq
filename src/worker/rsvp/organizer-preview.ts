@@ -1115,6 +1115,7 @@ export async function computeCapacityPreview(
   actor: CurrentMember,
   nextCapacity: number,
   now: Date = clock.now(),
+  options: { lockPayers?: boolean } = {},
 ): Promise<CapacityPreview> {
   const policy = resolveEventBookingPolicy(e);
   const isV2 = policy === "v2";
@@ -1168,10 +1169,13 @@ export async function computeCapacityPreview(
 
     const nameById = new Map<string, string>();
     if (memberIdsToLookup.size > 0) {
-      const mRows = await tx
+      const members = tx
         .select({ id: member.id, displayName: member.displayName })
         .from(member)
-        .where(inArray(member.id, [...memberIdsToLookup]));
+        .where(inArray(member.id, [...memberIdsToLookup]))
+        .orderBy(asc(member.id));
+      const lockPayers = options.lockPayers && e.status === "closed" && !blockedByIndependentGuests;
+      const mRows = lockPayers ? await members.for("no key update") : await members;
       for (const m of mRows) nameById.set(m.id, m.displayName);
     }
 

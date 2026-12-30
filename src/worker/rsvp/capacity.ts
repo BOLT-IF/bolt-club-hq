@@ -284,7 +284,9 @@ export async function changeEventCapacity(
     let v2Preview: CapacityPreview | null = null;
     if (isV2) {
       if (!input.expected) return { ok: false, error: "invalid_body" } as const;
-      v2Preview = await computeCapacityPreview(tx, clock, e, input.actor, input.capacity, now);
+      v2Preview = await computeCapacityPreview(tx, clock, e, input.actor, input.capacity, now, {
+        lockPayers: input.override && input.actor.role === "admin",
+      });
       if (v2Preview.blockedByIndependentGuests) {
         return {
           ok: false,

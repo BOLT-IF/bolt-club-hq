@@ -11,10 +11,9 @@ import { clearAppCaches } from "../../../sw/client";
 import { clearJoinRsvpIntent } from "../join/joinIntent";
 
 async function clearCachesSafely(): Promise<void> {
-  // Always wipe remembered receipt payer details and pending intents/notices on sign-out,
+  // Always wipe remembered receipt payer details and pending notices on sign-out,
   // even without SW/Cache API support, so the next user on a shared phone never inherits them.
   clearRememberedPayer();
-  clearJoinRsvpIntent();
   takeIntent();
   try {
     window.sessionStorage.removeItem("bcq.signin-bounce");
@@ -35,6 +34,7 @@ function SigningOut() {
     let live = true;
     logout({
       signOut: async () => {
+        clearJoinRsvpIntent();
         // Unsubscribe while the Clerk session token is still valid (best effort, lazy-loaded to keep push-client out of the main chunk).
         await import("../../../sw/push-client")
           .then((m) => m.unsubscribePush())

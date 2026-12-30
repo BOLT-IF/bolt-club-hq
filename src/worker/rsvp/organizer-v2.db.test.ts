@@ -43,6 +43,7 @@ import { BOOKING_CONTRACT_HEADER } from "./contracts";
 import { configureRsvpDeps } from "./deps";
 import { cancelEvent, updateEventDetails } from "./eventchange";
 import { organizerAddMember, organizerRemoveMember } from "./organizer";
+import type { CapacityPreview } from "./organizer-preview";
 import rsvpRoutes from "./routes";
 
 const T_SETUP = "2027-04-01T08:00:00Z";
@@ -970,6 +971,89 @@ describe("S14.3 organizer roster v2 (captain scope, removals, overrides, correct
       .where(eq(auditLog.action, "ledger.reversal_review_needed"));
     expect(reviews).toHaveLength(1);
   });
+
+  it.each(["roster removal", "capacity reduction"] as const)(
+    "refreshes the %s quote when a concurrent waiver changes it",
+    async (action) => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const first = await makeMember(t.db);
+      const player = await makeMember(t.db);
+      const { ev } = await seedSeriesEvent(admin.id, { capacity: 2 });
+      expect(
+        (await send("PUT", `/events/${ev.id}/rsvp`, first.clerkUserId, { body: { guests: [] } }))
+          .status,
+      ).toBe(200);
+      clock.set("2027-04-01T08:01:00Z");
+      expect(
+        (await send("PUT", `/events/${ev.id}/rsvp`, player.clerkUserId, { body: { guests: [] } }))
+          .status,
+      ).toBe(200);
+      clock.set(T_CLOSE);
+      await closeEvent(t.db, clock, ev.id);
+      clock.set(T_1000);
+      async function prepareUpdate() {
+        if (action === "roster removal") {
+          const quote = await previewRemove(ev.id, admin.clerkUserId, {
+            memberId: player.id,
+            reason: "admin_correction",
+          });
+          expect(quote.reversedSek).toBe(FEE);
+          return () =>
+            send("POST", `/events/${ev.id}/roster/remove`, admin.clerkUserId, {
+              body: {
+                memberId: player.id,
+                reason: "admin_correction",
+                note: "Correct the roster",
+                expected: quote.expected,
+              },
+            });
+        }
+
+        const preview = await send("POST", `/events/${ev.id}/capacity/preview`, admin.clerkUserId, {
+          body: { capacity: 1 },
+        });
+        expect(preview.status).toBe(200);
+        const { preview: quote } = await preview.json<{ preview: CapacityPreview }>();
+        expect(quote.bumpedSeats.map((seat) => seat.memberId)).toEqual([player.id]);
+        expect(quote.reversedSek).toBe(FEE);
+        return () =>
+          send("PATCH", `/events/${ev.id}/capacity`, admin.clerkUserId, {
+            body: { capacity: 1, override: true, expected: quote.expected },
+          });
+      }
+
+      const update = await prepareUpdate();
+
+      let removing!: Promise<Response>;
+      await t.db.transaction(async (tx) => {
+        await tx
+          .select({ id: member.id })
+          .from(member)
+          .where(eq(member.id, player.id))
+          .for("update");
+        removing = update();
+        await waitForBlockedTransaction(tx);
+        await createLedgerService({ db: tx, clock }).adjust({
+          memberId: player.id,
+          amountSek: -30,
+          reason: "waiver",
+          note: "Concurrent balance waiver",
+          actor: { ...admin, seriesIds: [] },
+          idempotencyKey: "waiver-during-roster-removal",
+        });
+      });
+
+      const response = await removing;
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        error: "stale_action",
+        reason: "consequence_changed",
+        preview: { reversedSek: 0, retainedSek: FEE, reviewNeededCount: 1 },
+      });
+      expect((await rowOf(ev.id, player.id))?.status).toBe("confirmed");
+      expect(await createLedgerService({ db: t.db, clock }).balance(player.id)).toBe(FEE - 30);
+    },
+  );
 
   it("handles two concurrent organizers racing for the last open spot: one 200, second 409 stale_action with fresh preview", async () => {
     const admin = await makeMember(t.db, { role: "admin" });

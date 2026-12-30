@@ -1336,13 +1336,6 @@ export async function organizerRemoveMember(
       const targetStatus = targetGuest ? targetGuest.status : (activeRow?.status ?? "cancelled");
       const historicalCorrection = isCorrectionTarget(targetStatus);
       const requiresChoice = isPostClose && (targetStatus === "confirmed" || historicalCorrection);
-      if (historicalCorrection) {
-        await tx
-          .select({ id: member.id })
-          .from(member)
-          .where(eq(member.id, input.memberId))
-          .for("update");
-      }
       if (requiresChoice) {
         if (input.reason === undefined || input.reason === "simple") {
           const preview = await computeRemovePreview(
@@ -1369,6 +1362,12 @@ export async function organizerRemoveMember(
           }
         }
         if (!input.expected) return { ok: false, error: "invalid_body" } as const;
+        // Keep the accepted financial consequences current through the seat change.
+        await tx
+          .select({ id: member.id })
+          .from(member)
+          .where(eq(member.id, input.memberId))
+          .for("no key update");
       }
 
       const preview = await computeRemovePreview(

@@ -25,6 +25,7 @@ import { createLedgerService } from "../ledger/service";
 import { requestIdMiddleware } from "../ops/logging";
 import { configureRsvpDeps } from "../rsvp/deps";
 import rsvpRoutes from "../rsvp/routes";
+import termsRoutes from "../terms/routes";
 import { createTestDatabase, type TestDatabase } from "../test-support/database";
 import { makeMember } from "../test-support/factories";
 import { FakePublishOg } from "../test-support/fakes";
@@ -47,11 +48,12 @@ describe("passes routes (S5.3)", () => {
     new Hono<AppEnv>()
       .use("*", requestIdMiddleware({ now: () => clock.now().getTime() }))
       .route("/", passesRoutes)
-      .route("/", rsvpRoutes);
+      .route("/", rsvpRoutes)
+      .route("/", termsRoutes);
 
   async function call(
     as: Member | null,
-    method: "GET" | "POST" | "PUT" | "DELETE",
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
     path: string,
     opts: { body?: unknown; key?: string | null } = {},
   ) {
@@ -221,27 +223,83 @@ describe("passes routes (S5.3)", () => {
       expect(none.body.offers).toHaveLength(0);
     });
 
-    it("does not double-count rescheduled events against weeklyOccurrences when term is active", async () => {
+    it("preserves the offer and ledger charge when only the remaining term dates are generated", async () => {
+      const buyer = await makeMember(t.db);
+      const { seriesId } = await seedSeriesWithDates({ termStatus: "active" });
+      clock.set("2027-03-12T10:00:00Z");
+      const price = { remainingEvents: 2, totalEvents: 4, priceSek: 500 };
+
+      const before = await call(buyer, "GET", "/passes/offers");
+      expect(before.status).toBe(200);
+      expect(before.body.offers[0]).toMatchObject(price);
+
+      const generated = await call(admin, "POST", `/series/${seriesId}/generate-events`);
+      expect(generated.status).toBe(200);
+      expect(generated.body.created).toBe(2);
+
+      const after = await call(buyer, "GET", "/passes/offers");
+      expect(after.status).toBe(200);
+      const bought = await call(buyer, "POST", "/passes", {
+        body: { seriesId, acceptedTerms: true },
+      });
+      expect(bought.status).toBe(201);
+      const [charge] = await t.db
+        .select()
+        .from(ledgerEntry)
+        .where(and(eq(ledgerEntry.memberId, buyer.id), eq(ledgerEntry.reason, "pass")));
+      expect({ offer: after.body.offers[0], ledgerChargeSek: charge?.amountSek }).toMatchObject({
+        offer: price,
+        ledgerChargeSek: price.priceSek,
+      });
+    });
+
+    it("counts a moved event once and generates only its missing sibling", async () => {
       const m = await makeMember(t.db);
-      // Series runs Thursdays 2027-03-04 and 2027-03-11; first session is rescheduled to Friday 03-05.
-      await seedSeriesWithDates({
+      const { events, seriesId } = await seedSeriesWithDates({
         termId: "t_resched",
         termStatus: "active",
         seriesId: "s_resched",
         passPrice: 1000,
         startsOn: "2027-03-04",
         endsOn: "2027-03-11",
-        eventDates: [{ date: "2027-03-05" }, { date: "2027-03-11" }],
+        eventDates: [{ date: "2027-03-04" }],
       });
+      const moved = await call(admin, "PATCH", `/events/${events[0]!.id}/details`, {
+        body: {
+          startsAt: "2027-03-05T18:00:00Z",
+          endsAt: "2027-03-05T19:30:00Z",
+          rsvpCloseAt: "2027-03-04T18:00:00Z",
+        },
+      });
+      expect(moved.status).toBe(200);
 
-      const res = await call(m, "GET", "/passes/offers");
-      expect(res.status).toBe(200);
-      expect(res.body.offers).toHaveLength(1);
-      expect(res.body.offers[0]).toMatchObject({
-        seriesId: "s_resched",
-        totalEvents: 2,
-        remainingEvents: 2,
-        priceSek: 1000,
+      const before = await call(m, "GET", "/passes/offers");
+      const generated = await call(admin, "POST", `/series/${seriesId}/generate-events`);
+      expect(generated.status).toBe(200);
+      const after = await call(m, "GET", "/passes/offers");
+      expect(before.status).toBe(200);
+      expect(after.status).toBe(200);
+      const schedule = await call(admin, "GET", `/series/${seriesId}/occurrences`);
+      expect(schedule.status).toBe(200);
+      const skip = await call(admin, "PUT", `/series/${seriesId}/skip-dates`, {
+        body: { skipDates: ["2027-03-04"], overrideLock: true },
+      });
+      expect(skip.status).toBe(409);
+      expect(skip.body).toMatchObject({ error: "skip_date_has_event", dates: ["2027-03-04"] });
+      const price = { seriesId, totalEvents: 2, remainingEvents: 2, priceSek: 1000 };
+      expect({
+        before: before.body.offers[0],
+        after: after.body.offers[0],
+        created: generated.body.created,
+        occurrences: schedule.body.occurrences,
+      }).toMatchObject({
+        before: price,
+        after: price,
+        created: 1,
+        occurrences: [
+          { date: "2027-03-05", event: { id: events[0]!.id } },
+          { date: "2027-03-11", event: { status: "scheduled" } },
+        ],
       });
     });
 

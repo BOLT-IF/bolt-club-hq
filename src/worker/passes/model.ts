@@ -49,6 +49,11 @@ import { createLedgerService } from "../ledger/service";
 import { createNotifyPort } from "../notifications/notify";
 import { closeEventLocked } from "../rsvp/close";
 import { findUnreversedCharge } from "../rsvp/refill";
+import {
+  loadOccurrenceEvents,
+  occupiedOccurrenceDates,
+  type OccurrenceEvent,
+} from "../terms/occurrence-events";
 
 const DAY_MS = 86_400_000;
 const SALE_TERM_STATUSES = ["open_for_passes", "active"] as const;
@@ -134,44 +139,24 @@ function isOpenForPass(e: Pick<EventRow, "status" | "rsvpCloseAt" | "endsAt">, n
 function calculateOffer(
   s: SeriesRow,
   t: TermRow,
-  seriesEvents: readonly EventRow[],
+  seriesEvents: readonly OccurrenceEvent[],
   now: Date,
   discountEligible = false,
 ) {
-  let remainingEvents = 0;
-  let totalEvents: number;
-  if (t.status === "active" && seriesEvents.length > 0) {
-    // Once a term is active with generated events, price from the actual events only so
-    // rescheduled dates do not double-count against the weekly recurrence template.
-    totalEvents = seriesEvents.length;
-    for (const ev of seriesEvents) {
-      if (isOpenForPass(ev, now)) remainingEvents += 1;
-    }
-  } else {
-    const planned = weeklyOccurrences({
-      startsOn: t.startsOn,
-      endsOn: t.endsOn,
-      weekday: s.weekday,
-      startTime: s.startTime,
-      durationMin: s.durationMin,
-      rsvpCloseOffsetMin: s.rsvpCloseOffsetMin,
-      skipDates: s.skipDates,
-    });
-    const plannedByDate = new Map(planned.map((o) => [o.date, o]));
-    const eventsByDate = new Map(seriesEvents.map((e) => [localParts(e.startsAt).date, e]));
-    const allDates = new Set([...plannedByDate.keys(), ...eventsByDate.keys()]);
-    totalEvents = allDates.size;
-
-    for (const date of allDates) {
-      const ev = eventsByDate.get(date);
-      if (ev) {
-        if (isOpenForPass(ev, now)) remainingEvents += 1;
-      } else {
-        const occ = plannedByDate.get(date);
-        if (occ && occ.rsvpCloseAt > now && occ.endsAt > now) remainingEvents += 1;
-      }
-    }
-  }
+  const occupiedDates = occupiedOccurrenceDates(seriesEvents);
+  const ungenerated = weeklyOccurrences({
+    startsOn: t.startsOn,
+    endsOn: t.endsOn,
+    weekday: s.weekday,
+    startTime: s.startTime,
+    durationMin: s.durationMin,
+    rsvpCloseOffsetMin: s.rsvpCloseOffsetMin,
+    skipDates: s.skipDates,
+  }).filter((occ) => !occupiedDates.has(occ.date));
+  const totalEvents = seriesEvents.length + ungenerated.length;
+  const remainingEvents =
+    seriesEvents.filter((ev) => isOpenForPass(ev.event, now)).length +
+    ungenerated.filter((occ) => occ.rsvpCloseAt > now && occ.endsAt > now).length;
   const discounted = discountEligible && s.discountedPassPrice !== null;
   const effectivePassPrice = discounted ? (s.discountedPassPrice ?? s.passPrice) : s.passPrice;
   return {
@@ -349,10 +334,7 @@ export async function listOffersAndPasses(
         ).map((v) => v.row);
 
   const seriesIds = seriesRows.map((r) => r.series.id);
-  const events =
-    seriesIds.length === 0
-      ? []
-      : await db.select().from(event).where(inArray(event.seriesId, seriesIds));
+  const events = await loadOccurrenceEvents(db, seriesIds);
   const soldRows =
     seriesIds.length === 0
       ? []
@@ -386,12 +368,13 @@ export async function listOffersAndPasses(
           );
   const eligibleSeriesIds = new Set(eligibleRows.map((r) => r.seriesId));
 
-  const eventsBySeries = new Map<string, EventRow[]>();
+  const eventsBySeries = new Map<string, OccurrenceEvent[]>();
   for (const ev of events) {
-    if (!ev.seriesId) continue;
-    const list = eventsBySeries.get(ev.seriesId) ?? [];
+    const seriesId = ev.event.seriesId;
+    if (!seriesId) continue;
+    const list = eventsBySeries.get(seriesId) ?? [];
     list.push(ev);
-    eventsBySeries.set(ev.seriesId, list);
+    eventsBySeries.set(seriesId, list);
   }
   const soldBySeries = new Map(soldRows.map((r) => [r.seriesId, r.n]));
   const ownedSeriesIds = new Set(
@@ -520,7 +503,7 @@ export async function issuePass(
         ),
       )
       .limit(1);
-    const seriesEvents = await tx.select().from(event).where(eq(event.seriesId, s.id));
+    const seriesEvents = await loadOccurrenceEvents(tx, [s.id]);
     const calc = calculateOffer(s, t, seriesEvents, now, eligibleRow !== undefined);
     if (!calc.offered) return fail(409, "no_events_remaining");
 

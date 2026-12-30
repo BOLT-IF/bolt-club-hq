@@ -4,6 +4,12 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2026-12-30: Pass pricing, roster changes and pending join requests
+
+- Include ungenerated recurrence dates in the pass total, including elapsed dates. When an event moves, its creation audit identifies the original recurrence date so pricing counts the event once and regeneration does not recreate its old date.
+- Event cancellation reads applicable waivers after any concurrent balance waiver commits. Organizer removals and capacity reductions return a refreshed quote when a concurrent waiver changes the accepted amounts.
+- Signing out cancels pending join RSVP requests. A late response from a cleared or replaced request cannot submit an RSVP or clear the current request.
+
 ## 2026-12-30: Audit review follow-up
 
 - The expected roster size is up to 40 players. Export the complete roster in a generator link when it fits the import contract. If it exceeds either limit, offer the complete copy list and explain why the link is unavailable.

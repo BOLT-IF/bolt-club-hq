@@ -8,6 +8,7 @@ import {
   event,
   guest,
   ledgerEntry,
+  member,
   rsvp,
   notification,
   receipt,
@@ -229,6 +230,47 @@ describe("S14.1 commitment-safe edits (event + recurrence) & partially waived re
       .where(eq(ledgerEntry.reversesEntryId, entryId));
     expect(reversals).toHaveLength(1);
     expect(await ledger.balance(payer.id)).toBe(0);
+  });
+
+  it("rechecks the payer's waiver after a concurrent balance waiver commits", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const payer = await makeMember(t.db);
+    const ev = await seedSeriesAndEvent(admin.id);
+    const ledger = createLedgerService({ db: t.db, clock });
+    const { entryId } = await ledger.charge({
+      memberId: payer.id,
+      eventId: ev.id,
+      amountSek: 100,
+      reason: "adhoc",
+      idempotencyKey: "charge-before-waiver",
+    });
+    const requests: Promise<Response>[] = [];
+
+    await t.db.transaction(async (tx) => {
+      // Use the member lock held by POST /admin/adjustments for a balance waiver.
+      await tx.select({ id: member.id }).from(member).where(eq(member.id, payer.id)).for("update");
+      requests.push(send("POST", `/events/${ev.id}/cancel`, admin.clerkUserId));
+      await waitForBlockedTransaction(tx);
+      await createLedgerService({ db: tx, clock }).adjust({
+        memberId: payer.id,
+        amountSek: -30,
+        reason: "waiver",
+        note: "Concurrent balance waiver",
+        actor: { ...admin, seriesIds: [] },
+        idempotencyKey: "balance-waiver-during-cancel",
+      });
+    });
+
+    const [cancel] = await Promise.all(requests);
+    expect(cancel?.status).toBe(200);
+    expect(await ledger.balance(payer.id)).toBe(70);
+    const [review] = await t.db
+      .select()
+      .from(auditLog)
+      .where(
+        and(eq(auditLog.entityId, entryId), eq(auditLog.action, "ledger.reversal_review_needed")),
+      );
+    expect(review?.after).toContain('"waiverCoverSek":30');
   });
 
   it("rechecks waiver allocation after reversing another charge for the same payer", async () => {

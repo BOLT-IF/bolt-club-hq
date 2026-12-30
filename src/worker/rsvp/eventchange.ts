@@ -2,7 +2,15 @@ import { and, asc, eq, inArray, isNull, notExists, or } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { alias } from "drizzle-orm/pg-core";
 
-import { event, guest, ledgerEntry, rsvp, series, type AdhocFeeMode } from "../../../db/schema";
+import {
+  event,
+  guest,
+  ledgerEntry,
+  member,
+  rsvp,
+  series,
+  type AdhocFeeMode,
+} from "../../../db/schema";
 import { LedgerError, waiverCoverSek } from "../../domain/ledger";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
@@ -61,15 +69,29 @@ async function reverseIfNotPartiallyWaived(
   keyPrefix: string,
   actorId?: string,
 ): Promise<"reversed" | "review_needed" | "already_reversed"> {
+  // Read FIFO after any balance waiver (which takes FOR UPDATE on the payer)
+  // or manual adjustment of this charge. Match the admin path's member -> entry order.
+  await tx
+    .select({ id: member.id })
+    .from(member)
+    .where(eq(member.id, row.memberId))
+    .for("key share");
+  await tx
+    .select({ id: ledgerEntry.id })
+    .from(ledgerEntry)
+    .where(eq(ledgerEntry.id, row.id))
+    .for("update");
   let itemized = itemizedCache.get(row.memberId);
   if (!itemized) {
     itemized = await ledger.itemize(row.memberId);
     itemizedCache.set(row.memberId, itemized);
   }
-  const cover = waiverCoverSek(
-    itemized.items.map((i) => i.entry),
-    row.id,
-  );
+  const entries = itemized.items.map((i) => i.entry);
+  if (entries.some((entry) => entry.reversesEntryId === row.id)) {
+    itemizedCache.delete(row.memberId);
+    return "already_reversed";
+  }
+  const cover = waiverCoverSek(entries, row.id);
   if (cover > 0) {
     await audit(
       tx,

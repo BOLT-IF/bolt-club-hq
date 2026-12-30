@@ -727,7 +727,7 @@ export async function lateCancelRsvp(
         .select({ id: member.id })
         .from(member)
         .where(eq(member.id, input.memberId))
-        .for("update");
+        .for("no key update");
       const confirmedGuestIds = currentGuests
         .filter((g) => g.status === "confirmed" && (!input.guestId || input.guestId === g.id))
         .map((g) => g.id);

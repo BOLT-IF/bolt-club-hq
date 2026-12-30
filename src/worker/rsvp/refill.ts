@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, notExists } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, notExists } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { guest, ledgerEntry, member, rsvp } from "../../../db/schema";
@@ -261,6 +261,14 @@ export async function afterSeatsFilled(
   const targets = selectRefillTargets(candidates, freeSpots, seatsFilled);
   if (targets.length === 0) return;
 
+  // Take payer locks in ID order across events while keeping refunds in cancellation order.
+  await tx
+    .select({ id: member.id })
+    .from(member)
+    .where(inArray(member.id, [...new Set(targets.map((target) => target.memberId))]))
+    .orderBy(asc(member.id))
+    .for("no key update");
+
   const now = clock.now();
   const ledger = createLedgerService({ db: tx, clock });
   const notify = createNotifyPort({ db: tx, clock });
@@ -272,11 +280,6 @@ export async function afterSeatsFilled(
       await tx.update(guest).set({ refilled: true }).where(eq(guest.id, target.id));
     }
 
-    await tx
-      .select({ id: member.id })
-      .from(member)
-      .where(eq(member.id, target.memberId))
-      .for("no key update");
     const unreversedCharge = await findUnreversedCharge(
       tx,
       e.id,

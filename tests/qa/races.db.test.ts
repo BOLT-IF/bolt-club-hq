@@ -434,7 +434,9 @@ describe("I2 race probes", () => {
       });
       const key = `r2b-claim-${String(i)}`;
       // Predict the durable ID before the submit response so confirmation can still race it.
-      const digest = createHash("sha256").update(JSON.stringify([m.id, key])).digest("hex");
+      const digest = createHash("sha256")
+        .update(JSON.stringify([m.id, key]))
+        .digest("hex");
       const claimId = `clm_${digest.slice(0, 24)}`;
       const [ja, jb] = JITTER[i % JITTER.length]!;
       const [filed, confirmed] = await Promise.all([

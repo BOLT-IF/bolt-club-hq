@@ -8,6 +8,7 @@ import {
   event,
   guest,
   ledgerEntry,
+  member,
   notification,
   rsvp,
   series,
@@ -21,7 +22,11 @@ import { configureEventsDeps } from "../events/deps";
 import { createEvent } from "../events/model";
 import { createLedgerService } from "../ledger/service";
 import { requestIdMiddleware } from "../ops/logging";
-import { createTestDatabase, type TestDatabase } from "../test-support/database";
+import {
+  createTestDatabase,
+  waitForBlockedTransaction,
+  type TestDatabase,
+} from "../test-support/database";
 import { makeMember } from "../test-support/factories";
 import { FakePrepaid, FakePublishOg } from "../test-support/fakes";
 import type { AppEnv } from "../types";
@@ -32,6 +37,7 @@ import { configureRsvpDeps } from "./deps";
 import eventchangeRoutes from "./eventchange";
 import organizerRoutes from "./organizer";
 import postcloseRoutes from "./postclose";
+import { afterSeatsFilled } from "./refill";
 import rsvpRoutes from "./routes";
 
 const NOW = "2027-04-01T12:00:00Z";
@@ -776,6 +782,75 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
       .from(notification)
       .where(and(eq(notification.memberId, first.id), eq(notification.title, "Spot refilled")));
     expect(notice?.body).toContain("55 kr");
+  });
+
+  it("locks payers in the same order across legacy refills", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const firstLock = await makeMember(t.db, { id: "refill_a" });
+    const firstCancel = await makeMember(t.db, { id: "refill_b" });
+    const ev = await seedSeriesEvent(admin.id, {
+      capacity: 2,
+      bookingPolicy: "legacy",
+      status: "closed",
+    });
+    const ledger = createLedgerService({ db: t.db, clock });
+
+    for (const [memberId, cancelledAt] of [
+      [firstCancel.id, at(26)],
+      [firstLock.id, at(27)],
+    ] as const) {
+      await t.db.insert(rsvp).values({
+        id: `rsv-${memberId}`,
+        eventId: ev.id,
+        memberId,
+        status: "late_cancelled",
+        tier: 2,
+        requestedAt: at(1),
+        cancelledAt,
+      });
+      await ledger.charge({
+        memberId,
+        eventId: ev.id,
+        amountSek: 85,
+        reason: "adhoc",
+        idempotencyKey: `refill-order-charge:${memberId}`,
+      });
+    }
+    for (const replacement of [await makeMember(t.db), await makeMember(t.db)]) {
+      await t.db.insert(rsvp).values({
+        id: `rsv-${replacement.id}`,
+        eventId: ev.id,
+        memberId: replacement.id,
+        status: "confirmed",
+        tier: 2,
+        requestedAt: at(1),
+      });
+    }
+
+    let refilling!: Promise<void>;
+    const [lockProbe] = await Promise.allSettled([
+      t.db.transaction(async (tx) => {
+        await tx
+          .select({ id: member.id })
+          .from(member)
+          .where(eq(member.id, firstLock.id))
+          .for("no key update");
+        refilling = t.db.transaction((refillTx) => afterSeatsFilled(refillTx, clock, ev, 2));
+        await waitForBlockedTransaction(tx);
+        // A refill blocked on A must leave B free even when B cancelled earlier.
+        await t.db.transaction(async (other) => {
+          await other
+            .select({ id: member.id })
+            .from(member)
+            .where(eq(member.id, firstCancel.id))
+            .for("no key update", { noWait: true });
+        });
+      }),
+    ]);
+    await refilling;
+    expect(lockProbe).toMatchObject({ status: "fulfilled" });
+    expect(await ledger.balance(firstLock.id)).toBe(0);
+    expect(await ledger.balance(firstCancel.id)).toBe(0);
   });
 
   it("Paid fixed-price v2 club one-off created inside the former 180-min promotion cutoff is immediately usable via putLateRsvp", async () => {

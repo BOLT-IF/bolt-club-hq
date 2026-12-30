@@ -14,6 +14,7 @@ import {
   jsonb,
   unique,
   uniqueIndex,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
 import { RSVP_STATUSES } from "../../src/domain/rsvp-status";
@@ -235,6 +236,9 @@ export const pass = pgTable("pass", {
 export const rsvpStatus = pgEnum("rsvp_status", RSVP_STATUSES);
 export const attendance = pgEnum("attendance", ["unknown", "attended", "no_show"]);
 
+// Break the type inference cycle through the ledger's guest foreign key.
+const ledgerEntryIdColumn = (): AnyPgColumn => ledgerEntry.id;
+
 export const rsvp = pgTable(
   "rsvp",
   {
@@ -263,7 +267,7 @@ export const rsvp = pgTable(
     foreignKey({
       name: "rsvp_active_charge_entry_id_fkey",
       columns: [t.activeChargeEntryId],
-      foreignColumns: [ledgerEntry.id],
+      foreignColumns: [ledgerEntryIdColumn()],
     }),
     uniqueIndex("rsvp_event_member_unique").on(t.eventId, t.memberId),
     unique("rsvp_id_event_member_unique").on(t.id, t.eventId, t.memberId),
@@ -302,7 +306,7 @@ export const guest = pgTable(
     foreignKey({
       name: "guest_active_charge_entry_id_fkey",
       columns: [t.activeChargeEntryId],
-      foreignColumns: [ledgerEntry.id],
+      foreignColumns: [ledgerEntryIdColumn()],
     }),
     foreignKey({
       columns: [t.rsvpId, t.eventId, t.hostMemberId],

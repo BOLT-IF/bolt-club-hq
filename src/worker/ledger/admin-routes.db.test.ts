@@ -507,7 +507,7 @@ describe("admin money routes", () => {
         reason: "adhoc",
         idempotencyKey: "charge-to-reverse",
       });
-      const requests: PromiseLike<Response>[] = [];
+      const requests: Array<Response | Promise<Response>> = [];
 
       const [system] = await Promise.allSettled([
         t.db.transaction(async (tx) => {

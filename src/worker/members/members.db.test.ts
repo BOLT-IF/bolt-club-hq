@@ -270,22 +270,28 @@ describe("members (S2.1)", () => {
         }),
         protectedLegacyEvent(t.db, { createdBy: admin.id, memberId: target.id, status: "closed" }),
       ]);
-      const reachedCleanup = Promise.withResolvers<void>();
-      const resumeCleanup = Promise.withResolvers<void>();
+      let signalCleanup!: () => void;
+      let resumeCleanup!: () => void;
+      const reachedCleanup = new Promise<void>((resolve) => {
+        signalCleanup = resolve;
+      });
+      const cleanupMayContinue = new Promise<void>((resolve) => {
+        resumeCleanup = resolve;
+      });
       configureRsvpCancel({
         async cancelFutureRsvps(input) {
-          reachedCleanup.resolve();
-          await resumeCleanup.promise;
+          signalCleanup();
+          await cleanupMayContinue;
           await realRsvpCancel.cancelFutureRsvps(input);
         },
       });
       const path = `/members/${target.id}/status`;
       const deactivation = Promise.resolve(call(admin, "PATCH", path, { status: "inactive" }));
-      await reachedCleanup.promise;
+      await reachedCleanup;
       try {
         expect((await call(admin, "PATCH", path, { status: "active" })).status).toBe(200);
       } finally {
-        resumeCleanup.resolve();
+        resumeCleanup();
         expect((await deactivation).status).toBe(200);
       }
       for (const seat of [open.rsvp, closed.rsvp]) {

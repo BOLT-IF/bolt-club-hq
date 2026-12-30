@@ -131,7 +131,9 @@ describe("join RSVP intent", () => {
     });
 
     const oldRun = completeJoinRsvpIntent();
-    await vi.waitFor(() => expect(oldRsvpRequested).toHaveBeenCalledOnce());
+    await vi.waitFor(() => {
+      expect(oldRsvpRequested).toHaveBeenCalledOnce();
+    });
     clearJoinRsvpIntent();
     saveJoinRsvpIntent("eventslug2");
     const newRun = completeJoinRsvpIntent();

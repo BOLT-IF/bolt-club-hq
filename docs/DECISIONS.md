@@ -4,6 +4,10 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2026-12-30: Booking V2 production flag
+
+- Enable Booking V2 for new paid club events in production and retain the existing preview flag settings. Existing events keep their stored policy. Promoting eligible events requires the separate admin cutover in [the operations runbook](./ops/backups.md#paid-booking-policy-cutover).
+
 ## 2026-12-30: Pass pricing, roster changes and pending join requests
 
 - Include ungenerated recurrence dates in the pass total, including elapsed dates. When an event moves, its creation audit identifies the original recurrence date so pricing counts the event once and regeneration does not recreate its old date.

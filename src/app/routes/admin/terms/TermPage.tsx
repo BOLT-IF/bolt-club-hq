@@ -12,6 +12,7 @@ import {
 } from "../../../components/ui";
 import { navigate } from "../../../lib/navigate";
 import { useRouteParams } from "../../registry";
+import { DeleteDraftAction } from "./DeleteDraftAction";
 import { SeriesFormSheet } from "./SeriesForm";
 import {
   AreaGate,
@@ -168,6 +169,21 @@ function TermDetail() {
                   ))}
                 </ul>
               )}
+
+              {term.status === "draft" &&
+                (series.length === 0 ? (
+                  <DeleteDraftAction
+                    kind="Term"
+                    name={term.name}
+                    path={`/terms/${encodeURIComponent(term.id)}`}
+                    returnTo="/admin/terms"
+                    onConflict={load.reload}
+                  />
+                ) : (
+                  <p className="bcq-card__meta">
+                    Delete the series in this term before deleting the draft.
+                  </p>
+                ))}
 
               {term.status === "closed" || !addOpen ? null : (
                 <SeriesFormSheet

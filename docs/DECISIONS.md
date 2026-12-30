@@ -4,6 +4,10 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2026-12-30: Delete draft terms and series
+
+- **Decision:** Admins can delete empty draft terms and series that belong to a draft term. Series deletion removes its generated sessions in the same transaction. Linked records such as bookings, passes, and ledger entries block deletion. Deletion closes when the term opens for passes.
+
 ## 2026-12-30: Booking V2 production flag
 
 - Enable Booking V2 for new paid club events in production and retain the existing preview flag settings. Existing events keep their stored policy. Promoting eligible events requires the separate admin cutover in [the operations runbook](./ops/backups.md#paid-booking-policy-cutover).

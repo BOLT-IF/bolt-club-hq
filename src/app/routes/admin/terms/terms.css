@@ -723,3 +723,8 @@
   gap: 0.375rem;
   font-size: 0.8125rem;
 }
+
+.bcq-draft-actions {
+  border-top: 1px solid var(--bcq-line);
+  padding-top: 1rem;
+}

@@ -14,10 +14,10 @@ Flag: `FLAG_EVENTS` (`"on"` in production `wrangler.jsonc`, `"off"` in previews)
 | `GET /series` | member | admin: all; captain: own; others: empty; includes `termName` and `termStatus` |
 | `GET /series/captain-candidates` | admin | active members |
 | `POST /series` | admin | not into a closed term; accepts optional `discountedPassPrice` (`#82`) and `accessMode` (`"open" \| "restricted"`, default `"open"`; restricted series default `maxGuestsDefault` to `0`) |
-| `GET /series/:id` | admin or captain of it | includes `captains`, `discountEligible` (`#82`), `invitedCount`, `canEditAdminFields`, and `upcomingGuestLimits` |
+| `GET /series/:id` | admin or captain of it | includes `termStatus`, `captains`, `discountEligible` (`#82`), `invitedCount`, `canEditAdminFields`, and `upcomingGuestLimits` |
 | `GET /series/:id/invitations`, `PATCH /series/:id/invitations` | admin or captain of it | discrete `{ add?, remove? }` edits (validates new additions only; preserves inactive rows, active passes, upcoming bookings); returns `invited`, `automaticAccess` (`passHolders`, `captains`), and `candidates` (S15.2) |
 | `PATCH /series/:id` | admin; captain of it (`location`, `maxGuestsDefault`, `rsvpCloseOffsetMin`, `autoPromoteCutoffMin` only) | cap-below-sold needs `overrideCapBelowSold` (admin); admin can edit `discountedPassPrice` and `accessMode` |
-| `DELETE /series/:id` | admin | no events or passes |
+| `DELETE /series/:id` | admin | draft parent term only; deletes generated sessions; 409 if any dependent records block deletion |
 | `PUT /series/:id/captains` | admin | `{ memberIds }` replaces the set; active members only |
 | `PUT /series/:id/discount-eligible` | admin | `{ memberIds }` replaces returning-member discount eligibility (`0002_series_discount.sql`, `#82`) |
 | `GET /series/:id/occurrences` | admin or captain of it | term dates for the weekday, `skipped` flag, `event` once generated, `canEditAdminFields` flag (S3.2) |

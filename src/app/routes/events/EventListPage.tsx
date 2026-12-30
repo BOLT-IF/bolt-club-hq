@@ -12,8 +12,10 @@ import {
 } from "../../components/ui";
 import { cx } from "../../lib/cx";
 import { navigate } from "../../lib/navigate";
+import { resolveNow } from "../../lib/time";
 import { formatWhen } from "./format";
 import { filterByPassSeries, groupUpcomingEvents, type EventGroup } from "./grouping";
+import "./segmented.css";
 import "./events.css";
 
 type FilterMode = "all" | "passes";
@@ -27,14 +29,6 @@ type State =
       readonly myPassSeriesIds: string[];
       readonly now: Date;
     };
-
-function resolveNow(iso: string | null): Date {
-  if (iso) {
-    const parsed = new Date(iso);
-    if (!Number.isNaN(parsed.getTime())) return parsed;
-  }
-  return new Date();
-}
 
 function eventStatusChip(
   event: EventDetail,

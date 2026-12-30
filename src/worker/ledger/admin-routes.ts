@@ -3,7 +3,7 @@ import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
 import { event, guest, ledgerEntry, member, pass, paymentClaim } from "../../../db/schema";
-import { LedgerError, type LedgerErrorCode } from "../../domain/ledger";
+import { LedgerError, waiverCoverSek, type LedgerErrorCode } from "../../domain/ledger";
 import { contextMiddleware } from "../core/context";
 import { idempotent } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
@@ -256,73 +256,111 @@ adminRoutes.post(
     if (!input || note === null) return c.json({ error: "invalid_body" }, 400);
     const { type, entryId, memberId, amountSek } = input;
     const actor = actorOf(c);
-    const ledger = createLedgerService({ db: c.var.db, clock: c.var.clock });
     const idempotencyKey = ledgerKey(c, "adjustment");
-    const done = async (written: { entryId: string }, owner: string) =>
-      c.json({ entryId: written.entryId, balanceSek: await ledger.balance(owner) }, 201);
 
     // Admin-side note rule: every adjustment says why (PLAN §9). Checked before any write.
     if (note === "") return c.json({ error: "note_required" }, 400);
 
-    /** For an entry waiver: the charge's outstanding part (F-I2-001 leg 2). */
-    let waiverAmountSek: number | null = null;
-
     if ((type === "waiver" || type === "reversal") && typeof entryId === "string") {
-      const [entry] = await c.var.db
-        .select({
-          id: ledgerEntry.id,
-          memberId: ledgerEntry.memberId,
-          kind: ledgerEntry.kind,
-          reason: ledgerEntry.reason,
-          amountSek: ledgerEntry.amountSek,
-        })
-        .from(ledgerEntry)
-        .where(eq(ledgerEntry.id, entryId));
-      if (!entry) return c.json({ error: "entry_not_found" }, 404);
-      if (type === "reversal" && entry.reason === "pass") {
-        return c.json({ error: "cannot_reverse_pass" }, 409);
-      }
-      if (type === "waiver" && !(entry.amountSek > 0 && entry.kind !== "reversal")) {
-        return c.json({ error: "not_waivable" }, 409);
-      }
-      if (type === "waiver" && entry.reason === "pass" && input.keepPassActive !== true) {
-        // A waived pass charge while the pass stays active is a free pass with a
-        // live seat (F-I1-010). Comping a pass (coach, volunteer) is legitimate
-        // but must be explicit; anything else should go through revoke.
-        return c.json(
-          {
-            error: "pass_waiver_requires_confirm",
-            hint: "Set keepPassActive: true to comp this pass, or revoke the pass instead.",
-          },
-          409,
-        );
-      }
-      if (type === "waiver") {
-        // F-I2-001 leg 2 (#198): waiving a charge that other credit already covers
-        // would mint surplus credit — the waiver is capped at the charge's
-        // OUTSTANDING part (a partial reversal), and a fully covered charge is
-        // not waivable at all.
-        const itemized = await ledger.itemize(entry.memberId);
-        const item = itemized.items.find((i) => i.entry.id === entryId);
-        if (!item || item.outstandingSek <= 0) {
-          return c.json({ error: "not_waivable", hint: "charge already covered" }, 409);
-        }
-        waiverAmountSek = item.outstandingSek;
-      }
       return write(c, async () =>
-        done(
-          await ledger.reverse({
+        c.var.db.transaction(async (tx) => {
+          const [peek] = await tx
+            .select({ id: ledgerEntry.id, memberId: ledgerEntry.memberId })
+            .from(ledgerEntry)
+            .where(eq(ledgerEntry.id, entryId));
+          if (!peek) return c.json({ error: "entry_not_found" }, 404);
+
+          // Serialize balance decisions without blocking the foreign-key check of a system
+          // reversal that already holds the original ledger row.
+          const [owner] = await tx
+            .select({ id: member.id })
+            .from(member)
+            .where(eq(member.id, peek.memberId))
+            .for("no key update");
+          if (!owner) return c.json({ error: "member_not_found" }, 404);
+
+          const [entry] = await tx
+            .select({
+              id: ledgerEntry.id,
+              memberId: ledgerEntry.memberId,
+              kind: ledgerEntry.kind,
+              reason: ledgerEntry.reason,
+              amountSek: ledgerEntry.amountSek,
+            })
+            .from(ledgerEntry)
+            .where(eq(ledgerEntry.id, entryId))
+            .for("update");
+          if (!entry) return c.json({ error: "entry_not_found" }, 404);
+
+          if (type === "reversal" && entry.reason === "pass") {
+            return c.json({ error: "cannot_reverse_pass" }, 409);
+          }
+          if (type === "waiver" && !(entry.amountSek > 0 && entry.kind !== "reversal")) {
+            return c.json({ error: "not_waivable" }, 409);
+          }
+          if (type === "waiver" && entry.reason === "pass" && input.keepPassActive !== true) {
+            // A waived pass charge while the pass stays active is a free pass with a
+            // live seat (F-I1-010). Comping a pass (coach, volunteer) is legitimate
+            // but must be explicit; anything else should go through revoke.
+            return c.json(
+              {
+                error: "pass_waiver_requires_confirm",
+                hint: "Set keepPassActive: true to comp this pass, or revoke the pass instead.",
+              },
+              409,
+            );
+          }
+
+          const txLedger = createLedgerService({ db: tx, clock: c.var.clock });
+          let reverseAmountSek: number | null = null;
+          if (type === "waiver") {
+            // F-I2-001 leg 2 (#198): waiving a charge that other credit already covers
+            // would mint surplus credit — the waiver is capped at the charge's
+            // OUTSTANDING part (a partial reversal), and a fully covered charge is
+            // not waivable at all. Evaluated inside the member-locked transaction.
+            const itemized = await txLedger.itemize(entry.memberId);
+            const item = itemized.items.find((i) => i.entry.id === entryId);
+            if (!item || item.outstandingSek <= 0) {
+              return c.json({ error: "not_waivable", hint: "charge already covered" }, 409);
+            }
+            reverseAmountSek = item.outstandingSek;
+          } else if (entry.kind !== "reversal" && entry.amountSek > 0) {
+            // Never reverse balance-waiver-covered debt back into spendable credit.
+            const itemized = await txLedger.itemize(entry.memberId);
+            const waiverCover = waiverCoverSek(
+              itemized.items.map((i) => i.entry),
+              entryId,
+            );
+            if (waiverCover > 0) {
+              if (waiverCover >= entry.amountSek) {
+                return c.json(
+                  {
+                    error: "covered_by_waiver",
+                    waiverCoverSek: waiverCover,
+                    hint: "This charge is fully covered by a waiver and cannot be reversed into credit.",
+                  },
+                  409,
+                );
+              }
+              reverseAmountSek = entry.amountSek - waiverCover;
+            }
+          }
+
+          const written = await txLedger.reverse({
             entryId,
-            ...(waiverAmountSek !== null && waiverAmountSek < entry.amountSek
-              ? { amountSek: waiverAmountSek }
+            ...(reverseAmountSek !== null && reverseAmountSek < entry.amountSek
+              ? { amountSek: reverseAmountSek }
               : {}),
             note,
             actor,
             idempotencyKey,
             ...(type === "waiver" ? { reason: "waiver" } : {}),
-          }),
-          entry.memberId,
-        ),
+          });
+          return c.json(
+            { entryId: written.entryId, balanceSek: await txLedger.balance(entry.memberId) },
+            201,
+          );
+        }),
       );
     }
 
@@ -330,36 +368,52 @@ adminRoutes.post(
       if (typeof amountSek !== "number" || !Number.isSafeInteger(amountSek) || amountSek <= 0) {
         return c.json({ error: "invalid_amount" }, 400);
       }
-      // A waiver forgives debt; it must never create credit (F-I1-012). A typo like
-      // 3000 for 300 would otherwise silently mint 2700 of spendable credit.
       if (type === "waiver") {
-        const owed = await ledger.balance(memberId);
-        if (amountSek > owed) {
-          return c.json({ error: "waiver_exceeds_balance", balanceSek: owed }, 409);
-        }
+        // A waiver forgives debt; it must never create credit (F-I1-012). Lock the member
+        // row so concurrent waivers/payments cannot race the balance check.
+        return write(c, async () =>
+          c.var.db.transaction(async (tx) => {
+            const [who] = await tx
+              .select({ id: member.id })
+              .from(member)
+              .where(eq(member.id, memberId))
+              .for("update");
+            if (!who) return c.json({ error: "member_not_found" }, 404);
+            const txLedger = createLedgerService({ db: tx, clock: c.var.clock });
+            const owed = await txLedger.balance(memberId);
+            if (amountSek > owed) {
+              return c.json({ error: "waiver_exceeds_balance", balanceSek: owed }, 409);
+            }
+            const written = await txLedger.adjust({
+              memberId,
+              amountSek: -amountSek,
+              reason: "waiver",
+              note,
+              actor,
+              idempotencyKey,
+            });
+            return c.json(
+              { entryId: written.entryId, balanceSek: await txLedger.balance(memberId) },
+              201,
+            );
+          }),
+        );
       }
-      return write(c, async () =>
-        done(
-          type === "waiver"
-            ? await ledger.adjust({
-                memberId,
-                amountSek: -amountSek,
-                reason: "waiver",
-                note,
-                actor,
-                idempotencyKey,
-              })
-            : await ledger.charge({
-                memberId,
-                amountSek,
-                reason: "manual",
-                note,
-                actor,
-                idempotencyKey,
-              }),
+      return write(c, async () => {
+        const ledger = createLedgerService({ db: c.var.db, clock: c.var.clock });
+        const written = await ledger.charge({
           memberId,
-        ),
-      );
+          amountSek,
+          reason: "manual",
+          note,
+          actor,
+          idempotencyKey,
+        });
+        return c.json(
+          { entryId: written.entryId, balanceSek: await ledger.balance(memberId) },
+          201,
+        );
+      });
     }
 
     return c.json({ error: "invalid_body" }, 400);

@@ -1,4 +1,17 @@
-import { and, asc, count, desc, eq, gt, inArray, isNull, lte, notInArray, or } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  lte,
+  ne,
+  notInArray,
+  or,
+} from "drizzle-orm";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
 import {
@@ -9,12 +22,20 @@ import {
   pass,
   rsvp,
   series,
+  seriesCaptain,
   seriesDiscountEligible,
+  seriesInvitedMember,
   term,
   type SeriesAccessMode,
 } from "../../../db/schema";
 import { resolveTermMembershipPeriod } from "../../domain/club-fee";
-import { itemize, waiverCoverSek, type LedgerRow } from "../../domain/ledger";
+import {
+  itemize,
+  LedgerError,
+  selfLedgerGuard,
+  waiverCoverSek,
+  type LedgerRow,
+} from "../../domain/ledger";
 import { computePassOffer, passTermsNotice } from "../../domain/proration";
 import { localParts, weeklyOccurrences } from "../../domain/recurrence";
 import { audit } from "../core/audit";
@@ -28,6 +49,11 @@ import { createLedgerService } from "../ledger/service";
 import { createNotifyPort } from "../notifications/notify";
 import { closeEventLocked } from "../rsvp/close";
 import { findUnreversedCharge } from "../rsvp/refill";
+import {
+  loadOccurrenceEvents,
+  occupiedOccurrenceDates,
+  type OccurrenceEvent,
+} from "../terms/occurrence-events";
 
 const DAY_MS = 86_400_000;
 const SALE_TERM_STATUSES = ["open_for_passes", "active"] as const;
@@ -113,11 +139,12 @@ function isOpenForPass(e: Pick<EventRow, "status" | "rsvpCloseAt" | "endsAt">, n
 function calculateOffer(
   s: SeriesRow,
   t: TermRow,
-  seriesEvents: readonly EventRow[],
+  seriesEvents: readonly OccurrenceEvent[],
   now: Date,
   discountEligible = false,
 ) {
-  const planned = weeklyOccurrences({
+  const occupiedDates = occupiedOccurrenceDates(seriesEvents);
+  const ungenerated = weeklyOccurrences({
     startsOn: t.startsOn,
     endsOn: t.endsOn,
     weekday: s.weekday,
@@ -125,28 +152,18 @@ function calculateOffer(
     durationMin: s.durationMin,
     rsvpCloseOffsetMin: s.rsvpCloseOffsetMin,
     skipDates: s.skipDates,
-  });
-  const plannedByDate = new Map(planned.map((o) => [o.date, o]));
-  const eventsByDate = new Map(seriesEvents.map((e) => [localParts(e.startsAt).date, e]));
-  const allDates = new Set([...plannedByDate.keys(), ...eventsByDate.keys()]);
-
-  let remainingEvents = 0;
-  for (const date of allDates) {
-    const ev = eventsByDate.get(date);
-    if (ev) {
-      if (isOpenForPass(ev, now)) remainingEvents += 1;
-    } else {
-      const occ = plannedByDate.get(date);
-      if (occ && occ.rsvpCloseAt > now && occ.endsAt > now) remainingEvents += 1;
-    }
-  }
+  }).filter((occ) => !occupiedDates.has(occ.date));
+  const totalEvents = seriesEvents.length + ungenerated.length;
+  const remainingEvents =
+    seriesEvents.filter((ev) => isOpenForPass(ev.event, now)).length +
+    ungenerated.filter((occ) => occ.rsvpCloseAt > now && occ.endsAt > now).length;
   const discounted = discountEligible && s.discountedPassPrice !== null;
   const effectivePassPrice = discounted ? (s.discountedPassPrice ?? s.passPrice) : s.passPrice;
   return {
     ...computePassOffer({
       passPrice: effectivePassPrice,
       remainingEvents,
-      totalEvents: allDates.size,
+      totalEvents,
     }),
     effectivePassPrice,
     discounted,
@@ -180,7 +197,7 @@ async function transitionOpenSeriesRsvps(
     now: Date;
     direction: "upgrade" | "downgrade";
   },
-): Promise<number> {
+): Promise<{ changed: number; nearestCloseAt: Date | null }> {
   // Both upgrade and downgrade only touch events whose RSVP close is still ahead and unprocessed.
   // Overdue events are closed first via `closeOverdueSeriesEvents` before revocation proceeds (S14.1).
   const openEvents = await tx
@@ -200,6 +217,7 @@ async function transitionOpenSeriesRsvps(
     .for("update");
 
   let changed = 0;
+  let nearestCloseAt: Date | null = null;
   for (const ev of openEvents) {
     if (ev.allocationMode !== "tiered") continue;
     const [existing] = await tx
@@ -231,6 +249,9 @@ async function transitionOpenSeriesRsvps(
         },
       });
       changed += 1;
+      if (nearestCloseAt === null || ev.rsvpCloseAt < nearestCloseAt) {
+        nearestCloseAt = ev.rsvpCloseAt;
+      }
     } else {
       if (
         existing.status === "cancelled" ||
@@ -260,9 +281,12 @@ async function transitionOpenSeriesRsvps(
         },
       });
       changed += 1;
+      if (nearestCloseAt === null || ev.rsvpCloseAt < nearestCloseAt) {
+        nearestCloseAt = ev.rsvpCloseAt;
+      }
     }
   }
-  return changed;
+  return { changed, nearestCloseAt };
 }
 
 export async function listOffersAndPasses(
@@ -310,10 +334,7 @@ export async function listOffersAndPasses(
         ).map((v) => v.row);
 
   const seriesIds = seriesRows.map((r) => r.series.id);
-  const events =
-    seriesIds.length === 0
-      ? []
-      : await db.select().from(event).where(inArray(event.seriesId, seriesIds));
+  const events = await loadOccurrenceEvents(db, seriesIds);
   const soldRows =
     seriesIds.length === 0
       ? []
@@ -347,12 +368,13 @@ export async function listOffersAndPasses(
           );
   const eligibleSeriesIds = new Set(eligibleRows.map((r) => r.seriesId));
 
-  const eventsBySeries = new Map<string, EventRow[]>();
+  const eventsBySeries = new Map<string, OccurrenceEvent[]>();
   for (const ev of events) {
-    if (!ev.seriesId) continue;
-    const list = eventsBySeries.get(ev.seriesId) ?? [];
+    const seriesId = ev.event.seriesId;
+    if (!seriesId) continue;
+    const list = eventsBySeries.get(seriesId) ?? [];
     list.push(ev);
-    eventsBySeries.set(ev.seriesId, list);
+    eventsBySeries.set(seriesId, list);
   }
   const soldBySeries = new Map(soldRows.map((r) => [r.seriesId, r.n]));
   const ownedSeriesIds = new Set(
@@ -391,7 +413,7 @@ export async function listOffersAndPasses(
       passesSold,
       seatsRemaining: Math.max(0, s.passCap - passesSold),
       alreadyOwned: ownedSeriesIds.has(s.id),
-      termsNotice: `${passTermsNotice(calc.remainingEvents)} Unpaid passes may be revoked; upcoming RSVPs move to requested at the drop-in rate and already-closed sessions are billed once.`,
+      termsNotice: passTermsNotice(calc.remainingEvents),
     });
   }
 
@@ -481,11 +503,45 @@ export async function issuePass(
         ),
       )
       .limit(1);
-    const seriesEvents = await tx.select().from(event).where(eq(event.seriesId, s.id));
+    const seriesEvents = await loadOccurrenceEvents(tx, [s.id]);
     const calc = calculateOffer(s, t, seriesEvents, now, eligibleRow !== undefined);
     if (!calc.offered) return fail(409, "no_events_remaining");
 
     const priceCharged = input.grant?.customPriceSek ?? calc.priceSek;
+    let selfLedgerFlagged = false;
+    if (input.grant && priceCharged === 0) {
+      const grantActor = input.grant.actor;
+      if (grantActor.role !== "admin" || grantActor.status !== "active") {
+        throw new LedgerError("forbidden", "only an active admin can grant a comp pass");
+      }
+      let otherActiveAdmins = 0;
+      if (grantActor.id === input.memberId) {
+        const [others] = await tx
+          .select({ n: count() })
+          .from(member)
+          .where(
+            and(
+              eq(member.role, "admin"),
+              eq(member.status, "active"),
+              ne(member.id, grantActor.id),
+            ),
+          );
+        otherActiveAdmins = others?.n ?? 0;
+      }
+      const verdict = selfLedgerGuard({
+        actorId: grantActor.id,
+        memberId: input.memberId,
+        otherActiveAdmins,
+      });
+      if (verdict === "block") {
+        throw new LedgerError(
+          "self_ledger_blocked",
+          "an admin cannot grant themselves a free pass while another admin exists",
+        );
+      }
+      selfLedgerFlagged = verdict === "allow_flagged";
+    }
+
     const passId = `pas_${crypto.randomUUID()}`;
     const [created] = await tx
       .insert(pass)
@@ -522,12 +578,24 @@ export async function issuePass(
       ...(input.grant ? { actor: input.grant.actor } : {}),
     });
 
-    const upgradedRsvps = await transitionOpenSeriesRsvps(tx, clock, {
+    const { changed: upgradedRsvps } = await transitionOpenSeriesRsvps(tx, clock, {
       seriesId: s.id,
       memberId: input.memberId,
       now,
       direction: "upgrade",
     });
+
+    if (input.grant) {
+      const priceNote = priceCharged === 0 ? "complimentary (0 kr)" : `${String(priceCharged)} kr`;
+      await createNotifyPort({ db: tx, clock }).notify({
+        memberId: input.memberId,
+        category: "payment_status",
+        title: "Pass granted",
+        body: `You were granted a ${s.name} pass (${priceNote}). ${passTermsNotice(calc.remainingEvents)}`,
+        link: "/money/passes",
+        idempotencyKey: `pass-grant:${passId}`,
+      });
+    }
 
     await audit(
       tx,
@@ -544,6 +612,7 @@ export async function issuePass(
           eventsCovered: calc.remainingEvents,
           upgradedRsvps,
           grantedBy: created.grantedBy,
+          ...(input.grant && priceCharged === 0 ? { selfLedgerFlagged } : {}),
         },
       },
       crypto.randomUUID(),
@@ -710,11 +779,13 @@ export interface PassRevokePreviewView {
     adhocFee: number;
   }>;
   totalRetroChargeSek: number;
+  accessLostOnRevoke: boolean;
 }
 
 /**
- * Locks `series` -> `pass` (matching `issuePass` lock order), verifies the pass is active and
- * unpaid, and computes the un-waived reversal amount.
+ * Locks `series` -> `pass` -> `member` (deadlock-free order matching `issuePass`, balance
+ * waivers, and receipts), verifies the pass is active and unpaid, and computes the un-waived
+ * reversal amount.
  */
 async function lockRevocablePass(
   tx: Tx,
@@ -722,9 +793,14 @@ async function lockRevocablePass(
   input: { seriesId: string; passId: string },
 ) {
   const [s] = await tx.select().from(series).where(eq(series.id, input.seriesId)).for("update");
-  const [p] = await tx.select().from(pass).where(eq(pass.id, input.passId)).for("update");
+  const [p] = await tx.select().from(pass).where(eq(pass.id, input.passId)).for("no key update");
   if (!p || !s) return fail(404, "pass_not_found");
   if (p.status === "revoked") return fail(409, "pass_already_revoked");
+  await tx
+    .select({ id: member.id })
+    .from(member)
+    .where(eq(member.id, p.memberId))
+    .for("no key update");
 
   const ledger = createLedgerService({ db: tx, clock });
   const itemized = await ledger.itemize(p.memberId);
@@ -813,7 +889,7 @@ export async function previewPassRevocation(
       passId: input.passId,
     });
     if (!locked.ok) return locked;
-    const { p, chargeItem, waiverCover, reverseAmountSek } = locked.value;
+    const { s, p, chargeItem, waiverCover, reverseAmountSek } = locked.value;
 
     const overdueClosedCount = await closeOverdueSeriesEvents(tx, clock, p.seriesId, now);
 
@@ -867,6 +943,49 @@ export async function previewPassRevocation(
     }));
     const totalRetroChargeSek = chargeable.reduce((sum, row) => sum + row.adhocFee, 0);
 
+    let accessLostOnRevoke = false;
+    if (s.accessMode === "restricted") {
+      const [owner] = await tx
+        .select({ role: member.role, status: member.status })
+        .from(member)
+        .where(eq(member.id, p.memberId))
+        .limit(1);
+      const isAdmin = owner?.role === "admin" && owner.status === "active";
+      if (!isAdmin) {
+        const [captain, invite, otherPass] = await Promise.all([
+          tx
+            .select({ memberId: seriesCaptain.memberId })
+            .from(seriesCaptain)
+            .where(and(eq(seriesCaptain.seriesId, s.id), eq(seriesCaptain.memberId, p.memberId)))
+            .limit(1),
+          tx
+            .select({ memberId: seriesInvitedMember.memberId })
+            .from(seriesInvitedMember)
+            .where(
+              and(
+                eq(seriesInvitedMember.seriesId, s.id),
+                eq(seriesInvitedMember.memberId, p.memberId),
+              ),
+            )
+            .limit(1),
+          tx
+            .select({ id: pass.id })
+            .from(pass)
+            .where(
+              and(
+                eq(pass.seriesId, s.id),
+                eq(pass.memberId, p.memberId),
+                eq(pass.status, "active"),
+                ne(pass.id, p.id),
+              ),
+            )
+            .limit(1),
+        ]);
+        const isActiveCaptain = owner?.status === "active" && captain.length > 0;
+        accessLostOnRevoke = !isActiveCaptain && invite.length === 0 && otherPass.length === 0;
+      }
+    }
+
     return ok({
       unpaidSek: chargeItem.outstandingSek,
       reverseAmountSek,
@@ -875,6 +994,7 @@ export async function previewPassRevocation(
       affectedOpenSessions,
       retroChargedSessions,
       totalRetroChargeSek,
+      accessLostOnRevoke,
     });
   });
 }
@@ -964,12 +1084,13 @@ export async function revokePass(
       .returning();
     if (!updated || !updated.revokedAt) throw new Error("revokePass: update returned no row");
 
-    const downgradedRsvps = await transitionOpenSeriesRsvps(tx, clock, {
-      seriesId: p.seriesId,
-      memberId: p.memberId,
-      now,
-      direction: "downgrade",
-    });
+    const { changed: downgradedRsvps, nearestCloseAt: nearestDowngradedCloseAt } =
+      await transitionOpenSeriesRsvps(tx, clock, {
+        seriesId: p.seriesId,
+        memberId: p.memberId,
+        now,
+        direction: "downgrade",
+      });
 
     // Sessions already used under the pass are charged retroactively (Option A);
     // the reversed pass charge lets any payments offset them in the balance.
@@ -980,8 +1101,14 @@ export async function revokePass(
 
     const notifParts: string[] = [`Your ${s.name} pass was revoked.`];
     if (downgradedRsvps > 0) {
+      const deadline = nearestDowngradedCloseAt
+        ? (() => {
+            const parts = localParts(nearestDowngradedCloseAt);
+            return ` (nearest RSVP close: ${parts.date} ${parts.time} Stockholm time)`;
+          })()
+        : "";
       notifParts.push(
-        `${String(downgradedRsvps)} upcoming RSVP(s) were moved to requested at the drop-in rate — cancel before RSVP close to avoid being charged.`,
+        `${String(downgradedRsvps)} upcoming RSVP(s) were moved to requested at the drop-in rate${deadline} — cancel before RSVP close to avoid being charged.`,
       );
     }
     if (retro.chargedRsvps > 0) {

@@ -239,7 +239,10 @@ function specOf(action: Action, name: string): SheetSpec {
     case "waive":
       return {
         title: `Waive ${itemLabel(action.item)}`,
-        summary: `Waive ${entrySummary(action.item)} for ${name}?`,
+        summary:
+          action.item.reason === "pass"
+            ? `Waive ${entrySummary(action.item)} for ${name} and keep the pass active?`
+            : `Waive ${entrySummary(action.item)} for ${name}?`,
         submit: "Confirm waiver",
         showCancel: true,
         amount: false,
@@ -281,7 +284,12 @@ function requestOf(
     case "waive":
       return {
         path: "/admin/adjustments",
-        body: { type: "waiver", entryId: action.item.id, note },
+        body: {
+          type: "waiver",
+          entryId: action.item.id,
+          note,
+          ...(action.item.reason === "pass" ? { keepPassActive: true } : {}),
+        },
       };
     case "reverse":
       return {

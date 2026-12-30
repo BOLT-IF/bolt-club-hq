@@ -5,6 +5,7 @@ import type { AdhocFeeMode } from "../../../api/events";
 import { Button, ErrorState, Skeleton } from "../../../components/ui";
 import { navigate } from "../../../lib/navigate";
 import { stockholmToUtc } from "./stockholm";
+import "../segmented.css";
 import "./new.css";
 
 const FORMATS = [

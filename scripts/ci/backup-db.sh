@@ -30,9 +30,12 @@ fi
 mkdir -p "$OUT_DIR"
 OUT="$OUT_DIR/bolt-club-hq-$STAMP.sql.enc"
 
-# pg_dump writes plain SQL (--no-owner keeps the restore portable). The pipe never touches disk
-# unencrypted. The key goes to openssl through the environment (-pass env:).
+# Publish only complete dumps. The pipe never touches disk unencrypted and OpenSSL reads
+# the key from the environment.
+TEMP_OUT="$(mktemp "$OUT.partial.XXXXXX")"
+trap 'rm -f -- "$TEMP_OUT"' EXIT
 pg_dump --no-owner --no-privileges "$DATABASE_URL" \
-  | openssl enc -aes-256-cbc -salt -pbkdf2 -iter 600000 -pass env:BACKUP_ENCRYPTION_KEY -out "$OUT"
+  | openssl enc -aes-256-cbc -salt -pbkdf2 -iter 600000 -pass env:BACKUP_ENCRYPTION_KEY -out "$TEMP_OUT"
+mv -- "$TEMP_OUT" "$OUT"
 
 echo "backup-db: wrote $OUT ($(wc -c < "$OUT" | tr -d ' ') bytes)."

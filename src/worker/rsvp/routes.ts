@@ -1,3 +1,4 @@
+import { readOptionalJson } from "../core/body";
 import { eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 
@@ -19,6 +20,7 @@ import { checkBookingContract } from "./offers";
 import organizerRoutes from "./organizer";
 import { CAPTAIN_ADD_WINDOW_MS, isEventInClosedTerm } from "./organizer-preview";
 import postcloseRoutes from "./postclose";
+import { resolveEventBookingPolicy } from "./policy";
 import {
   cancelRsvp,
   declineRsvp,
@@ -63,6 +65,11 @@ export default new Hono<AppEnv>()
     const canManage = await canManageEventInTx(c.var.db, actor, e);
     const view = await getEventAttendees(c.var.db, eventId, {
       includeGuestIds: canManage,
+      includeLateGuests:
+        canManage &&
+        actor.role === "admin" &&
+        resolveEventBookingPolicy(e) === "v2" &&
+        (e.status === "closed" || e.status === "completed"),
       viewerMemberId: actor.id,
     });
     if (!view) return c.json({ error: "not_found" }, 404);
@@ -105,7 +112,7 @@ export default new Hono<AppEnv>()
     });
   })
   .put(PATH, requireGuard("member"), idempotent("PUT /api/v1/events/:id/rsvp"), async (c) => {
-    const guests = parseGuests(await c.req.json().catch(() => ({})));
+    const guests = parseGuests(await readOptionalJson(c));
     if (!guests) return c.json({ error: "invalid_body" }, 400);
     const eventId = c.req.param("id");
     const [e] = await c.var.db.select().from(event).where(eq(event.id, eventId));

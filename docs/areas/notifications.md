@@ -17,7 +17,7 @@ await createNotifyPort({ db: tx, clock }).notify({
 - Pass the caller's transaction as `db` so the notification commits or rolls back with the work.
 - `notify` is idempotent on `idempotencyKey`: a retry writes nothing and queues no second push.
 - Categories are the PLAN §10 list (`links.ts`). An unknown category throws. `admin_tasks` to a non-admin is dropped.
-- Tests use `FakeNotify` (`test-support/fakes.ts`). No production file imports it (asserted by `production-wiring.test.ts`).
+- Notification integration tests exercise the production port against Postgres. `production-wiring.test.ts` guards against imports from test support.
 
 ## Flow
 

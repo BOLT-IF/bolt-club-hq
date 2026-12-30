@@ -18,6 +18,8 @@ export interface RsvpCancelPort {
     memberId: string;
     at: Date;
     idempotencyKey: string;
+    /** Recheck this inactive period under lock before mutating each event. */
+    requireDeactivation?: true;
   }): Promise<void>;
 }
 

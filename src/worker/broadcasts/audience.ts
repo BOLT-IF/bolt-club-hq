@@ -18,7 +18,7 @@ export class AudienceError extends Error {
 }
 
 /** Looks an event up by id or share slug. */
-export async function findEvent(db: Db | Tx, ref: string) {
+async function findEvent(db: Db | Tx, ref: string) {
   const [row] = await db
     .select({ id: event.id, shareSlug: event.shareSlug })
     .from(event)
@@ -30,16 +30,18 @@ const LIVE_RSVP = ["requested", "confirmed", "waitlisted", "offered"] as const;
 
 const unique = (ids: readonly string[]): string[] => [...new Set(ids)].sort();
 
-/**
- * Member ids a broadcast goes to (sorted, one each). Only `active` members are ever
- * included: pending, exited and erased members get nothing. Queries the tables directly.
- */
-export async function resolveAudience(db: Db | Tx, audience: Audience): Promise<string[]> {
+interface ResolvedAudience {
+  memberIds: string[];
+  eventSlug?: string;
+}
+
+/** Active recipient IDs (unique, sorted) and the event slug for an event broadcast. */
+export async function resolveAudience(db: Db | Tx, audience: Audience): Promise<ResolvedAudience> {
   const active = eq(member.status, "active");
   switch (audience.kind) {
     case "all": {
       const rows = await db.select({ id: member.id }).from(member).where(active);
-      return unique(rows.map((r) => r.id));
+      return { memberIds: unique(rows.map((r) => r.id)) };
     }
     case "pass_holders": {
       const rows = await db
@@ -53,7 +55,7 @@ export async function resolveAudience(db: Db | Tx, audience: Audience): Promise<
             audience.seriesId ? eq(pass.seriesId, audience.seriesId) : undefined,
           ),
         );
-      return unique(rows.map((r) => r.id));
+      return { memberIds: unique(rows.map((r) => r.id)) };
     }
     case "captains": {
       const rows = await db
@@ -66,7 +68,7 @@ export async function resolveAudience(db: Db | Tx, audience: Audience): Promise<
             audience.seriesId ? eq(seriesCaptain.seriesId, audience.seriesId) : undefined,
           ),
         );
-      return unique(rows.map((r) => r.id));
+      return { memberIds: unique(rows.map((r) => r.id)) };
     }
     case "event_rsvps": {
       const found = await findEvent(db, audience.eventId);
@@ -76,7 +78,7 @@ export async function resolveAudience(db: Db | Tx, audience: Audience): Promise<
         .from(rsvp)
         .innerJoin(member, eq(member.id, rsvp.memberId))
         .where(and(active, eq(rsvp.eventId, found.id), inArray(rsvp.status, [...LIVE_RSVP])));
-      return unique(rows.map((r) => r.id));
+      return { memberIds: unique(rows.map((r) => r.id)), eventSlug: found.shareSlug };
     }
   }
 }

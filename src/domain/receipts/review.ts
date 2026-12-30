@@ -3,13 +3,7 @@
  * ledger code has no receipt hooks. It uses the same receiptable formula as issue (cash cover
  * only), so a later reversal, revocation or goodwill credit that replaces cash flags the receipt.
  */
-import {
-  chargeCovers,
-  itemize,
-  type ChargeCover,
-  type Item,
-  type ItemStatus,
-} from "../ledger/itemize";
+import { itemizeWithCovers, type ChargeCover, type Item, type ItemStatus } from "../ledger/itemize";
 import type { LedgerRow } from "../ledger/types";
 import { assertUniqueRowIds } from "./charges";
 import { stateHash } from "./hash";
@@ -54,13 +48,12 @@ export interface MemberLedgerIndex {
 }
 
 /**
- * Runs `assertUniqueRowIds`, `itemize`, `chargeCovers`, and the live-cash tally once per
+ * Runs `assertUniqueRowIds`, `itemizeWithCovers`, and the live-cash tally once per
  * member so callers checking multiple active receipts don't recompute them per receipt.
  */
 export function indexMemberLedger(rows: readonly LedgerRow[]): MemberLedgerIndex {
   assertUniqueRowIds(rows);
-  const itemized = itemize(rows).items;
-  const covers = chargeCovers(rows);
+  const { items: itemized, covers } = itemizeWithCovers(rows);
   const items = new Map(itemized.map((item) => [item.entry.id, item]));
   const live = new Map(
     itemized

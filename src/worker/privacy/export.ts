@@ -23,6 +23,7 @@ import {
 } from "../../../db/schema";
 import type { Clock } from "../core/clock";
 import type { Db } from "../core/db/client";
+import { rosterAuditFor } from "./audit-subject";
 
 function parseJsonOrRaw(text: string | null): unknown {
   if (text === null) return null;
@@ -291,8 +292,18 @@ export async function exportMemberData(db: Db, clock: Clock, memberId: string) {
       .from(auditLog)
       .where(
         or(
-          eq(auditLog.actorId, memberId),
+          rosterAuditFor(memberId),
           and(eq(auditLog.entity, "member"), eq(auditLog.entityId, memberId)),
+          and(
+            eq(auditLog.entity, "join_request"),
+            inArray(
+              auditLog.entityId,
+              db
+                .select({ id: joinRequest.id })
+                .from(joinRequest)
+                .where(eq(joinRequest.memberId, memberId)),
+            ),
+          ),
           and(
             eq(auditLog.entity, "receipt"),
             inArray(

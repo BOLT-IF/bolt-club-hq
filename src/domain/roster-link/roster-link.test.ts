@@ -9,6 +9,7 @@ import {
   buildRosterImportUrl,
   decodeRosterImportFragment,
   encodeRosterImportPayload,
+  formatRosterTextList,
 } from "./index";
 
 describe("roster-link domain (S8.3)", () => {
@@ -45,8 +46,8 @@ describe("roster-link domain (S8.3)", () => {
         },
       ],
     );
-    expect(basicUrl.startsWith("https://roster.example.se/planner#import=")).toBe(true);
-    const basicDecoded = decodeRosterImportFragment(basicUrl.split("#import=")[1]!);
+    expect(basicUrl).toMatch(/^https:\/\/roster\.example\.se\/planner#import=/);
+    const basicDecoded = decodeRosterImportFragment(basicUrl!.split("#import=")[1]!);
     expect(basicDecoded).toEqual(basic);
     expect(JSON.stringify(basicDecoded)).toBe(JSON.stringify(basic));
 
@@ -67,8 +68,8 @@ describe("roster-link domain (S8.3)", () => {
         },
       ],
     );
-    expect(fullNameUrl.startsWith("https://roster.example.se/planner#import=")).toBe(true);
-    const fullNameDecoded = decodeRosterImportFragment(fullNameUrl.split("#import=")[1]!);
+    expect(fullNameUrl).toMatch(/^https:\/\/roster\.example\.se\/planner#import=/);
+    const fullNameDecoded = decodeRosterImportFragment(fullNameUrl!.split("#import=")[1]!);
     expect(fullNameDecoded).toEqual(fullNameMatch);
     expect(JSON.stringify(fullNameDecoded)).toBe(JSON.stringify(fullNameMatch));
 
@@ -102,7 +103,7 @@ describe("roster-link domain (S8.3)", () => {
         },
       ],
     );
-    const guestsDecoded = decodeRosterImportFragment(guestsUrl.split("#import=")[1]!);
+    const guestsDecoded = decodeRosterImportFragment(guestsUrl!.split("#import=")[1]!);
     expect(guestsDecoded).toEqual(guests);
     expect(JSON.stringify(guestsDecoded)).toBe(JSON.stringify(guests));
 
@@ -123,7 +124,7 @@ describe("roster-link domain (S8.3)", () => {
         },
       ],
     );
-    const matchCaseDecoded = decodeRosterImportFragment(matchCaseUrl.split("#import=")[1]!);
+    const matchCaseDecoded = decodeRosterImportFragment(matchCaseUrl!.split("#import=")[1]!);
     expect(matchCaseDecoded).toEqual(matchCase);
     expect(JSON.stringify(matchCaseDecoded)).toBe(JSON.stringify(matchCase));
   });
@@ -244,5 +245,44 @@ describe("roster-link domain (S8.3)", () => {
     );
     const fragment = encodeRosterImportPayload(payload);
     expect(fragment.length).toBeLessThan(2000);
+  });
+
+  it("includes every confirmed player in a 40-player import", () => {
+    const players = Array.from({ length: 40 }, (_, i) => ({
+      name: `Långt dubbelnamn för spelare ${String(i + 1)} ${"Å".repeat(22)}`,
+      guest: i % 4 === 0,
+      tier: 1,
+      confirmedAt: new Date(Date.UTC(2027, 0, 10, 10, 0, i)),
+    }));
+    const url = buildRosterImportUrl(
+      "https://roster.example.se",
+      {
+        title: "Klubbmästerskap",
+        startsAt: new Date("2027-01-14T18:00:00Z"),
+      },
+      players,
+    );
+    expect(url).toBeTruthy();
+    const fragment = new URL(url!).hash.slice("#import=".length);
+    expect(fragment.length).toBeLessThanOrEqual(8192);
+    expect(decodeRosterImportFragment(fragment).players.map((player) => player.name)).toEqual(
+      players.map((player) => player.name),
+    );
+  });
+
+  it("offers the full copy list when a complete import will not fit", () => {
+    const players = Array.from({ length: 220 }, (_, i) => ({
+      name: `Player ${String(i + 1)} ${"X".repeat(80)}`,
+      guest: false,
+      tier: 1,
+      confirmedAt: new Date(Date.UTC(2027, 0, 10, 10, 0, i)),
+    }));
+    const event = { title: "Big session", startsAt: new Date("2027-01-14T18:00:00Z") };
+    const payload = buildRosterImportPayload(event, players);
+    expect(formatRosterTextList(payload.players).split("\n")).toEqual(players.map((p) => p.name));
+    expect(buildRosterImportUrl("https://roster.example.se", event, players)).toBeNull();
+    expect(
+      buildRosterImportUrl("https://roster.example.se", event, players.slice(0, 200)),
+    ).toBeNull();
   });
 });

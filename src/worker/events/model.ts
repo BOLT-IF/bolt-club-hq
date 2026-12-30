@@ -153,21 +153,7 @@ export async function listEvents(
     .limit(PAST_LIST_LIMIT);
 }
 
-/** The series' earliest event that is still open for RSVPs, or null (also for an unknown series slug). */
-export async function nextOpenEvent(
-  db: Db,
-  seriesSlug: string,
-  now: Date,
-): Promise<EventRow | null> {
-  const [found] = await db
-    .select({ id: series.id })
-    .from(series)
-    .where(eq(series.shareSlug, seriesSlug));
-  if (!found) return null;
-  return nextOpenEventForSeries(db, found.id, now);
-}
-
-/** Same as `nextOpenEvent` for a caller that already has the series id (no second lookup). */
+/** The series’ earliest event that is still open for RSVPs, or null. */
 export async function nextOpenEventForSeries(
   db: Db,
   seriesId: string,

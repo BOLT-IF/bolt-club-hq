@@ -1,7 +1,8 @@
-import { and, asc, eq, isNull, notExists } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, notExists } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import { guest, ledgerEntry, rsvp } from "../../../db/schema";
+import { guest, ledgerEntry, member, rsvp } from "../../../db/schema";
+import { waiverCoverSek } from "../../domain/ledger";
 import type { Clock } from "../core/clock";
 import type { Tx } from "../core/db/client";
 import type { PrepaidPort } from "../core/ports";
@@ -260,6 +261,14 @@ export async function afterSeatsFilled(
   const targets = selectRefillTargets(candidates, freeSpots, seatsFilled);
   if (targets.length === 0) return;
 
+  // Take payer locks in ID order across events while keeping refunds in cancellation order.
+  await tx
+    .select({ id: member.id })
+    .from(member)
+    .where(inArray(member.id, [...new Set(targets.map((target) => target.memberId))]))
+    .orderBy(asc(member.id))
+    .for("no key update");
+
   const now = clock.now();
   const ledger = createLedgerService({ db: tx, clock });
   const notify = createNotifyPort({ db: tx, clock });
@@ -278,20 +287,33 @@ export async function afterSeatsFilled(
       target.kind === "guest" ? target.id : null,
     );
 
+    let reversedSek = 0;
     if (unreversedCharge) {
-      await ledger.reverse({
-        entryId: unreversedCharge.id,
-        idempotencyKey: `refill:${unreversedCharge.id}`,
-      });
+      const itemized = await ledger.itemize(target.memberId);
+      const forgivenSek = waiverCoverSek(
+        itemized.items.map((item) => item.entry),
+        unreversedCharge.id,
+      );
+      reversedSek = unreversedCharge.amountSek - forgivenSek;
+      if (reversedSek > 0) {
+        await ledger.reverse({
+          entryId: unreversedCharge.id,
+          idempotencyKey: `refill:${unreversedCharge.id}`,
+          ...(forgivenSek > 0 ? { amountSek: reversedSek } : {}),
+        });
+      }
     }
 
     await notify.notify({
       memberId: target.memberId,
       category: "rsvp_status",
       title: "Spot refilled",
-      body: unreversedCharge
-        ? `Your cancelled spot for ${e.title} was refilled and your ${String(unreversedCharge.amountSek)} kr charge was reversed.`
-        : `Your cancelled spot for ${e.title} was refilled.`,
+      body:
+        reversedSek === 0
+          ? `Your cancelled spot for ${e.title} was refilled.`
+          : reversedSek === unreversedCharge?.amountSek
+            ? `Your cancelled spot for ${e.title} was refilled and your ${String(reversedSek)} kr charge was reversed.`
+            : `Your cancelled spot for ${e.title} was refilled and ${String(reversedSek)} kr was reversed on your balance.`,
       link: `/events/${e.shareSlug}`,
       idempotencyKey: `refill-notify:${e.id}:${target.kind}:${target.id}:${String(now.getTime())}`,
     });

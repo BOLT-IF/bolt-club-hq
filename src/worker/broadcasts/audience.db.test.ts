@@ -23,7 +23,7 @@ describe("resolveAudience", () => {
     await makeMember(t.db, { status: "pending" });
     await makeMember(t.db, { status: "inactive" });
     await makeMember(t.db, { status: "erased" });
-    expect(await resolveAudience(t.db, { kind: "all" })).toEqual([a.id, b.id].sort());
+    expect((await resolveAudience(t.db, { kind: "all" })).memberIds).toEqual([a.id, b.id].sort());
   });
 
   it("pass_holders: members with an active pass, once each; revoked passes do not count", async () => {
@@ -37,19 +37,19 @@ describe("resolveAudience", () => {
     await makePass(t.db, twoPasses.id, s1);
     await makePass(t.db, twoPasses.id, s2);
     await makePass(t.db, revoked.id, s1, "revoked");
-    expect(await resolveAudience(t.db, { kind: "pass_holders" })).toEqual(
+    expect((await resolveAudience(t.db, { kind: "pass_holders" })).memberIds).toEqual(
       [holder.id, twoPasses.id].sort(),
     );
-    expect(await resolveAudience(t.db, { kind: "pass_holders", seriesId: s2 })).toEqual([
-      twoPasses.id,
-    ]);
+    expect((await resolveAudience(t.db, { kind: "pass_holders", seriesId: s2 })).memberIds).toEqual(
+      [twoPasses.id],
+    );
   });
 
   it("pass_holders: an inactive holder is left out", async () => {
     const s = await makeSeries(t.db);
     const gone = await makeMember(t.db, { status: "inactive" });
     await makePass(t.db, gone.id, s);
-    expect(await resolveAudience(t.db, { kind: "pass_holders" })).toEqual([]);
+    expect((await resolveAudience(t.db, { kind: "pass_holders" })).memberIds).toEqual([]);
   });
 
   it("event_rsvps: live RSVPs of that event only (not cancelled, not other events)", async () => {
@@ -70,7 +70,7 @@ describe("resolveAudience", () => {
     await makeRsvp(t.db, e.id, cancelled.id, "cancelled");
     await makeRsvp(t.db, e.id, late.id, "late_cancelled");
     await makeRsvp(t.db, other.id, elsewhere.id, "confirmed");
-    expect(await resolveAudience(t.db, { kind: "event_rsvps", eventId: e.id })).toEqual(
+    expect((await resolveAudience(t.db, { kind: "event_rsvps", eventId: e.id })).memberIds).toEqual(
       [confirmed.id, waitlisted.id, offered.id, requested.id].sort(),
     );
   });
@@ -80,9 +80,10 @@ describe("resolveAudience", () => {
     const e = await makeEvent(t.db, admin.id);
     const m = await makeMember(t.db);
     await makeRsvp(t.db, e.id, m.id, "confirmed");
-    expect(await resolveAudience(t.db, { kind: "event_rsvps", eventId: e.shareSlug })).toEqual([
-      m.id,
-    ]);
+    expect(await resolveAudience(t.db, { kind: "event_rsvps", eventId: e.shareSlug })).toEqual({
+      memberIds: [m.id],
+      eventSlug: e.shareSlug,
+    });
   });
 
   it("event_rsvps: an unknown event is an error, not an empty audience", async () => {
@@ -103,8 +104,12 @@ describe("resolveAudience", () => {
     await makeCaptain(t.db, s1, both.id);
     await makeCaptain(t.db, s2, both.id);
     await makeCaptain(t.db, s2, one.id);
-    expect(await resolveAudience(t.db, { kind: "captains" })).toEqual([both.id, one.id].sort());
-    expect(await resolveAudience(t.db, { kind: "captains", seriesId: s1 })).toEqual([both.id]);
+    expect((await resolveAudience(t.db, { kind: "captains" })).memberIds).toEqual(
+      [both.id, one.id].sort(),
+    );
+    expect((await resolveAudience(t.db, { kind: "captains", seriesId: s1 })).memberIds).toEqual([
+      both.id,
+    ]);
   });
 
   it("restricted series/events: excludes uninvited and scopes pass_holders, captains, and event_rsvps safely", async () => {
@@ -139,17 +144,17 @@ describe("resolveAudience", () => {
     await makeRsvp(t.db, restrictedEvent.id, declinedInvited.id, "declined");
 
     // pass_holders for restricted series excludes uninvited, invited-without-pass, inactive, and other series.
-    expect(await resolveAudience(t.db, { kind: "pass_holders", seriesId: restrictedId })).toEqual([
-      holder.id,
-    ]);
+    expect(
+      (await resolveAudience(t.db, { kind: "pass_holders", seriesId: restrictedId })).memberIds,
+    ).toEqual([holder.id]);
 
     // captains for restricted series excludes uninvited, invited-non-captains, and pass-holders.
-    expect(await resolveAudience(t.db, { kind: "captains", seriesId: restrictedId })).toEqual([
-      cap.id,
-    ]);
+    expect(
+      (await resolveAudience(t.db, { kind: "captains", seriesId: restrictedId })).memberIds,
+    ).toEqual([cap.id]);
 
     // event_rsvps for restricted event includes active RSVPs (including event-only) and excludes uninvited/cancelled/declined.
-    const eventRecipients = await resolveAudience(t.db, {
+    const { memberIds: eventRecipients } = await resolveAudience(t.db, {
       kind: "event_rsvps",
       eventId: restrictedEvent.id,
     });

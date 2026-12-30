@@ -4,6 +4,28 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2026-12-30: Pass pricing, roster changes and pending join requests
+
+- Include ungenerated recurrence dates in the pass total, including elapsed dates. When an event moves, its creation audit identifies the original recurrence date so pricing counts the event once and regeneration does not recreate its old date.
+- Event cancellation reads applicable waivers after any concurrent balance waiver commits. Organizer removals and capacity reductions return a refreshed quote when a concurrent waiver changes the accepted amounts.
+- Signing out cancels pending join RSVP requests. A late response from a cleared or replaced request cannot submit an RSVP or clear the current request.
+
+## 2026-12-30: Audit review follow-up
+
+- The expected roster size is up to 40 players. Export the complete roster in a generator link when it fits the import contract. If it exceeds either limit, offer the complete copy list and explain why the link is unavailable.
+- A refilled legacy seat reverses the part of its fee that a balance waiver did not already forgive. Deactivation checks the matching inactive period under lock when each event is updated so old cleanup cannot cancel a reactivated member's bookings.
+
+## 2026-12-30: Late cancellation correction and bulk receipt retries
+
+- Admin correction can amend a late-cancelled seat without changing capacity or reissuing offers. Reverse an eligible charge only when the cancellation recorded its original entry. For older or unverified entries, correct the history and flag the charge for manual ledger review, as confirmed by Ashok. Clear the first late cancellation timestamp only when it belongs to the corrected cancellation.
+- A fresh bulk receipt run uses fresh per-member keys. A retry of an uncertain attempt keeps its key and payload. A definitive stale-preview refusal permits a refreshed preview and a fresh key. The server continues to check for already receipted entries.
+
+## 2026-12-30: Audit remediation for payment-claim retries, privacy and restore drills
+
+- Serialize payment-claim submissions on the member row. A fresh key for a matching pending claim still returns `duplicate_claim`. Existing claims stay available for review, and retries can find claims stored under the earlier ID format.
+- Privacy export includes audit snapshots for the member as subject, including roster beneficiary records. Erasure preserves snapshots about other members. Import replay stores row results without email and uses the matching request to reconstruct the response.
+- Give the disposable restore database a name distinct from production even when it lives on a separate Neon branch. Check the names returned by both connections and commit the reset and restore together.
+
 ## 2026-12-29: S16.3 guest financial lifecycle, event-change notices, privacy & History
 
 - **`/history?eventId=...` fallback link for restricted guest payers:** `organizerAddGuest`, `organizerRemoveMember` guest notices, `updateEventDetails`, and `cancelEvent` check `canAccessEvent` / `canMemberAccessEvent` before setting notification links: payers who hold access route to `/events/<shareSlug>`, while absent or uninvited payers on restricted series route to `/history?eventId=<eventId>` without exposing roster endpoints (`GET /events/:id` and `/attendees` remain `403 not_eligible`).

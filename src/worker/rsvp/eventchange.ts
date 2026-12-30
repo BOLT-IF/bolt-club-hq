@@ -9,10 +9,9 @@ import {
   member,
   rsvp,
   series,
-  seriesCaptain,
   type AdhocFeeMode,
 } from "../../../db/schema";
-import { waiverCoverSek } from "../../domain/ledger";
+import { LedgerError, waiverCoverSek } from "../../domain/ledger";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
@@ -29,6 +28,7 @@ import { createLedgerService } from "../ledger/service";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { closeEventLocked } from "./close";
+import { resolveEventContactNames } from "./event-contacts";
 import { resolveEventBookingPolicy } from "./policy";
 import { eventSeatFeeSek } from "./refill";
 
@@ -52,34 +52,6 @@ function formatStockholmDeadline(d: Date): string {
   return stockholmDeadlineFmt.format(d);
 }
 
-async function resolveEventContactNames(
-  tx: Tx,
-  e: Pick<typeof event.$inferSelect, "seriesId" | "createdBy">,
-): Promise<string> {
-  if (e.seriesId !== null) {
-    const captains = await tx
-      .select({ displayName: member.displayName })
-      .from(seriesCaptain)
-      .innerJoin(member, eq(member.id, seriesCaptain.memberId))
-      .where(and(eq(seriesCaptain.seriesId, e.seriesId), eq(member.status, "active")))
-      .orderBy(asc(member.displayName), asc(member.id));
-    if (captains.length > 0) return captains.map((c) => c.displayName).join(", ");
-  }
-  const [creator] = await tx
-    .select({ displayName: member.displayName, status: member.status })
-    .from(member)
-    .where(eq(member.id, e.createdBy))
-    .limit(1);
-  if (creator && creator.status === "active") return creator.displayName;
-  const [anyAdmin] = await tx
-    .select({ displayName: member.displayName })
-    .from(member)
-    .where(and(eq(member.role, "admin"), eq(member.status, "active")))
-    .orderBy(asc(member.displayName), asc(member.id))
-    .limit(1);
-  return anyAdmin?.displayName ?? "a club admin";
-}
-
 export function isInMaterialChangeWindow(e: { materialChangeAt: Date | null }, now: Date): boolean {
   return (
     e.materialChangeAt !== null &&
@@ -96,16 +68,30 @@ async function reverseIfNotPartiallyWaived(
   eventId: string,
   keyPrefix: string,
   actorId?: string,
-): Promise<"reversed" | "review_needed"> {
+): Promise<"reversed" | "review_needed" | "already_reversed"> {
+  // Read FIFO after any balance waiver (which takes FOR UPDATE on the payer)
+  // or manual adjustment of this charge. Match the admin path's member -> entry order.
+  await tx
+    .select({ id: member.id })
+    .from(member)
+    .where(eq(member.id, row.memberId))
+    .for("key share");
+  await tx
+    .select({ id: ledgerEntry.id })
+    .from(ledgerEntry)
+    .where(eq(ledgerEntry.id, row.id))
+    .for("update");
   let itemized = itemizedCache.get(row.memberId);
   if (!itemized) {
     itemized = await ledger.itemize(row.memberId);
     itemizedCache.set(row.memberId, itemized);
   }
-  const cover = waiverCoverSek(
-    itemized.items.map((i) => i.entry),
-    row.id,
-  );
+  const entries = itemized.items.map((i) => i.entry);
+  if (entries.some((entry) => entry.reversesEntryId === row.id)) {
+    itemizedCache.delete(row.memberId);
+    return "already_reversed";
+  }
+  const cover = waiverCoverSek(entries, row.id);
   if (cover > 0) {
     await audit(
       tx,
@@ -128,10 +114,20 @@ async function reverseIfNotPartiallyWaived(
     );
     return "review_needed";
   }
-  await ledger.reverse({
-    entryId: row.id,
-    idempotencyKey: `${keyPrefix}:${row.id}`,
-  });
+  try {
+    await ledger.reverse({
+      entryId: row.id,
+      idempotencyKey: `${keyPrefix}:${row.id}`,
+    });
+  } catch (error) {
+    if (error instanceof LedgerError && error.code === "already_reversed") {
+      return "already_reversed";
+    }
+    throw error;
+  } finally {
+    // Either reversal can shift FIFO credit onto later charges.
+    itemizedCache.delete(row.memberId);
+  }
   return "reversed";
 }
 
@@ -412,7 +408,11 @@ export async function cancelEvent(
         .where(eq(series.id, peek.seriesId))
         .for("update");
     }
-    const [e] = await tx.select().from(event).where(eq(event.id, input.eventId)).for("update");
+    const [e] = await tx
+      .select()
+      .from(event)
+      .where(eq(event.id, input.eventId))
+      .for("no key update");
     if (!e || e.seriesId !== peek.seriesId) return { ok: false, error: "not_found" };
     if (!(await canManageEventInTx(tx, input.actor, e))) return { ok: false, error: "forbidden" };
     if (e.status === "cancelled") return { ok: false, error: "event_cancelled" };
@@ -492,7 +492,7 @@ export async function cancelEvent(
       if (outcome === "reversed") {
         reversedCount += 1;
         reversedMembers.add(row.memberId);
-      } else {
+      } else if (outcome === "review_needed") {
         reviewNeededCount += 1;
         reviewMembers.add(row.memberId);
       }
@@ -757,7 +757,9 @@ export async function updateEventDetails(
         Math.min(now.getTime() + FREE_CANCEL_WINDOW_MS, updated.startsAt.getTime()),
       );
       const deadlineStr = formatStockholmDeadline(freeUntil);
-      const contactNames = await resolveEventContactNames(tx, updated);
+      const contactNames = (
+        await resolveEventContactNames(tx, updated, { adminFallback: true })
+      ).join(", ");
       const feeSek = eventSeatFeeSek(updated);
       const feePart = feeSek > 0 ? ` (${String(feeSek)} kr)` : "";
 

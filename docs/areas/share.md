@@ -5,9 +5,9 @@
 - **Routes:** `GET /e/:slug` and `GET /s/:slug`, mounted outside `/api/v1` in `src/worker/app.ts` and routed ahead of static assets in `wrangler.jsonc` (`assets.run_worker_first`) and `src/worker/index.ts`.
 - **Fallback chain:**
   1. **KV:** reads `og:event:<slug>` (or `og:series:<slug>`) without touching Neon.
-  2. **Neon:** on KV miss, queries `event` (for `/e/:slug`) or `series` + `nextOpenEvent` (for `/s/:slug`) via `src/worker/share/deps.ts`. Unknown slugs return `404` with a friendly message. Found events backfill KV best-effort.
+  2. **Neon:** on KV miss, queries `event` (for `/e/:slug`) or `series` + `nextOpenEventForSeries` (for `/s/:slug`) via `src/worker/share/deps.ts`. Unknown slugs return `404` with a friendly message. Found events backfill KV best-effort.
   3. **Generic:** if Neon is unreachable/throws, returns `200` with a generic BOLT IF preview and boots the SPA.
-- **Security & privacy:** all OG/HTML attributes are escaped with `escapeHtml`; snapshots contain public event fields only (never attendee or creator names); responses carry `X-Robots-Tag: noindex, nofollow`, `<meta name="robots" content="noindex, nofollow" />`, `X-Content-Type-Options: nosniff`, and `Content-Security-Policy` (`SHARE_CSP`).
+- **Security & privacy:** all OG/HTML attributes are escaped with `escapeHtml`; snapshots contain public event fields only (never attendee or creator names); responses carry `X-Robots-Tag: noindex, nofollow`, `<meta name="robots" content="noindex, nofollow" />`, `X-Content-Type-Options: nosniff`, and `Content-Security-Policy` (built per request by `shareCspForUrl`).
 - **`publishOg`:** `createKvPublishOg` in `src/worker/share/og.ts` is the default `eventsDeps().publishOg` in `src/worker/events/deps.ts`.
 
 ## Frontend (`src/app/components/share/`, `src/app/routes/share/`)

@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 
 import { apiFetch } from "../api/client";
-import { navigate } from "../lib/navigate";
+import { GroupedList } from "../components/ui";
 import { useWideScreen } from "../lib/useWideScreen";
 import { listPolls } from "../routes/polls/api";
 import { adminIndex, type NavLink } from "./navigation";
@@ -26,24 +26,6 @@ const PRIMARY_OPERATIONS = new Set(["admin-terms", "admin-money"]);
 
 /** Spreadsheet tools that only open on wide screens (Bulk Actions, DECISIONS: desktop-only by design). */
 const DESKTOP_ONLY = new Set(["admin-bulk"]);
-
-function ChevronRightIcon() {
-  return (
-    <svg
-      width="18"
-      height="18"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="m9 18 6-6-6-6" />
-    </svg>
-  );
-}
 
 function sectionIcon(id: string): ReactNode {
   const props = {
@@ -221,7 +203,13 @@ export function AdminIndex({
 
   const byId = new Map(items.map((item) => [item.id, item]));
   const knownIds = new Set(SECTIONS.flatMap((s) => s.ids));
-  const extra = items.filter((i) => !knownIds.has(i.id));
+  const sections = [
+    ...SECTIONS.map(({ title, ids }) => ({
+      title,
+      items: ids.map((id) => byId.get(id)).filter((item): item is NavLink => item !== undefined),
+    })),
+    { title: "OTHER", items: items.filter((item) => !knownIds.has(item.id)) },
+  ];
 
   return (
     <section className="bcq-page bcq-admin-hub" aria-labelledby="admin-index-title">
@@ -230,99 +218,32 @@ export function AdminIndex({
       </h1>
 
       <div className="bcq-admin-groups">
-        {SECTIONS.map((section) => {
-          const sectionItems = section.ids
-            .map((id) => byId.get(id))
-            .filter((item): item is NavLink => item !== undefined);
-          if (sectionItems.length === 0) return null;
-          return (
-            <div key={section.title} className="bcq-admin-group">
-              <h2 className="bcq-admin-group__title">{section.title}</h2>
-              <ul className="bcq-admin-group__card">
-                {sectionItems.map((item) => (
-                  <li key={item.id} className="bcq-admin-group__item">
-                    {DESKTOP_ONLY.has(item.id) && !wide ? (
-                      <span
-                        role="link"
-                        aria-disabled="true"
-                        className="bcq-admin-row bcq-admin-row--disabled"
-                      >
-                        <span className="bcq-admin-row__icon">{sectionIcon(item.id)}</span>
-                        <span className="bcq-admin-row__label">{item.label}</span>
-                        <span className="bcq-admin-row__trailing">
-                          <span className="bcq-admin-row__note">Open on a computer</span>
-                        </span>
-                      </span>
-                    ) : (
-                      <a
-                        href={item.path}
-                        className="bcq-admin-row"
-                        onClick={(event) => {
-                          if (
-                            event.metaKey ||
-                            event.ctrlKey ||
-                            event.shiftKey ||
-                            event.button !== 0
-                          )
-                            return;
-                          event.preventDefault();
-                          navigate(item.path);
-                        }}
-                      >
-                        <span
-                          className={
-                            PRIMARY_OPERATIONS.has(item.id)
-                              ? "bcq-admin-row__icon bcq-admin-row__icon--amber"
-                              : "bcq-admin-row__icon"
-                          }
-                        >
-                          {sectionIcon(item.id)}
-                        </span>
-                        <span className="bcq-admin-row__label">{item.label}</span>
-                        <span className="bcq-admin-row__trailing">
-                          {renderBadge(item.id, counts)}
-                          <span className="bcq-admin-row__chevron">
-                            <ChevronRightIcon />
-                          </span>
-                        </span>
-                      </a>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          );
-        })}
-
-        {extra.length > 0 ? (
-          <div className="bcq-admin-group">
-            <h2 className="bcq-admin-group__title">OTHER</h2>
-            <ul className="bcq-admin-group__card">
-              {extra.map((item) => (
-                <li key={item.id} className="bcq-admin-group__item">
-                  <a
+        {sections
+          .filter((section) => section.items.length > 0)
+          .map(({ title, items: sectionItems }) => (
+            <GroupedList.Section key={title} title={title}>
+              {sectionItems.map((item) =>
+                DESKTOP_ONLY.has(item.id) && !wide ? (
+                  <GroupedList.Row
+                    key={item.id}
+                    disabledLink
+                    icon={sectionIcon(item.id)}
+                    label={item.label}
+                    trailing={<span className="bcq-admin-row__note">Open on a computer</span>}
+                  />
+                ) : (
+                  <GroupedList.Row
+                    key={item.id}
                     href={item.path}
-                    className="bcq-admin-row"
-                    onClick={(event) => {
-                      if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0)
-                        return;
-                      event.preventDefault();
-                      navigate(item.path);
-                    }}
-                  >
-                    <span className="bcq-admin-row__icon">{sectionIcon(item.id)}</span>
-                    <span className="bcq-admin-row__label">{item.label}</span>
-                    <span className="bcq-admin-row__trailing">
-                      <span className="bcq-admin-row__chevron">
-                        <ChevronRightIcon />
-                      </span>
-                    </span>
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
+                    icon={sectionIcon(item.id)}
+                    iconTone={PRIMARY_OPERATIONS.has(item.id) ? "amber" : "neutral"}
+                    label={item.label}
+                    trailing={renderBadge(item.id, counts)}
+                  />
+                ),
+              )}
+            </GroupedList.Section>
+          ))}
       </div>
     </section>
   );

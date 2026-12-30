@@ -8,8 +8,8 @@
 #
 # Requires:
 #   BACKUP_ENCRYPTION_KEY   same key that backup-db.sh used
-#   RESTORE_TARGET_URL      an EMPTY, throwaway database. Must differ from DATABASE_URL.
-#   DATABASE_URL            (optional) the live database, used only to refuse a bad target.
+#   RESTORE_TARGET_URL      a throwaway database with a different name from the live database.
+#   DATABASE_URL            the live database, used for a read-only identity check.
 set -euo pipefail
 
 if [ "$#" -ne 1 ]; then
@@ -26,9 +26,21 @@ if [ -z "${RESTORE_TARGET_URL:-}" ]; then
   echo "restore-drill: RESTORE_TARGET_URL is not set (point it at a throwaway database)." >&2
   exit 1
 fi
-# Never restore over the live database. This is the one mistake that cannot be undone.
-if [ -n "${DATABASE_URL:-}" ] && [ "$RESTORE_TARGET_URL" = "$DATABASE_URL" ]; then
-  echo "restore-drill: RESTORE_TARGET_URL equals DATABASE_URL. Refusing to restore over live data." >&2
+if [ -z "${DATABASE_URL:-}" ]; then
+  echo "restore-drill: DATABASE_URL is required to verify the restore target." >&2
+  exit 1
+fi
+
+# Ask PostgreSQL which database each connection actually selects. This covers URI aliases,
+# driver defaults and connection parameters. A distinct database name is required even if
+# the URLs appear to point to different servers.
+database_name() {
+  psql -X "$1" -v ON_ERROR_STOP=1 -tA -c 'SELECT current_database()' </dev/null
+}
+LIVE_DB="$(database_name "$DATABASE_URL")"
+TARGET_DB="$(database_name "$RESTORE_TARGET_URL")"
+if [ -z "$LIVE_DB" ] || [ -z "$TARGET_DB" ] || [ "$LIVE_DB" = "$TARGET_DB" ]; then
+  echo "restore-drill: the restore target must be a throwaway database with a distinct name." >&2
   exit 1
 fi
 
@@ -40,13 +52,17 @@ if [ -z "$LATEST" ]; then
 fi
 echo "restore-drill: restoring latest dump $(basename "$LATEST")"
 
-# Decrypt and restore in one pipeline with pipefail: a wrong key fails the whole drill,
-# because openssl exits non-zero before psql can report success.
-openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:BACKUP_ENCRYPTION_KEY -in "$LATEST" \
-  | psql "$RESTORE_TARGET_URL" -v ON_ERROR_STOP=1 -q
+# Reset and restore in one transaction. If decryption fails, the stream ends before COMMIT
+# and psql disconnects with the schema changes still uncommitted.
+{
+  printf '%s\n' 'BEGIN;' \
+    'DROP SCHEMA IF EXISTS drizzle CASCADE; DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'
+  openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:BACKUP_ENCRYPTION_KEY -in "$LATEST" \
+    && printf '\n%s\n' 'COMMIT;'
+} | psql -X "$RESTORE_TARGET_URL" -v ON_ERROR_STOP=1 -q
 
 # Smoke query: the restored database must answer, and report a table count.
-COUNT="$(psql "$RESTORE_TARGET_URL" -v ON_ERROR_STOP=1 -tA -c "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'")"
+COUNT="$(psql -X "$RESTORE_TARGET_URL" -v ON_ERROR_STOP=1 -tA -c "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'" </dev/null)"
 case "$COUNT" in
   ''|*[!0-9]*)
     echo "restore-drill: smoke query returned no count (got '$COUNT')." >&2

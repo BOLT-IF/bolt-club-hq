@@ -6,7 +6,7 @@ import { idempotent } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import { LEDGER_ERROR_STATUS } from "../ledger/admin-routes";
 import type { AppEnv } from "../types";
-import { ImportError, importMembers } from "./service";
+import { ImportError, importMembers, type ImportMembersResult } from "./service";
 import { validateImportBody } from "./validate";
 
 const actorOf = requireActor;
@@ -24,7 +24,28 @@ routes.post(
   "/admin/members/import",
   context,
   admin,
-  idempotent("POST /api/v1/admin/members/import"),
+  idempotent("POST /api/v1/admin/members/import", {
+    async storeResponse(res) {
+      if (res.status !== 200) return res.text();
+      const body = await res.json<ImportMembersResult>();
+      return JSON.stringify({
+        ...body,
+        results: body.results.map((row) => ({ ...row, email: undefined })),
+      });
+    },
+    async replayResponse(c, stored, status) {
+      if (status !== 200) return null;
+      const parsed = validateImportBody(await c.req.json().catch(() => null));
+      if (!parsed.ok) return c.json({ error: parsed.error, errors: parsed.errors }, 400);
+      // The middleware already checked that the submitted payload matches the original.
+      const emails = new Map(parsed.rows.map((row) => [row.row, row.email]));
+      const body = JSON.parse(stored) as ImportMembersResult;
+      return c.json({
+        ...body,
+        results: body.results.map((row) => ({ ...row, email: emails.get(row.row) })),
+      });
+    },
+  }),
   async (c) => {
     const raw: unknown = await c.req.json().catch(() => null);
     const parsed = validateImportBody(raw);

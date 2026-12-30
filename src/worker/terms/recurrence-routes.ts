@@ -1,4 +1,4 @@
-import { and, asc, count, eq, ne } from "drizzle-orm";
+import { and, count, eq, ne } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
@@ -23,6 +23,7 @@ import { validateCommitmentSafeEdit } from "../rsvp/eventchange";
 import { defaultBookingPolicyForNewEvent } from "../rsvp/policy";
 import { markDue } from "../scheduler/schedule";
 import type { AppEnv } from "../types";
+import { loadOccurrenceEvents, occupiedOccurrenceDates } from "./occurrence-events";
 import { derivePassCap } from "./rules";
 
 type SeriesRow = typeof series.$inferSelect;
@@ -194,15 +195,15 @@ export default new Hono<AppEnv>()
     async (c) => {
       const found = await loadSeries(c.var.db, c.req.param("id"));
       if (!found) return c.json({ error: "not_found" }, 404);
-      const events = await c.var.db
-        .select()
-        .from(event)
-        .where(eq(event.seriesId, found.series.id))
-        .orderBy(asc(event.startsAt));
-      const byDate = new Map(events.map((e) => [dateOf(e), e]));
+      const events = await loadOccurrenceEvents(c.var.db, [found.series.id]);
+      const byDate = new Map(events.map((e) => [e.currentDate, e.event]));
+      const occupied = occupiedOccurrenceDates(events);
       const skipped = new Set(found.series.skipDates);
       const planned = weeklyOccurrences(ruleOf(found.series, found.term, []));
-      const dates = new Set([...planned.map((o) => o.date), ...byDate.keys()]);
+      const dates = new Set([
+        ...planned.map((o) => o.date).filter((date) => skipped.has(date) || !occupied.has(date)),
+        ...byDate.keys(),
+      ]);
       const occurrences = [...dates].sort().map((date) => ({
         date,
         skipped: skipped.has(date),
@@ -247,11 +248,11 @@ export default new Hono<AppEnv>()
       }
       const added = wanted.filter((d) => !s.skipDates.includes(d));
       if (added.length > 0) {
-        const live = await tx
-          .select({ startsAt: event.startsAt })
-          .from(event)
-          .where(and(eq(event.seriesId, id), ne(event.status, "cancelled")));
-        const clash = live.map(dateOf).filter((d) => added.includes(d));
+        const events = await loadOccurrenceEvents(tx, [id]);
+        const occupied = occupiedOccurrenceDates(
+          events.filter((e) => e.event.status !== "cancelled"),
+        );
+        const clash = added.filter((date) => occupied.has(date));
         // Cancelling a generated night is an event change (S4.4c), not a skip-date edit.
         if (clash.length > 0) return fail(409, "skip_date_has_event", { dates: clash });
       }
@@ -295,11 +296,7 @@ export default new Hono<AppEnv>()
       const { series: s, term: t } = found;
       if (t.status === "closed") return fail(409, "term_closed");
 
-      const existing = await tx
-        .select({ startsAt: event.startsAt })
-        .from(event)
-        .where(eq(event.seriesId, id));
-      const taken = new Set(existing.map(dateOf));
+      const taken = occupiedOccurrenceDates(await loadOccurrenceEvents(tx, [id]));
       // A night whose RSVP window already closed is history; never create it after the fact.
       const missing = weeklyOccurrences(ruleOf(s, t)).filter(
         (o: Occurrence) => !taken.has(o.date) && o.rsvpCloseAt > now,

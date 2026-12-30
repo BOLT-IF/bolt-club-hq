@@ -139,11 +139,6 @@ export function buildBulkPeriodOptions(
   return [];
 }
 
-/** Deterministic key so re-running the same bulk period never issues duplicate receipts. */
-export function bulkReceiptIdempotencyKey(ref: ReceiptPeriodRef, memberId: string): string {
-  return `bulk-receipt:${ref.kind}:${ref.key}:${memberId}`;
-}
-
 /** Lowercase ASCII slug for ZIP filenames (e.g. "Vårtermin 2027" → "vartermin-2027"). */
 export function slugifyPeriod(label: string): string {
   const slug = label

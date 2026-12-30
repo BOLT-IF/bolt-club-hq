@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_CSV_ROWS,
   buildBulkPeriodOptions,
-  bulkReceiptIdempotencyKey,
   bulkZipFilename,
   classifyReviewRow,
   parsePayerCsv,
@@ -231,17 +230,6 @@ describe("slugifyPeriod & bulkZipFilename", () => {
     expect(bulkZipFilename("Verksamhetsår 2026/27")).toBe("kvitton-verksamhetsar-2026-27.zip");
     expect(bulkZipFilename("Summer Camp (2027)!")).toBe("kvitton-summer-camp-2027.zip");
     expect(bulkZipFilename("///")).toBe("kvitton-period.zip");
-  });
-});
-
-describe("bulkReceiptIdempotencyKey", () => {
-  it("formats deterministic keys as bulk-receipt:{kind}:{key}:{memberId}", () => {
-    expect(bulkReceiptIdempotencyKey({ kind: "term", key: "t1" }, "m42")).toBe(
-      "bulk-receipt:term:t1:m42",
-    );
-    expect(bulkReceiptIdempotencyKey({ kind: "calendar_year", key: "2027" }, "m9")).toBe(
-      "bulk-receipt:calendar_year:2027:m9",
-    );
   });
 });
 

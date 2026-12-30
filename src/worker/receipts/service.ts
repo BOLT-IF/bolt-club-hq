@@ -24,9 +24,10 @@ import type { ReceiptLine, ReceiptPeriodRef, ReceiptRecipient } from "../../doma
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
 import type { Db, Tx } from "../core/db/client";
+import { isUniqueViolation } from "../core/db/errors";
 import type { CurrentMember } from "../core/ports";
 import { createNotifyPort } from "../notifications/notify";
-import { isUniqueViolation, Refused } from "./http";
+import { Refused } from "./http";
 import { activeEntriesOf, findReceiptForReply, ledgerSummaryRowsOf, type ReceiptRow } from "./read";
 import type { ValidPayer } from "./validate";
 

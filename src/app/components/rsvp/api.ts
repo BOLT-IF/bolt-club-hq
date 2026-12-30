@@ -1,3 +1,4 @@
+import type { RsvpStatus } from "../../../domain/rsvp-status";
 import { apiFetch, newIdempotencyKey } from "../../api/client";
 import type { EventDetail } from "../../api/events";
 
@@ -10,30 +11,11 @@ export function isPaidClubEvent(e: {
   return e.kind !== "member_oneoff" && (e.adhocFee ?? 0) > 0;
 }
 
-export function isClosedAndEditable(e: EventDetail): boolean {
-  if (
-    e.readOnly ||
-    e.status === "cancelled" ||
-    e.status === "completed" ||
-    new Date(e.startsAt).getTime() <= Date.now()
-  ) {
-    return false;
-  }
-  return e.status === "closed" || new Date(e.rsvpCloseAt).getTime() <= Date.now();
-}
-
 export function notifyRsvpUpdated(eventId: string, sourceId?: string): void {
   window.dispatchEvent(new CustomEvent(RSVP_UPDATED_EVENT, { detail: { eventId, sourceId } }));
 }
 
-export type RsvpStatus =
-  | "requested"
-  | "confirmed"
-  | "waitlisted"
-  | "offered"
-  | "cancelled"
-  | "late_cancelled"
-  | "declined";
+export type { RsvpStatus } from "../../../domain/rsvp-status";
 
 export interface RsvpGuestView {
   readonly id: string;
@@ -71,6 +53,10 @@ export interface PostCloseRsvpState {
   readonly hasRetainedCharge?: boolean;
   readonly inFreeCancelWindow?: boolean;
   readonly freeCancelUntil?: string | null;
+  readonly freeCancelReversal?: {
+    readonly bookingSek: number;
+    readonly guestSek: Readonly<Record<string, number>>;
+  } | null;
   readonly offerExpired?: boolean;
   readonly offerId?: string | null;
   readonly canDirectJoin?: boolean;
@@ -118,6 +104,7 @@ export interface EventAttendeeView {
 }
 
 export interface DeclinedMemberView {
+  readonly guestId?: string;
   readonly memberId: string;
   readonly displayName: string;
   readonly status?: "declined" | "cancelled" | "late_cancelled";
@@ -315,6 +302,7 @@ export interface AddGuestResponse {
 }
 
 export interface RemoveMemberExpected {
+  readonly cancelledAt?: string;
   readonly reason: RosterRemoveReason;
   readonly reversedSek: number;
   readonly retainedSek: number;

@@ -2,13 +2,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 
-import { auditLog, member } from "../../../db/schema";
+import { auditLog, member, rsvp as booking } from "../../../db/schema";
 import { FixedClock } from "../core/clock";
 import { configureRequestDeps, contextMiddleware } from "../core/context";
 import { requireGuard } from "../core/permissions";
 import { TEST_IDENTITY_HEADER } from "../core/test-identity";
 import { createTestDatabase, type TestDatabase } from "../test-support/database";
-import { makeMember } from "../test-support/factories";
+import { makeMember, protectedLegacyEvent } from "../test-support/factories";
+import { realRsvpCancel } from "../rsvp/cancel";
 import type { AppEnv } from "../types";
 import routes from "./routes";
 import { configureRsvpCancel } from "./rsvp-cancel";
@@ -240,7 +241,7 @@ describe("members (S2.1)", () => {
       expect(rsvp.calls).toHaveLength(2);
     });
 
-    it("re-verifies status inside a member row lock before calling cancelFutureRsvps", async () => {
+    it("calls cancelFutureRsvps only once the member's inactive status is committed", async () => {
       const admin = await makeMember(t.db, { role: "admin" });
       const target = await makeMember(t.db);
       let observedStatusDuringCancel: string | undefined;
@@ -256,6 +257,47 @@ describe("members (S2.1)", () => {
       });
       expect(res.status).toBe(200);
       expect(observedStatusDuringCancel).toBe("inactive");
+    });
+
+    it("preserves open and closed bookings when a paused deactivation resumes after reactivation", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const target = await makeMember(t.db);
+      const [open, closed] = await Promise.all([
+        protectedLegacyEvent(t.db, {
+          createdBy: admin.id,
+          memberId: target.id,
+          status: "scheduled",
+        }),
+        protectedLegacyEvent(t.db, { createdBy: admin.id, memberId: target.id, status: "closed" }),
+      ]);
+      let signalCleanup!: () => void;
+      let resumeCleanup!: () => void;
+      const reachedCleanup = new Promise<void>((resolve) => {
+        signalCleanup = resolve;
+      });
+      const cleanupMayContinue = new Promise<void>((resolve) => {
+        resumeCleanup = resolve;
+      });
+      configureRsvpCancel({
+        async cancelFutureRsvps(input) {
+          signalCleanup();
+          await cleanupMayContinue;
+          await realRsvpCancel.cancelFutureRsvps(input);
+        },
+      });
+      const path = `/members/${target.id}/status`;
+      const deactivation = Promise.resolve(call(admin, "PATCH", path, { status: "inactive" }));
+      await reachedCleanup;
+      try {
+        expect((await call(admin, "PATCH", path, { status: "active" })).status).toBe(200);
+      } finally {
+        resumeCleanup();
+        expect((await deactivation).status).toBe(200);
+      }
+      for (const seat of [open.rsvp, closed.rsvp]) {
+        const [current] = await t.db.select().from(booking).where(eq(booking.id, seat.id));
+        expect(current?.status).toBe("confirmed");
+      }
     });
 
     it("the last active admin can't be deactivated", async () => {

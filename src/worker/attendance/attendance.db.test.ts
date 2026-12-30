@@ -508,6 +508,16 @@ describe("attendance marking (S8.1)", () => {
       now: new Date(at24h.getTime() + 2 * HOUR),
     });
     expect(txSpy).not.toHaveBeenCalled();
+
+    const addedAdmin = await makeMember(t.db, { role: "admin" });
+    txSpy.mockClear();
+    const later = new Date(at24h.getTime() + 3 * HOUR);
+    await runAttendanceAlertTick({ db: t.db, clock: new FixedClock(later), now: later });
+    expect(txSpy).toHaveBeenCalledTimes(1);
+    const updated = await t.db.select().from(notification);
+    expect(updated.map((note) => note.memberId).sort()).toEqual(
+      [admin1.id, admin2.id, addedAdmin.id].sort(),
+    );
     txSpy.mockRestore();
   });
 

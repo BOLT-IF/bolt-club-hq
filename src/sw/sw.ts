@@ -30,17 +30,32 @@ declare const self: ServiceWorkerGlobalScope & {
  * is precached under "/" and /index.html itself is never precached.
  */
 const SHELL_URL = "/";
+const precacheManifest = self.__WB_MANIFEST;
 
 function precacheUrls(): string[] {
-  const urls = self.__WB_MANIFEST.map((entry) => (typeof entry === "string" ? entry : entry.url));
+  const urls = precacheManifest.map((entry) => (typeof entry === "string" ? entry : entry.url));
   return [...new Set(urls)].filter((url) => url !== "index.html").map((url) => `/${url}`);
 }
 
+/** Deterministic build-versioned shell cache name so installing SWs never overwrite live "/" and activate evicts old chunks. */
+function manifestShellCache(): string {
+  const sig = precacheManifest
+    .map((entry) => (typeof entry === "string" ? entry : `${entry.url}:${entry.revision ?? ""}`))
+    .sort()
+    .join("|");
+  let hash = 5381;
+  for (let i = 0; i < sig.length; i++) {
+    hash = ((hash << 5) + hash + sig.charCodeAt(i)) >>> 0;
+  }
+  return `${SHELL_CACHE}-${hash.toString(36)}`;
+}
+
+const ACTIVE_SHELL_CACHE = manifestShellCache();
 const precachedPaths = new Set(precacheUrls());
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE).then(async (cache) => {
+    caches.open(ACTIVE_SHELL_CACHE).then(async (cache) => {
       await cache.addAll([...precacheUrls(), SHELL_URL]);
     }),
   );
@@ -53,7 +68,9 @@ self.addEventListener("activate", (event) => {
       // Drop caches from older app versions; keep the current ones.
       await Promise.all(
         names
-          .filter((name) => isAppCacheName(name) && name !== SHELL_CACHE && name !== API_CACHE)
+          .filter(
+            (name) => isAppCacheName(name) && name !== ACTIVE_SHELL_CACHE && name !== API_CACHE,
+          )
           .map((name) => caches.delete(name)),
       );
       await self.clients.claim();
@@ -78,19 +95,19 @@ self.addEventListener("message", (event: ExtendableMessageEvent) => {
   }
 });
 
-async function networkFirst(request: Request): Promise<Response> {
+async function networkFirst(request: Request, event: FetchEvent): Promise<Response> {
   const cache = await caches.open(API_CACHE);
   try {
     const response = await fetchWithTimeout(request, NETWORK_TIMEOUT_MS);
     if (response.ok) {
-      void cache.put(request, response.clone());
+      event.waitUntil(cache.put(request, response.clone()).catch(() => undefined));
     }
-    await notifyClients({ type: MSG.FRESH });
+    event.waitUntil(notifyClients({ type: MSG.FRESH }).catch(() => undefined));
     return response;
   } catch {
     const cached = await cache.match(request);
     if (cached) {
-      await notifyClients({ type: MSG.STALE });
+      event.waitUntil(notifyClients({ type: MSG.STALE }).catch(() => undefined));
       return cached;
     }
     return Response.error();
@@ -98,20 +115,12 @@ async function networkFirst(request: Request): Promise<Response> {
 }
 
 function fetchWithTimeout(request: Request, ms: number): Promise<Response> {
-  return new Promise<Response>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new Error("network timeout"));
-    }, ms);
-    fetch(request).then(
-      (response) => {
-        clearTimeout(timer);
-        resolve(response);
-      },
-      (error: unknown) => {
-        clearTimeout(timer);
-        reject(error instanceof Error ? error : new Error("network error"));
-      },
-    );
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, ms);
+  return fetch(request, { signal: controller.signal }).finally(() => {
+    clearTimeout(timer);
   });
 }
 
@@ -123,7 +132,7 @@ async function notifyClients(message: WorkerMessage): Promise<void> {
 }
 
 async function appShell(): Promise<Response> {
-  const cached = await caches.match(SHELL_URL, { cacheName: SHELL_CACHE });
+  const cached = await caches.match(SHELL_URL, { cacheName: ACTIVE_SHELL_CACHE });
   return cached ?? fetch(SHELL_URL);
 }
 
@@ -146,7 +155,7 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (isNetworkFirstRoute(url.pathname)) {
-    event.respondWith(networkFirst(request));
+    event.respondWith(networkFirst(request, event));
     return;
   }
 
@@ -154,7 +163,9 @@ self.addEventListener("fetch", (event) => {
   // still renders offline. Anything else is left to the network.
   if (isPrecachedAsset(url.pathname)) {
     event.respondWith(
-      caches.match(request, { cacheName: SHELL_CACHE }).then((cached) => cached ?? fetch(request)),
+      caches
+        .match(request, { cacheName: ACTIVE_SHELL_CACHE })
+        .then((cached) => cached ?? fetch(request)),
     );
   }
 });

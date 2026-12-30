@@ -154,6 +154,7 @@ function buildLateCancelDescription(params: {
   guestFeeSek: number;
   inFreeCancelWindow: boolean;
   freeCancelUntil: string | null;
+  freeCancelReversalSek: number | undefined;
 }): string {
   const {
     event,
@@ -166,6 +167,7 @@ function buildLateCancelDescription(params: {
     guestFeeSek,
     inFreeCancelWindow,
     freeCancelUntil,
+    freeCancelReversalSek,
   } = params;
 
   const isPaid = isPaidClubEvent(event);
@@ -173,11 +175,15 @@ function buildLateCancelDescription(params: {
 
   if (inFreeCancelWindow) {
     const until = freeCancelUntil ? ` until ${formatRsvpAt(freeCancelUntil)}` : "";
-    if (targetGuest) {
-      return `Free cancellation is open${until} due to an event change. Any charge for ${targetGuest.label} will be reversed.`;
-    }
-    const guestNote = activeGuests.length > 0 ? " Your guests will also be cancelled." : "";
-    return `Free cancellation is open${until} due to an event change. Any charge for this booking will be reversed.${guestNote}`;
+    const amount =
+      freeCancelReversalSek === undefined
+        ? "Eligible charges will be reversed."
+        : freeCancelReversalSek === 0
+          ? "No charge will be reversed."
+          : `${String(freeCancelReversalSek)} kr will be reversed on your balance.`;
+    const guestNote =
+      !targetGuest && activeGuests.length > 0 ? " Your guests will also be cancelled." : "";
+    return `Free cancellation is open${until} due to an event change. ${amount}${guestNote}`;
   }
 
   if (policy === "legacy") {
@@ -239,7 +245,7 @@ interface PendingRetry {
   readonly kind:
     "claim" | "late_put" | "late_cancel" | "pre_put" | "guest_edit" | "pre_cancel" | "decline";
   readonly execute: (key: string) => Promise<RsvpView>;
-  readonly successMessage: string;
+  readonly successMessage: string | ((saved: RsvpView) => string);
   readonly toastMessage?: string;
   readonly isClaim?: boolean;
   readonly isGuest?: boolean;
@@ -560,9 +566,11 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
       if (pending.toastMessage) {
         toast.show(pending.toastMessage, "success");
       }
-      if (pending.successMessage) {
-        setLiveStatus({ text: pending.successMessage, tone: "success" });
-      }
+      const successMessage =
+        typeof pending.successMessage === "function"
+          ? pending.successMessage(saved)
+          : pending.successMessage;
+      if (successMessage) setLiveStatus({ text: successMessage, tone: "success" });
       notifyRsvpUpdated(event.id, headingId);
       const removedSelfAccess =
         isEventOnly &&
@@ -620,6 +628,8 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
             text: "Someone is on the waitlist. You can join the waitlist instead.",
             tone: "warn",
           });
+        } else if (body?.reason === "reversal_changed") {
+          setError("The reversal amount changed. Review the updated booking before cancelling.");
         } else if (body?.reason === "status_changed" && pending.expectedFreeCancel === true) {
           setLiveStatus({
             text: "The free cancellation window ended. Review the updated terms before cancelling.",
@@ -712,7 +722,7 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
   const preCloseFeeHint = () => {
     const closeTime = formatRsvpAt(event.rsvpCloseAt);
     if (event.adhocFeeMode === "total" && event.kind !== "member_oneoff") {
-      return `Your share is set when RSVPs close.${closeTime ? ` Closes ${closeTime}` : ""}`;
+      return `Your share is set when RSVPs close. The total is divided by the number of confirmed seats and rounded up to the nearest krona per seat.${closeTime ? ` Closes ${closeTime}.` : ""}`;
     }
     if (!isPaid) return "Free event.";
     if (coveredByPass) return "Covered by season pass (0 kr).";
@@ -732,7 +742,7 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
     if (isPaid && unitFeeSek > 0) {
       return `A spot opened. Claiming charges ${String(unitFeeSek)} kr.`;
     }
-    return "A spot opened — first to claim gets it.";
+    return "A spot opened.";
   };
 
   const postCloseCancelCall = (opts: {
@@ -740,6 +750,7 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
     action: "leave" | "late_cancel";
     expectedStatus: RsvpStatus;
     expectedFreeCancel?: boolean;
+    expectedReversalSek?: number;
     key: string;
   }) =>
     apiFetch<{ rsvp: RsvpView }>(`/events/${encodeURIComponent(event.id)}/rsvp/late-cancel`, {
@@ -750,10 +761,16 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
             action: opts.action,
             expectedStatus: opts.expectedStatus,
             ...(opts.expectedFreeCancel ? { expectedFreeCancel: true } : {}),
+            ...(opts.expectedReversalSek !== undefined
+              ? { expectedReversalSek: opts.expectedReversalSek }
+              : {}),
           }
-        : opts.guestId
-          ? { guestId: opts.guestId }
-          : {},
+        : {
+            ...(opts.guestId ? { guestId: opts.guestId } : {}),
+            ...(opts.expectedReversalSek !== undefined
+              ? { expectedReversalSek: opts.expectedReversalSek }
+              : {}),
+          },
       idempotencyKey: opts.key,
     }).then((res) => res.rsvp);
 
@@ -832,6 +849,10 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
     isV2 &&
     rsvp?.status === "requested";
 
+  const freeCancelReversalSek = guestCancelTarget
+    ? postClose?.freeCancelReversal?.guestSek[guestCancelTarget.guest.id]
+    : postClose?.freeCancelReversal?.bookingSek;
+
   const baseCancelDialogDescription =
     confirmMode === "decline"
       ? "Marking yourself as not going removes you from this event."
@@ -853,6 +874,7 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
                 guestFeeSek: guestUnitFeeSek,
                 inFreeCancelWindow,
                 freeCancelUntil,
+                freeCancelReversalSek,
               })
             : "";
 
@@ -930,7 +952,15 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
           ) : null}
 
           {(event.adhocFeeMode === "total" && event.kind !== "member_oneoff") || isV2 ? (
-            <p className="bcq-rsvp__hint">{preCloseFeeHint()}</p>
+            <>
+              <p className="bcq-rsvp__hint">{preCloseFeeHint()}</p>
+              {isV2 && isPaid ? (
+                <p className="bcq-rsvp__hint">
+                  Cancel before RSVPs close for free. If you cancel a confirmed seat after close,
+                  its fee stays unless a free cancellation window applies.
+                </p>
+              ) : null}
+            </>
           ) : null}
 
           {active && activeGuestsWithLabels.length > 0 ? (
@@ -1067,6 +1097,9 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
               <p className="bcq-rsvp__offer-text">
                 {isUnsettled ? "The split price is not settled yet." : offerText()}
               </p>
+              {!isUnsettled ? (
+                <p className="bcq-rsvp__hint">First to claim gets the spot.</p>
+              ) : null}
               <div className="bcq-rsvp__actions">
                 {!isUnsettled ? (
                   <Button
@@ -1178,8 +1211,11 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
                           ? "The split price is not settled yet."
                           : isPaid && guestUnitFeeSek > 0
                             ? `Claiming charges ${String(guestUnitFeeSek)} kr to your balance.`
-                            : `A spot opened for ${label} — first to claim gets it.`}
+                            : `A spot opened for ${label}.`}
                       </p>
+                    ) : null}
+                    {guest.status === "offered" && !isUnsettled ? (
+                      <p className="bcq-rsvp__hint">First to claim gets the spot.</p>
                     ) : null}
                     <div className="bcq-rsvp__guest-actions">
                       {guest.status === "offered" && !isUnsettled ? (
@@ -1308,7 +1344,12 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
                 startAction({
                   kind: "late_put",
                   execute: (key) => postClosePutCall({ guests: names, action, key }),
-                  successMessage: action === "join" ? "You’re confirmed!" : "Joined waitlist.",
+                  successMessage: (saved) =>
+                    saved.status === "confirmed"
+                      ? "You’re confirmed!"
+                      : saved.status === "offered"
+                        ? "Spot offered. Claim it before the event starts."
+                        : "Joined waitlist.",
                 });
               }}
             >
@@ -1434,6 +1475,11 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
                 To remove an existing guest, use their Cancel Guest or Leave Waitlist button.
               </p>
             ) : null}
+            {isV2 && phase === "post_close" ? (
+              <p className="bcq-rsvp__hint">
+                Guests added after close join the waitlist when no spot is available.
+              </p>
+            ) : null}
             {draftNames.map((name, i) => (
               <label key={i} className="bcq-rsvp__guest">
                 <span>Guest {i + 1} name</span>
@@ -1551,6 +1597,9 @@ export function RsvpPanel({ event, viewer }: SlotProps) {
                   action: "late_cancel",
                   expectedStatus: targetGuest ? targetGuest.guest.status : "confirmed",
                   expectedFreeCancel,
+                  ...(expectedFreeCancel && freeCancelReversalSek !== undefined
+                    ? { expectedReversalSek: freeCancelReversalSek }
+                    : {}),
                   key,
                 }),
               successMessage: targetGuest

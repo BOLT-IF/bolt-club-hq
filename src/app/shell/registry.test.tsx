@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { configureApiClient } from "../api/client";
+import { AuthStateContext } from "../auth/AuthProvider";
 import { registeredFrontendRoutes } from "../routes/registry";
 import { FeatureFlagsProvider } from "../lib/flags";
 import { AppRoot } from "./AppRoot";
@@ -91,6 +92,75 @@ describe("route registration with the shell", () => {
       </FeatureFlagsProvider>,
     );
     expect(screen.getByRole("button", { name: "Term" })).toBeTruthy();
+  });
+
+  it("refreshes the unread badge on navigation and clears it on sign-out", async () => {
+    let unreadCount = 7;
+    const fetch = vi.fn((url: string) => {
+      const data = url.endsWith("/config")
+        ? { flags: { inbox: true } }
+        : url.endsWith("/notifications")
+          ? { items: [], unreadCount }
+          : { role: "member", status: "active", seriesIds: [] };
+      return Promise.resolve(new Response(JSON.stringify(data)));
+    });
+    configureApiClient({ fetch });
+    window.history.replaceState(null, "", "/install");
+    const { rerender } = render(
+      <AuthStateContext.Provider
+        value={{ enabled: true, isLoaded: true, isSignedIn: true, sessionId: "session-a" }}
+      >
+        <AppRoot />
+      </AuthStateContext.Provider>,
+    );
+
+    const inbox = await screen.findByRole("link", { name: "Inbox" });
+    expect(await within(inbox).findByText("7")).toBeTruthy();
+    unreadCount = 8;
+    window.history.pushState(null, "", "/unused-test-route");
+    fireEvent(window, new PopStateEvent("popstate"));
+    await screen.findByText("Nothing here yet");
+    expect(await within(inbox).findByText("8")).toBeTruthy();
+
+    rerender(
+      <AuthStateContext.Provider value={{ enabled: true, isLoaded: true, isSignedIn: false }}>
+        <AppRoot />
+      </AuthStateContext.Provider>,
+    );
+    expect(within(screen.getByRole("link", { name: "Inbox" })).queryByText("8")).toBeNull();
+    const paths = fetch.mock.calls.map(([url]) => url);
+    expect(paths.filter((url) => url === "/api/v1/me")).toHaveLength(2);
+    expect(paths.filter((url) => url === "/api/v1/notifications")).toHaveLength(2);
+  });
+
+  it("recovers admin navigation after a transient viewer request failure", async () => {
+    let profileRequests = 0;
+    configureApiClient({
+      fetch: vi.fn((url: string) => {
+        if (url.endsWith("/config")) return Promise.resolve(Response.json({ flags: {} }));
+        if (url.endsWith("/me")) {
+          profileRequests += 1;
+          return Promise.resolve(
+            profileRequests === 1
+              ? Response.json({}, { status: 503 })
+              : Response.json({ role: "admin", status: "active", seriesIds: [] }),
+          );
+        }
+        return Promise.resolve(Response.json({}));
+      }),
+    });
+    window.history.replaceState(null, "", "/install");
+    render(
+      <AuthStateContext.Provider value={{ enabled: true, isLoaded: true, isSignedIn: true }}>
+        <AppRoot />
+      </AuthStateContext.Provider>,
+    );
+    await waitFor(() => {
+      expect(profileRequests).toBe(1);
+    });
+    window.history.pushState(null, "", "/admin");
+    fireEvent(window, new PopStateEvent("popstate"));
+    expect(await screen.findByRole("link", { name: /Terms & Series/ })).toBeTruthy();
   });
 
   it("derives isCaptain from /me seriesIds in AppRoot without fetching /series on MoreSheet open", async () => {

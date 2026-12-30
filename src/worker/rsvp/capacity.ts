@@ -112,6 +112,7 @@ async function applyPromoted(
           row.tier,
           null,
           `${row.id}:${String(now.getTime())}`,
+          { skipIfAlreadyCharged: true },
         );
       }
 
@@ -156,6 +157,7 @@ async function applyPromoted(
           host.tier,
           g.id,
           `guest:${g.id}:${String(now.getTime())}`,
+          { skipIfAlreadyCharged: true },
         );
       }
       await notify.notify({
@@ -282,7 +284,9 @@ export async function changeEventCapacity(
     let v2Preview: CapacityPreview | null = null;
     if (isV2) {
       if (!input.expected) return { ok: false, error: "invalid_body" } as const;
-      v2Preview = await computeCapacityPreview(tx, clock, e, input.actor, input.capacity, now);
+      v2Preview = await computeCapacityPreview(tx, clock, e, input.actor, input.capacity, now, {
+        lockPayers: input.override && input.actor.role === "admin",
+      });
       if (v2Preview.blockedByIndependentGuests) {
         return {
           ok: false,
@@ -367,6 +371,27 @@ export async function changeEventCapacity(
         const excess = confirmedCount - input.capacity;
         const notify = createNotifyPort({ db: tx, clock });
 
+        // Use the same per-payer scope as the preview, so reversing a member and their
+        // guests walks the charges in the same FIFO order on both paths.
+        if (v2Preview) {
+          const scopes = new Map<string, { includeMember: boolean; guestIds: string[] }>();
+          for (const seat of v2Preview.bumpedSeats) {
+            const scope = scopes.get(seat.memberId) ?? { includeMember: false, guestIds: [] };
+            if (seat.kind === "member") scope.includeMember = true;
+            else scope.guestIds.push(seat.seatId);
+            scopes.set(seat.memberId, scope);
+          }
+          for (const [memberId, seatScope] of scopes) {
+            await reverseMemberEventCharges(tx, clock, {
+              eventId: e.id,
+              memberId,
+              seatScope,
+              actorId: input.actor.id,
+              keyPrefix: "capacity",
+            });
+          }
+        }
+
         for (let i = 0; i < excess; i++) {
           const target = toBump[i];
           if (!target) break;
@@ -375,13 +400,15 @@ export async function changeEventCapacity(
             const row = memberById.get(target.id);
             if (!row) continue;
 
-            await reverseMemberEventCharges(tx, clock, {
-              eventId: e.id,
-              memberId: row.memberId,
-              seatScope: { includeMember: true },
-              actorId: input.actor.id,
-              keyPrefix: "capacity",
-            });
+            if (!v2Preview) {
+              await reverseMemberEventCharges(tx, clock, {
+                eventId: e.id,
+                memberId: row.memberId,
+                seatScope: { includeMember: true },
+                actorId: input.actor.id,
+                keyPrefix: "capacity",
+              });
+            }
 
             const [updated] = await tx
               .update(rsvp)
@@ -427,13 +454,15 @@ export async function changeEventCapacity(
             const g = guestById.get(target.id);
             if (!g || g.rsvpId === null) continue;
 
-            await reverseMemberEventCharges(tx, clock, {
-              eventId: e.id,
-              memberId: g.hostMemberId,
-              guestId: g.id,
-              actorId: input.actor.id,
-              keyPrefix: "capacity",
-            });
+            if (!v2Preview) {
+              await reverseMemberEventCharges(tx, clock, {
+                eventId: e.id,
+                memberId: g.hostMemberId,
+                guestId: g.id,
+                actorId: input.actor.id,
+                keyPrefix: "capacity",
+              });
+            }
             await tx
               .update(guest)
               .set({ status: "waitlisted", offerId: null, activeChargeEntryId: null })

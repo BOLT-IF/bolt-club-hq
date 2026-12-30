@@ -254,6 +254,7 @@ export default new Hono<AppEnv>()
       title: row.title,
       startsAt: row.startsAt.toISOString(),
       status: row.status,
+      activePassHolders: row.seriesId ? (inv.activePassHoldersBySeries.get(row.seriesId) ?? 0) : 0,
     });
     return c.json({
       bookingV2Enabled,

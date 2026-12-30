@@ -298,7 +298,12 @@ export function createLedgerService(deps: LedgerDeps): LedgerService {
       return db.transaction(async (tx) => {
         const flagged = await requireAdmin(tx, input.actor, input.memberId);
         const amount = entryAmount("payment", input.amountSek);
-        await requireMember(tx, input.memberId);
+        const [owner] = await tx
+          .select({ id: member.id })
+          .from(member)
+          .where(eq(member.id, input.memberId))
+          .for("no key update");
+        if (!owner) throw new LedgerError("member_not_found", `no member ${input.memberId}`);
         return append(
           tx,
           {
@@ -376,7 +381,15 @@ export function createLedgerService(deps: LedgerDeps): LedgerService {
           .from(ledgerEntry)
           .where(eq(ledgerEntry.idempotencyKey, input.idempotencyKey));
         if (sameKey) {
-          if (sameKey.kind !== "reversal" || sameKey.reversesEntryId !== original.id) {
+          const expectedAmount =
+            input.amountSek === undefined ? -original.amountSek : -input.amountSek;
+          if (
+            sameKey.kind !== "reversal" ||
+            sameKey.reversesEntryId !== original.id ||
+            sameKey.memberId !== original.memberId ||
+            sameKey.reason !== reason ||
+            sameKey.amountSek !== expectedAmount
+          ) {
             throw new LedgerError(
               "idempotency_conflict",
               `idempotency key ${input.idempotencyKey} was used for a different entry`,

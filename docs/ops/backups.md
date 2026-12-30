@@ -38,8 +38,9 @@ Until then, the run artifacts are the only copies. Do not treat them as the 90-d
   and runs a smoke query (`SELECT count(*)` over `public` tables). The drill fails when no dump
   exists, when the key is wrong, when the restore errors, or when the smoke query returns no
   number.
-- **Safety:** the script refuses to run when `RESTORE_TARGET_URL` equals `DATABASE_URL`. A restore
-  over live data cannot be undone.
+- **Safety:** the script checks both connections with `SELECT current_database()`. Give the
+  throwaway database a name distinct from production even if it is on another Neon branch.
+  The reset and restore commit together only after decryption and SQL execution succeed.
 - **Proof it works:** `scripts/ci/test/test-backup-restore.sh` runs the same logic against stub
   `psql`/`pg_dump` binaries, including "latest dump wins" and "wrong key fails".
 
@@ -76,6 +77,20 @@ This workflow runs the post-deploy database migration and smoke test on every pu
 `wrangler rollback` restores the previous Worker version. Migrations are not rolled back
 automatically: that is why every migration must be expand-only. A destructive change needs a
 planned two-step release.
+
+### Paid booking policy cutover
+
+- Rehearse on staging with an unbooked future paid event, a paid event with an existing
+  commitment, and a paid series with active pass holders.
+- As an admin, check `GET /api/v1/admin/booking-policy/inventory`. Verify the protected and
+  eligible event IDs and the active pass holder counts before running
+  `POST /api/v1/admin/booking-policy/activate-v2`. Compare the returned IDs to the inventory.
+- Check that protected events still use legacy rules and that a stale client attempting a
+  write on a promoted event receives `409 refresh_required`. Verify a current client can
+  book and cancel under the stored policy.
+- Rehearse disabling `FLAG_BOOKING_V2`. New paid events then use legacy rules. Already
+  promoted events keep their stored policy and their financial history. Repeat the inventory
+  and review the result before enabling the flag in production.
 
 ## Remaining manual steps Ashok owns
 

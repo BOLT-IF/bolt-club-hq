@@ -1,4 +1,4 @@
-import { ApiError, apiFetch, newIdempotencyKey } from "../../api/client";
+import { apiFetch, isFinalRefusal, newIdempotencyKey } from "../../api/client";
 import { isPaidClubEvent } from "../../components/rsvp/api";
 
 /**
@@ -37,12 +37,14 @@ export function saveJoinRsvpIntent(eventSlug: string, now: number = Date.now()):
     existing?.eventSlug === eventSlug ? existing.idempotencyKey : newIdempotencyKey();
   try {
     window.localStorage.setItem(KEY, JSON.stringify({ eventSlug, idempotencyKey, savedAt: now }));
+    if (inFlight && inFlight.key !== idempotencyKey) inFlight.controller.abort();
   } catch {
     // Storage blocked: the member RSVPs by hand after approval.
   }
 }
 
 export function clearJoinRsvpIntent(): void {
+  inFlight?.controller.abort();
   try {
     window.localStorage.removeItem(KEY);
   } catch {
@@ -58,47 +60,77 @@ export type CompleteResult =
   | { readonly kind: "open_event"; readonly eventSlug: string }
   | { readonly kind: "dropped"; readonly eventSlug: string };
 
-const isClientError = (e: unknown) => e instanceof ApiError && e.status >= 400 && e.status < 500;
+let inFlight: {
+  key: string;
+  controller: AbortController;
+  result: Promise<CompleteResult>;
+} | null = null;
 
 /**
  * Sends the stored RSVP once the member is active. Never overwrites an RSVP they already
- * have. A refusal (RSVPs closed, event gone) drops the intent; a network or server error
- * keeps it for the next open.
+ * have. A final refusal (RSVPs closed, event gone) drops the intent; transient errors
+ * (network, 5xx, 409 idempotency_key_in_progress) keep it for the next open.
  */
-export async function completeJoinRsvpIntent(now: number = Date.now()): Promise<CompleteResult> {
+export function completeJoinRsvpIntent(now: number = Date.now()): Promise<CompleteResult> {
   const intent = peekJoinRsvpIntent(now);
   if (!intent) {
     clearJoinRsvpIntent();
-    return { kind: "none" };
+    return Promise.resolve({ kind: "none" });
   }
+  const key = intent.idempotencyKey;
+  if (inFlight?.key === key && !inFlight.controller.signal.aborted) return inFlight.result;
+  inFlight?.controller.abort();
+  const controller = new AbortController();
+  const result = runCompleteJoinRsvpIntent(intent, now, controller.signal).finally(() => {
+    if (inFlight?.controller === controller) inFlight = null;
+  });
+  inFlight = { key, controller, result };
+  return result;
+}
+
+async function runCompleteJoinRsvpIntent(
+  intent: JoinRsvpIntent,
+  now: number,
+  signal: AbortSignal,
+): Promise<CompleteResult> {
   const { eventSlug } = intent;
+  const stillCurrent = () =>
+    !signal.aborted && peekJoinRsvpIntent(now)?.idempotencyKey === intent.idempotencyKey;
+  const options = { signal, redirectOnUnauthorized: false };
   try {
-    const me = await apiFetch<{ status: string }>("/me");
+    const me = await apiFetch<{ status: string }>("/me", options);
+    if (!stillCurrent()) return { kind: "none" };
     if (me.status !== "active") return { kind: "waiting" };
   } catch (error) {
-    return isClientError(error) ? { kind: "waiting" } : { kind: "retry" };
+    if (!stillCurrent()) return { kind: "none" };
+    return isFinalRefusal(error) ? { kind: "waiting" } : { kind: "retry" };
   }
   try {
     const { event } = await apiFetch<{
       event: { id: string; kind?: string; adhocFee?: number };
-    }>(`/events/by-slug/${encodeURIComponent(eventSlug)}`);
+    }>(`/events/by-slug/${encodeURIComponent(eventSlug)}`, options);
+    if (!stillCurrent()) return { kind: "none" };
     if (isPaidClubEvent(event)) {
       clearJoinRsvpIntent();
       return { kind: "open_event", eventSlug };
     }
     const rsvpPath = `/events/${encodeURIComponent(event.id)}/rsvp`;
-    const { rsvp } = await apiFetch<{ rsvp: unknown }>(rsvpPath);
+    const { rsvp } = await apiFetch<{ rsvp: unknown }>(rsvpPath, options);
+    if (!stillCurrent()) return { kind: "none" };
     if (rsvp === null) {
       await apiFetch(rsvpPath, {
+        ...options,
         method: "PUT",
         body: { guests: [] },
         idempotencyKey: intent.idempotencyKey,
       });
     }
+    if (!stillCurrent()) return { kind: "none" };
     clearJoinRsvpIntent();
     return { kind: "done", eventSlug };
   } catch (error) {
-    if (!isClientError(error)) return { kind: "retry" };
+    if (!stillCurrent()) return { kind: "none" };
+    if (!isFinalRefusal(error)) return { kind: "retry" };
     clearJoinRsvpIntent();
     return { kind: "dropped", eventSlug };
   }

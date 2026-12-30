@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { apiFetch } from "../../api/client";
 import type { SlotProps } from "../../routes/events/slots";
+import { RSVP_UPDATED_EVENT } from "../rsvp/api";
 import { Button, ErrorState, Skeleton } from "../ui";
 import "./roster-link.css";
 
@@ -34,6 +35,20 @@ export function RosterLinkPanel({ event, viewer }: SlotProps) {
     setState({ kind: "loading" });
     setReloadKey((k) => k + 1);
   }, []);
+
+  useEffect(() => {
+    if (!visible) return;
+    const onUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<{ eventId?: string }>).detail;
+      if (!detail.eventId || detail.eventId === event.id) {
+        setReloadKey((k) => k + 1);
+      }
+    };
+    window.addEventListener(RSVP_UPDATED_EVENT, onUpdated);
+    return () => {
+      window.removeEventListener(RSVP_UPDATED_EVENT, onUpdated);
+    };
+  }, [event.id, visible]);
 
   useEffect(() => {
     if (!visible) return;
@@ -84,6 +99,11 @@ export function RosterLinkPanel({ event, viewer }: SlotProps) {
             ? `${String(data.players.length)} confirmed ${data.players.length === 1 ? "player" : "players"} so far (RSVP is still open).`
             : `${String(data.players.length)} confirmed ${data.players.length === 1 ? "player" : "players"} ready for draw.`}
       </p>
+      {data.rosterAppUrl && !data.url && data.players.length > 0 ? (
+        <p className="bcq-roster-link__note">
+          This roster is too large for a generator link. Copy the full list to import it.
+        </p>
+      ) : null}
       <div className="bcq-roster-link__actions">
         {data.url && data.players.length > 0 ? (
           <a

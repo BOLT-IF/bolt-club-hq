@@ -3,26 +3,6 @@ import { useState, type ReactNode } from "react";
 import { cx } from "../../lib/cx";
 import { ChevronRightIcon } from "./GroupedList";
 
-export function Card({
-  children,
-  className,
-}: {
-  readonly children: ReactNode;
-  readonly className?: string;
-}) {
-  return <div className={cx("bcq-card", className)}>{children}</div>;
-}
-
-export function FormRow({
-  children,
-  className,
-}: {
-  readonly children: ReactNode;
-  readonly className?: string;
-}) {
-  return <div className={cx("bcq-form-grid-2", className)}>{children}</div>;
-}
-
 /** Collapsed-by-default disclosure for Past / Inactive / Closed items (PWA_UI_Rules.md §4). */
 export function DisclosureSection({
   label,

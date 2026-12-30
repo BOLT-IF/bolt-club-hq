@@ -17,6 +17,7 @@ import {
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
+import { RSVP_STATUSES } from "../../src/domain/rsvp-status";
 import { member } from "./identity";
 import { ledgerEntry } from "./money";
 
@@ -127,16 +128,27 @@ export const seriesDiscountEligible = pgTable(
 export const seriesInvitedMember = pgTable(
   "series_invited_member",
   {
-    seriesId: text("series_id")
-      .notNull()
-      .references(() => series.id, { onDelete: "cascade" }),
-    memberId: text("member_id")
-      .notNull()
-      .references(() => member.id, { onDelete: "cascade" }),
-    invitedBy: text("invited_by").references(() => member.id, { onDelete: "set null" }),
+    seriesId: text("series_id").notNull(),
+    memberId: text("member_id").notNull(),
+    invitedBy: text("invited_by"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
+    foreignKey({
+      name: "series_invited_member_series_id_fkey",
+      columns: [t.seriesId],
+      foreignColumns: [series.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "series_invited_member_member_id_fkey",
+      columns: [t.memberId],
+      foreignColumns: [member.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "series_invited_member_invited_by_fkey",
+      columns: [t.invitedBy],
+      foreignColumns: [member.id],
+    }).onDelete("set null"),
     primaryKey({ columns: [t.seriesId, t.memberId] }),
     index("series_invited_member_member_idx").on(t.memberId),
   ],
@@ -221,16 +233,11 @@ export const pass = pgTable("pass", {
   grantedBy: text("granted_by").references(() => member.id),
 });
 
-export const rsvpStatus = pgEnum("rsvp_status", [
-  "requested",
-  "confirmed",
-  "waitlisted",
-  "offered",
-  "cancelled",
-  "late_cancelled",
-  "declined",
-]);
+export const rsvpStatus = pgEnum("rsvp_status", RSVP_STATUSES);
 export const attendance = pgEnum("attendance", ["unknown", "attended", "no_show"]);
+
+// Break the type inference cycle through the ledger's guest foreign key.
+const ledgerEntryIdColumn = (): AnyPgColumn => ledgerEntry.id;
 
 export const rsvp = pgTable(
   "rsvp",
@@ -253,12 +260,15 @@ export const rsvp = pgTable(
     attendance: attendance("attendance").notNull().default("unknown"),
     firstLateCancelledAt: timestamp("first_late_cancelled_at", { withTimezone: true }),
     offerId: text("offer_id"),
-    activeChargeEntryId: text("active_charge_entry_id").references(
-      (): AnyPgColumn => ledgerEntry.id,
-    ),
+    activeChargeEntryId: text("active_charge_entry_id"),
     activeChargeReused: boolean("active_charge_reused").notNull().default(false),
   },
   (t) => [
+    foreignKey({
+      name: "rsvp_active_charge_entry_id_fkey",
+      columns: [t.activeChargeEntryId],
+      foreignColumns: [ledgerEntryIdColumn()],
+    }),
     uniqueIndex("rsvp_event_member_unique").on(t.eventId, t.memberId),
     unique("rsvp_id_event_member_unique").on(t.id, t.eventId, t.memberId),
   ],
@@ -269,12 +279,8 @@ export const guest = pgTable(
   {
     id: text("id").primaryKey(),
     rsvpId: text("rsvp_id"),
-    eventId: text("event_id")
-      .notNull()
-      .references(() => event.id),
-    hostMemberId: text("host_member_id")
-      .notNull()
-      .references(() => member.id),
+    eventId: text("event_id").notNull(),
+    hostMemberId: text("host_member_id").notNull(),
     name: text("name").notNull(),
     status: rsvpStatus("status").notNull(),
     tier: integer("tier").notNull().default(3),
@@ -284,11 +290,24 @@ export const guest = pgTable(
     attendance: attendance("attendance").notNull().default("unknown"),
     firstLateCancelledAt: timestamp("first_late_cancelled_at", { withTimezone: true }),
     offerId: text("offer_id"),
-    activeChargeEntryId: text("active_charge_entry_id").references(
-      (): AnyPgColumn => ledgerEntry.id,
-    ),
+    activeChargeEntryId: text("active_charge_entry_id"),
   },
   (t) => [
+    foreignKey({
+      name: "guest_event_id_fk",
+      columns: [t.eventId],
+      foreignColumns: [event.id],
+    }),
+    foreignKey({
+      name: "guest_host_member_id_fk",
+      columns: [t.hostMemberId],
+      foreignColumns: [member.id],
+    }),
+    foreignKey({
+      name: "guest_active_charge_entry_id_fkey",
+      columns: [t.activeChargeEntryId],
+      foreignColumns: [ledgerEntryIdColumn()],
+    }),
     foreignKey({
       columns: [t.rsvpId, t.eventId, t.hostMemberId],
       foreignColumns: [rsvp.id, rsvp.eventId, rsvp.memberId],
@@ -305,12 +324,8 @@ export const bookingAction = pgTable(
   {
     id: text("id").primaryKey(),
     idempotencyKey: text("idempotency_key").notNull(),
-    actorId: text("actor_id")
-      .notNull()
-      .references(() => member.id),
-    eventId: text("event_id")
-      .notNull()
-      .references(() => event.id),
+    actorId: text("actor_id").notNull(),
+    eventId: text("event_id").notNull(),
     action: text("action").notNull(),
     requestHash: text("request_hash").notNull(),
     statusCode: integer("status_code").notNull(),
@@ -318,6 +333,16 @@ export const bookingAction = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
   (t) => [
+    foreignKey({
+      name: "booking_action_actor_id_fkey",
+      columns: [t.actorId],
+      foreignColumns: [member.id],
+    }),
+    foreignKey({
+      name: "booking_action_event_id_fkey",
+      columns: [t.eventId],
+      foreignColumns: [event.id],
+    }),
     unique("booking_action_unique_key").on(t.idempotencyKey, t.actorId, t.eventId),
     index("booking_action_event_created_idx").on(t.eventId, t.createdAt),
   ],

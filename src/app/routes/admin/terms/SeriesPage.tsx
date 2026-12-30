@@ -62,7 +62,7 @@ function SeriesDetail() {
 
   const loadedSeries = load.data?.series ?? null;
   const termId = loadedSeries?.termId ?? null;
-  const canEditAdminFields = loadedSeries?.canEditAdminFields ?? true;
+  const canEditAdminFields = loadedSeries?.canEditAdminFields === true;
   const candidates = useLoad<{ members: MemberCandidate[] }>(
     loadedSeries && canEditAdminFields ? "/series/captain-candidates" : null,
   );
@@ -127,7 +127,7 @@ function SeriesDetail() {
           const sharePath = `/s/${series.shareSlug}`;
           const shareFullUrl =
             typeof window !== "undefined" ? `${window.location.origin}${sharePath}` : sharePath;
-          const isAdminSeries = series.canEditAdminFields ?? true;
+          const isAdminSeries = series.canEditAdminFields === true;
 
           return (
             <>

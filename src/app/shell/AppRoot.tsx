@@ -71,9 +71,40 @@ function useFlags(): { readonly flags: FeatureFlags; readonly loaded: boolean } 
 }
 
 export function AppRoot() {
-  const path = useCurrentPath();
   const auth = useAuthState();
   const { flags, loaded: flagsLoaded } = useFlags();
+  const canLoadViewer = !auth.enabled || (auth.isLoaded && auth.isSignedIn);
+  const sessionKey = !auth.enabled
+    ? "dev"
+    : !auth.isLoaded
+      ? "loading"
+      : auth.isSignedIn
+        ? (auth.sessionId ?? "signed-in")
+        : "signed-out";
+  return (
+    <AppRootSession
+      key={sessionKey}
+      flags={flags}
+      flagsLoaded={flagsLoaded}
+      canLoadViewer={canLoadViewer}
+      viewerLoaded={!canLoadViewer && auth.isLoaded}
+    />
+  );
+}
+
+function AppRootSession({
+  flags,
+  flagsLoaded,
+  canLoadViewer,
+  viewerLoaded,
+}: {
+  readonly flags: FeatureFlags;
+  readonly flagsLoaded: boolean;
+  readonly canLoadViewer: boolean;
+  readonly viewerLoaded: boolean;
+}) {
+  const path = useCurrentPath();
+  const [reconnections, setReconnections] = useState(0);
   const [inboxUnread, setInboxUnread] = useState(0);
   const [viewer, setViewer] = useState<{
     isAdmin: boolean;
@@ -84,12 +115,23 @@ export function AppRoot() {
     isAdmin: false,
     isCaptain: false,
     isSignedIn: false,
-    loaded: false,
+    loaded: viewerLoaded,
   });
   const Page = resolveRoute(path)?.route.component;
+  const { isSignedIn } = viewer;
 
   useEffect(() => {
-    if (auth.enabled && !auth.isLoaded) return;
+    const refresh = () => {
+      setReconnections((count) => count + 1);
+    };
+    window.addEventListener("online", refresh);
+    return () => {
+      window.removeEventListener("online", refresh);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!canLoadViewer) return;
     const controller = new AbortController();
     apiFetch<{ role?: string; status?: string; seriesIds?: unknown[] }>("/me", {
       signal: controller.signal,
@@ -109,37 +151,41 @@ export function AppRoot() {
       .catch(() => {
         if (!controller.signal.aborted) {
           setViewer({ isAdmin: false, isCaptain: false, isSignedIn: false, loaded: true });
+          setInboxUnread(0);
         }
       });
     return () => {
       controller.abort();
     };
-  }, [path, auth.enabled, auth.isLoaded, auth.isSignedIn]);
+  }, [canLoadViewer, path, reconnections]);
 
   useEffect(() => {
-    if (peekJoinRsvpIntent()) {
+    if (isSignedIn && peekJoinRsvpIntent()) {
       void completeJoinRsvpIntent();
     }
-  }, []);
+  }, [isSignedIn]);
 
   useEffect(() => {
-    return subscribeInboxUnread(setInboxUnread);
-  }, []);
-
-  useEffect(() => {
-    if (flags.inbox !== true || !viewer.isSignedIn) return;
+    if (!isSignedIn || flags.inbox !== true) return;
     const controller = new AbortController();
+    let updatedByInbox = false;
+    const unsubscribe = subscribeInboxUnread((count) => {
+      updatedByInbox = true;
+      setInboxUnread(count);
+    });
     fetchNotifications(controller.signal, { redirectOnUnauthorized: false })
       .then((page) => {
-        if (!controller.signal.aborted) setInboxUnread(page.unreadCount);
+        if (!controller.signal.aborted && !updatedByInbox) setInboxUnread(page.unreadCount);
       })
       .catch(() => undefined);
     return () => {
       controller.abort();
+      unsubscribe();
     };
-  }, [flags.inbox, path, viewer.isSignedIn]);
+  }, [flags.inbox, isSignedIn, path, reconnections]);
 
-  const badges = flags.inbox === true && inboxUnread > 0 ? { inbox: inboxUnread } : {};
+  const badges =
+    isSignedIn && flags.inbox === true && inboxUnread > 0 ? { inbox: inboxUnread } : {};
 
   return (
     <FeatureFlagsProvider flags={flags} loaded={flagsLoaded}>
@@ -149,7 +195,7 @@ export function AppRoot() {
           badges={badges}
           isAdmin={viewer.isAdmin}
           isCaptain={viewer.isCaptain}
-          isSignedIn={viewer.isSignedIn}
+          isSignedIn={isSignedIn}
         >
           {Page ? (
             <Suspense fallback={<Skeleton label="Loading" />}>

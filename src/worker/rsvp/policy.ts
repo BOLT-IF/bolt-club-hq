@@ -1,14 +1,11 @@
-import { and, asc, eq, gt, inArray, ne, notInArray } from "drizzle-orm";
+import { and, asc, countDistinct, eq, gt, inArray, ne, notInArray } from "drizzle-orm";
 
-import { BOOKING_POLICIES, event, guest, ledgerEntry, rsvp } from "../../../db/schema";
+import { event, guest, ledgerEntry, member, pass, rsvp } from "../../../db/schema";
 import type { BookingPolicy } from "../../../db/schema";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
 import type { Db, Tx } from "../core/db/client";
 import type { EventRow } from "../events/model";
-
-export { BOOKING_POLICIES };
-export type { BookingPolicy };
 
 export function isPaidClubEvent(e: Pick<EventRow, "kind" | "adhocFee">): boolean {
   return e.kind !== "member_oneoff" && e.adhocFee > 0;
@@ -30,6 +27,7 @@ export function defaultBookingPolicyForNewEvent(
 
 export interface PaidEventInventory {
   readonly asOf: string;
+  readonly activePassHoldersBySeries: ReadonlyMap<string, number>;
   readonly protected: EventRow[];
   readonly eligibleForV2: EventRow[];
 }
@@ -63,8 +61,7 @@ async function classifyRows(db: Db | Tx, rows: EventRow[], now: Date) {
   const protectedRows: EventRow[] = [];
   const eligibleForV2: EventRow[] = [];
   for (const row of rows) {
-    const startedClosed = row.status === "closed" && row.startsAt <= now;
-    if (startedClosed || protectedSet.has(row.id)) {
+    if (row.startsAt <= now || protectedSet.has(row.id)) {
       protectedRows.push(row);
     } else {
       eligibleForV2.push(row);
@@ -77,8 +74,31 @@ async function classifyRows(db: Db | Tx, rows: EventRow[], now: Date) {
 export async function inventoryPaidEvents(db: Db | Tx, clock: Clock): Promise<PaidEventInventory> {
   const now = clock.now();
   const rows = await db.select().from(event).where(legacyPaidEventsFilter()).orderBy(asc(event.id));
-  const classified = await classifyRows(db, rows, now);
-  return { asOf: now.toISOString(), ...classified };
+  const seriesIds = [
+    ...new Set(rows.flatMap((row) => (row.seriesId === null ? [] : [row.seriesId]))),
+  ];
+  const [classified, passHolders] = await Promise.all([
+    classifyRows(db, rows, now),
+    seriesIds.length === 0
+      ? []
+      : db
+          .select({ seriesId: pass.seriesId, holders: countDistinct(pass.memberId) })
+          .from(pass)
+          .innerJoin(member, eq(member.id, pass.memberId))
+          .where(
+            and(
+              inArray(pass.seriesId, seriesIds),
+              eq(pass.status, "active"),
+              eq(member.status, "active"),
+            ),
+          )
+          .groupBy(pass.seriesId),
+  ]);
+  return {
+    asOf: now.toISOString(),
+    activePassHoldersBySeries: new Map(passHolders.map((row) => [row.seriesId, row.holders])),
+    ...classified,
+  };
 }
 
 /**

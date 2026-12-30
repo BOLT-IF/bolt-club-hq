@@ -1,4 +1,18 @@
 # Cloudflare Workers static-asset headers (copied to dist/client by Vite).
+/*
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  Content-Security-Policy: object-src 'none'; base-uri 'self'; frame-ancestors 'none'
+
+# Service worker and HTML entry must revalidate so new deploys roll out cleanly.
+/sw.js
+  Cache-Control: no-cache
+
+/index.html
+  Cache-Control: no-cache
+
 # Receipt PDF fonts and logo (E12) live under a versioned path and never change once a
 # layout version ships (RECEIPTS-PLAN-v6 §7.5), so browsers may cache them for a year.
 /receipts/*

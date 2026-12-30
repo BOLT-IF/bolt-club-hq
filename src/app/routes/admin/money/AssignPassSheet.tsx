@@ -273,6 +273,7 @@ export function AssignPassSheet({ member, members, onClose, onAssigned }: Assign
               {selectedOffer.priceSek} kr will be charged to {selectedMemberName || "the member"}
               &apos;s balance.
             </p>
+            <p className="bcq-field__hint">{selectedOffer.termsNotice}</p>
             {selectedOffer.accessMode === "restricted" ? (
               <p className="bcq-field__hint">
                 Granting this pass also gives {selectedMemberName || "the member"} access to this

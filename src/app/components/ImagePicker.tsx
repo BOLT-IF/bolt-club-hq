@@ -178,6 +178,7 @@ export function ImagePicker({
         <img src={value.previewUrl ?? value.url} alt="" className="bcq-image-picker__thumb" />
         <Button
           variant="ghost"
+          disabled={disabled}
           aria-label={removeLabelFor(label)}
           onClick={() => {
             if (
@@ -189,7 +190,7 @@ export function ImagePicker({
             onChange(null);
           }}
         >
-          Remove image
+          Remove Image
         </Button>
       </div>
     );
@@ -200,7 +201,7 @@ export function ImagePicker({
       <label
         className={`bcq-image-picker__trigger${disabled || busy ? " bcq-image-picker__trigger--disabled" : ""}`}
       >
-        <span>{busy ? "Uploading image…" : "Add image"}</span>
+        <span>{busy ? "Uploading image…" : "Add Image"}</span>
         <input
           type="file"
           accept="image/jpeg,image/png,image/webp,image/gif"

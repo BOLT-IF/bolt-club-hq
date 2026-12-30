@@ -212,7 +212,7 @@ describe("AdminIndex Bulk Actions row", () => {
 
     const link = screen.getByRole("link", { name: /Bulk Actions/ });
     expect(link.getAttribute("href")).toBe("/admin/bulk");
-    expect(link.closest(".bcq-admin-group")?.textContent).toContain("OPERATIONS");
+    expect(link.closest("ul")?.previousElementSibling?.textContent).toContain("OPERATIONS");
   });
 
   it("shows a non-navigating row with Open on a computer on narrow screens", () => {

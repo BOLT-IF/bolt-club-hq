@@ -255,14 +255,21 @@ describe("input guards and chargeCovers", () => {
     expect(covers.get(a.id)).toEqual({
       allocatedSek: 120,
       nonCashSek: 50,
+      waiverSek: 50,
       lastCashAt: pay.createdAt,
     });
     expect(covers.get(b.id)).toEqual({
       allocatedSek: 130,
       nonCashSek: 0,
+      waiverSek: 0,
       lastCashAt: pay.createdAt,
     });
-    expect(covers.get(c.id)).toEqual({ allocatedSek: 0, nonCashSek: 0, lastCashAt: null });
+    expect(covers.get(c.id)).toEqual({
+      allocatedSek: 0,
+      nonCashSek: 0,
+      waiverSek: 0,
+      lastCashAt: null,
+    });
     expect(covers.has(reversed.id)).toBe(false);
   });
 });

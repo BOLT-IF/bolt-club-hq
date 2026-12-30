@@ -3,6 +3,7 @@ import "../money.css";
 import "./claims.css";
 import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from "react";
 
+import { stockholmDate } from "../../../../domain/stockholm";
 import { ApiError, apiFetch, isFinalRefusal, newIdempotencyKey } from "../../../api/client";
 import {
   Button,
@@ -27,7 +28,6 @@ export interface PaymentClaim {
   readonly rejectReason: string | null;
 }
 
-const stockholmTodayFmt = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Stockholm" });
 const claimDayFmt = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
   month: "short",
@@ -36,7 +36,7 @@ const claimDayFmt = new Intl.DateTimeFormat("en-GB", {
 });
 
 function todayStockholm(): string {
-  return stockholmTodayFmt.format(new Date());
+  return stockholmDate(new Date());
 }
 
 function parseKronor(text: string): number | null {

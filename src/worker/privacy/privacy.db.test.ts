@@ -475,6 +475,42 @@ describe("privacy: export, erasure, retention (S2.5)", () => {
       expect(serialized).not.toContain("auth_target1");
     });
 
+    it("exports beneficiary audit snapshots without disclosing other members' snapshots", async () => {
+      const target = await makeMember(t.db, { role: "admin", status: "inactive" });
+      const other = await makeMember(t.db, { role: "admin" });
+      await t.db.insert(auditLog).values([
+        {
+          id: "actor_only",
+          actorId: target.id,
+          action: "member.import",
+          entity: "member",
+          entityId: other.id,
+          after: JSON.stringify({ email: "private@club.test" }),
+        },
+        {
+          id: "beneficiary",
+          actorId: other.id,
+          action: "event.roster_correction",
+          entity: "event",
+          entityId: "evt_test",
+          after: JSON.stringify({ beneficiaryMemberId: target.id, reversedSek: 120 }),
+        },
+      ]);
+      const res = await call(target.clerkUserId, "GET", "/me/export");
+      expect(res.status).toBe(200);
+      const payload = await res.json<{ auditLogs: unknown[] }>();
+      expect(payload.auditLogs).toEqual([
+        expect.objectContaining({
+          id: "beneficiary",
+          actorId: null,
+          after: {
+            beneficiaryMemberId: target.id,
+            reversedSek: 120,
+          },
+        }),
+      ]);
+    });
+
     it("allows inactive (exited) members to export their data, and refuses anonymous/pending/erased", async () => {
       const inactive = await makeMember(t.db, { status: "inactive", displayName: "Exited Member" });
       const pending = await makeMember(t.db, { status: "pending" });
@@ -873,6 +909,29 @@ describe("privacy: export, erasure, retention (S2.5)", () => {
         .from(notification)
         .where(eq(notification.id, "ntf_admin_rejected_jr"));
       expect(ntf?.body).toBe(`Former member #${target.id} asked to join the club.`);
+    });
+
+    it("preserves another member's audit snapshots when the actor is erased", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const target = await makeMember(t.db, { role: "admin", status: "inactive" });
+      const other = await makeMember(t.db);
+      const after = JSON.stringify({ displayName: "Other Member", email: "other@club.test" });
+      await t.db.insert(auditLog).values({
+        id: "actor_only",
+        actorId: target.id,
+        action: "member.import",
+        entity: "member",
+        entityId: other.id,
+        after,
+      });
+      configureClerkErase(
+        createClerkUserDeleter(() => Promise.resolve(new Response(null, { status: 200 }))),
+      );
+
+      const res = await call(admin.clerkUserId, "POST", `/admin/members/${target.id}/erase`);
+      expect(res.status).toBe(200);
+      const [row] = await t.db.select().from(auditLog).where(eq(auditLog.id, "actor_only"));
+      expect(row?.after).toBe(after);
     });
 
     it("redacts event.roster_correction audit notes for erased beneficiaryMemberId", async () => {

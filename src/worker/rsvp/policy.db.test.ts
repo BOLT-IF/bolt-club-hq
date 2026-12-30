@@ -81,6 +81,25 @@ describe("booking policy & rollout (S14.0 / A01)", () => {
     ).toBe("legacy");
   });
 
+  it("protects a paid scheduled event that has already started", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const startsAt = new Date(clock.now().getTime() - 3_600_000);
+    const overdue = await paidInstantOneoff(t.db, {
+      createdBy: admin.id,
+      bookingPolicy: "legacy",
+      status: "scheduled",
+      startsAt,
+      rsvpCloseAt: startsAt,
+    });
+
+    const inv = await inventoryPaidEvents(t.db, clock);
+    expect(inv.protected.map((row) => row.id)).toEqual([overdue.id]);
+    expect(await activateBookingPolicyV2(t.db, clock, { actorId: admin.id })).toEqual({
+      protectedIds: [overdue.id],
+      promotedIds: [],
+    });
+  });
+
   it("clean deployment promotes eligible paid events (including empty future closed one-offs) and skips already-v2 events", async () => {
     const admin = await makeMember(t.db, { role: "admin" });
     const tiered = await paidTieredSeries(t.db, { createdBy: admin.id, bookingPolicy: "legacy" });

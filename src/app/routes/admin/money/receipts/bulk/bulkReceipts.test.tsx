@@ -331,7 +331,7 @@ describe("BulkReceiptsPage", () => {
     expect(screen.getByRole("button", { name: "Issue 1 Receipt" })).toBeTruthy();
   });
 
-  it("runs sequentially with deterministic idempotency keys, handles replay and 410, retries only failed rows, and builds a valid ZIP", async () => {
+  it("runs sequentially with separate receipt attempt keys, handles replay and 410, retries only failed rows, and builds a valid ZIP", async () => {
     const issueCalls: Array<{ memberId: string; key: string; body: unknown }> = [];
     let failM2Once = true;
     let m2PreviewVersion = 1;
@@ -457,12 +457,10 @@ describe("BulkReceiptsPage", () => {
         expect(within(resultsTable).getByText(/no longer valid/i)).toBeTruthy();
       });
 
-      expect(issueCalls.map((c) => c.key)).toEqual([
-        "bulk-receipt:term:t_spring_27:m1",
-        "bulk-receipt:term:t_spring_27:m2",
-        "bulk-receipt:term:t_spring_27:m3",
-        "bulk-receipt:term:t_spring_27:m4",
-      ]);
+      const originalKeys = issueCalls.map((c) => c.key);
+      expect(originalKeys).toHaveLength(4);
+      expect(new Set(originalKeys).size).toBe(4);
+      expect(originalKeys.every(Boolean)).toBe(true);
 
       // Confirm CSV payer details (address + normalized personnummer) were sent for m1
       expect((issueCalls[0]?.body as { payer: Record<string, unknown> }).payer).toEqual({
@@ -478,7 +476,8 @@ describe("BulkReceiptsPage", () => {
       await waitFor(() => {
         expect(within(retryTable).getByText("20270002")).toBeTruthy();
       });
-      expect(issueCalls.map((c) => c.key)).toEqual(["bulk-receipt:term:t_spring_27:m2"]);
+      expect(issueCalls).toHaveLength(1);
+      expect(issueCalls[0]?.key).not.toBe(originalKeys[1]);
       // Confirm fresh previewHash was used for m2 on retry
       expect((issueCalls[0]?.body as { previewHash: string }).previewHash).toBe("v2-m2");
       // Only non-retryable 410 remains failed, so Retry Failed is hidden
@@ -515,6 +514,7 @@ describe("BulkReceiptsPage", () => {
     let previewCallsForM1 = 0;
     let postCallsForM1 = 0;
     const seenHashes: string[] = [];
+    const seenKeys: (string | null)[] = [];
 
     configureApiClient({
       fetch: (url, init) => {
@@ -536,6 +536,7 @@ describe("BulkReceiptsPage", () => {
               ? (JSON.parse(init.body) as { previewHash: string })
               : { previewHash: "" };
           seenHashes.push(body.previewHash);
+          seenKeys.push(new Headers(init.headers).get("Idempotency-Key"));
           if (postCallsForM1 === 1) {
             return Promise.reject(new TypeError("Failed to fetch"));
           }
@@ -577,6 +578,22 @@ describe("BulkReceiptsPage", () => {
     });
     expect(previewCallsForM1).toBe(1);
     expect(seenHashes).toEqual(["orig-m1", "orig-m1"]);
+    expect(seenKeys[0]).toBeTruthy();
+    expect(seenKeys[1]).toBe(seenKeys[0]);
+
+    // A later review of the same member and period gets a new attempt.
+    fireEvent.click(screen.getByRole("button", { name: "Start Over" }));
+    await screen.findByRole("combobox", { name: "Period" });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continue to Review" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Issue 1 Receipt" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", { name: "Issue Receipt" }),
+    );
+    await waitFor(() => {
+      expect(seenKeys).toHaveLength(3);
+    });
+    expect(seenKeys[2]).not.toBe(seenKeys[0]);
   });
 
   it("stops remaining POSTs on 401 mid-run and marks remaining rows failed", async () => {

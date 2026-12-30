@@ -1,6 +1,8 @@
 export const ROSTER_IMPORT_VERSION = 1 as const;
 export const ROSTER_IMPORT_SOURCE = "bolt-club-hq" as const;
 const MAX_FIELD_LEN = 120;
+export const MAX_ROSTER_PLAYERS = 200;
+export const MAX_ROSTER_FRAGMENT_LEN = 8192;
 
 export interface RosterEventInput {
   readonly title: string;
@@ -61,13 +63,13 @@ export function buildRosterImportPayload(
   players: readonly RosterPlayerInput[],
 ): RosterImportV1Payload {
   const sorted = [...players].sort(comparePlayers);
-  const format = event.format?.trim();
+  const format = event.format?.trim().slice(0, MAX_FIELD_LEN);
 
   return {
     v: ROSTER_IMPORT_VERSION,
     source: ROSTER_IMPORT_SOURCE,
     event: {
-      title: event.title.trim(),
+      title: event.title.trim().slice(0, MAX_FIELD_LEN),
       starts_at: formatUtcIso(event.startsAt),
       ...(format ? { format } : {}),
     },
@@ -111,15 +113,18 @@ export function decodeRosterImportFragment(fragment: string): RosterImportV1Payl
   return JSON.parse(json) as RosterImportV1Payload;
 }
 
-/** Builds `{ROSTER_APP_URL}/planner#import=<base64url(JSON)>` from confirmed players. */
+/** Builds a link for the complete roster. Oversized rosters use the plain-text fallback. */
 export function buildRosterImportUrl(
   rosterAppUrl: string,
   event: RosterEventInput,
   players: readonly RosterPlayerInput[],
-): string {
-  const base = rosterAppUrl.replace(/\/+$/, "");
+): string | null {
+  if (players.length > MAX_ROSTER_PLAYERS) return null;
   const payload = buildRosterImportPayload(event, players);
-  return `${base}/planner#import=${encodeRosterImportPayload(payload)}`;
+  const fragment = encodeRosterImportPayload(payload);
+  if (fragment.length > MAX_ROSTER_FRAGMENT_LEN) return null;
+  const base = rosterAppUrl.replace(/\/+$/, "");
+  return `${base}/planner#import=${fragment}`;
 }
 
 /** Plain-text fallback: one player name per line in roster order. */

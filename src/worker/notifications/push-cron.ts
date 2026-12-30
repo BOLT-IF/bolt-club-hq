@@ -1,9 +1,9 @@
-import { registerTickHook, type TickContext } from "../scheduler/registry";
+import { PUSH_SENDER_HOOK, registerTickHook, type TickContext } from "../scheduler/registry";
 import { markDue } from "../scheduler/schedule";
 import { sendPushBatch } from "./push-sender";
 import { createWebPushTransport, type PushTransport, type VapidConfig } from "./push-transport";
 
-export const PUSH_TICK_HOOK = "push-sender";
+export const PUSH_TICK_HOOK = PUSH_SENDER_HOOK;
 
 /** Bindings the push sender reads. VAPID_* are secrets, so they are not in the generated Env. */
 export interface PushEnv {

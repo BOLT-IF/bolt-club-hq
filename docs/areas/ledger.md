@@ -17,7 +17,7 @@ await ledger.balance(memberId);   // Σ amount
 await ledger.itemize(memberId);   // FIFO allocation: owedSek, creditSek, per-entry status
 ```
 
-`createLedgerService` is the production money path. The `ChargePort` / `ReversePort` fakes in `test-support/fakes.ts` stay test-only; `production-wiring.test.ts` asserts no production file imports them.
+`createLedgerService` is the production money path. `production-wiring.test.ts` guards against imports from test support.
 
 ## Rules
 

@@ -178,7 +178,7 @@ function ScheduleBody({
 }) {
   const toast = useToast();
   const { series, occurrences } = data;
-  const canEditAdminFields = data.canEditAdminFields ?? true;
+  const canEditAdminFields = data.canEditAdminFields === true;
   const [skip, setSkip] = useState<ReadonlySet<string>>(() => new Set(series.skipDates));
   const [lockBlocked, setLockBlocked] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -649,6 +649,8 @@ function EditForm({
           passCap: Number(err.passCap),
           passesSold: Number(err.passesSold),
         });
+      } else if (err?.error === "commitment_protected") {
+        toast.show("Existing bookings protect this night’s fee and RSVP deadline.", "danger");
       } else if (err?.error === "event_closed") {
         toast.show("RSVPs for this night have closed, so it can't be edited here.", "danger");
       } else toast.show(errorMessage(error), "danger");
@@ -886,6 +888,7 @@ function BatchEditForm({
     setProgress({ done: 0, total });
     let succeeded = 0;
     let failed = 0;
+    let protectedCount = 0;
 
     for (let i = 0; i < total; i += 1) {
       const target = events[i];
@@ -896,8 +899,9 @@ function BatchEditForm({
           body,
         });
         succeeded += 1;
-      } catch {
+      } catch (error) {
         failed += 1;
+        if (codeOf(error)?.error === "commitment_protected") protectedCount += 1;
       }
       if (!mountedRef.current) return;
       setProgress({ done: i + 1, total });
@@ -912,7 +916,7 @@ function BatchEditForm({
       );
     } else {
       toast.show(
-        `Updated ${String(succeeded)} of ${String(total)} nights; ${String(failed)} couldn't be updated`,
+        `Updated ${String(succeeded)} of ${String(total)} nights; ${String(failed)} couldn't be updated${protectedCount > 0 ? `. Existing bookings protect ${String(protectedCount)} of those nights.` : ""}`,
         "danger",
       );
     }

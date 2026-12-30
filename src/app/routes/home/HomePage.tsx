@@ -14,6 +14,7 @@ import {
   type StatusTone,
 } from "../../components/ui";
 import { useFeatureFlag } from "../../lib/flags";
+import { resolveNow } from "../../lib/time";
 import { formatRsvpAt, formatWhen } from "../events/format";
 import { groupUpcomingEvents } from "../events/grouping";
 import { fetchPassOffers, type MemberPass } from "../money/passes/passesApi";
@@ -308,14 +309,6 @@ type LoadState =
 const MAX_HOME_RSVPS = 3;
 const MAX_HOME_UNANSWERED = 1;
 const CLOSE_SOON_MS = 5 * 24 * 60 * 60 * 1000;
-
-function resolveNow(iso: string | null): Date {
-  if (iso) {
-    const parsed = new Date(iso);
-    if (!Number.isNaN(parsed.getTime())) return parsed;
-  }
-  return new Date();
-}
 
 function isRsvpClosingSoon(rsvpCloseAt: string, nowMs: number): boolean {
   const closeMs = Date.parse(rsvpCloseAt);

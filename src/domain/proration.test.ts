@@ -60,10 +60,10 @@ describe("proration (PLAN §6.5)", () => {
 
   it("formats the pre-purchase terms notice", () => {
     expect(passTermsNotice(12)).toBe(
-      "Covers up to 12 sessions; no refunds; cancelled nights not compensated.",
+      "Covers up to 12 sessions; no refunds; cancelled nights not compensated. Covers your own seat only (not guests). Unpaid passes may be revoked; upcoming RSVPs move to requested at the drop-in rate and already-closed sessions are billed once.",
     );
     expect(passTermsNotice(1)).toBe(
-      "Covers up to 1 session; no refunds; cancelled nights not compensated.",
+      "Covers up to 1 session; no refunds; cancelled nights not compensated. Covers your own seat only (not guests). Unpaid passes may be revoked; upcoming RSVPs move to requested at the drop-in rate and already-closed sessions are billed once.",
     );
   });
 

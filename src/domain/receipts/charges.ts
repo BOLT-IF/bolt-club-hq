@@ -3,7 +3,7 @@
  * cash payments only"): which of a member's ledger entries can go on a receipt, and for how
  * many kronor.
  */
-import { chargeCovers, itemize, paidAtFromCover, type ItemStatus } from "../ledger/itemize";
+import { itemizeWithCovers, paidAtFromCover, type ItemStatus } from "../ledger/itemize";
 import type { LedgerReason } from "../ledger/types";
 import type { ReceiptInput, ReceiptLedgerRow } from "./context";
 import { ReceiptError } from "./errors";
@@ -65,12 +65,12 @@ export function assertUniqueRowIds(rows: readonly { id: string }[]): void {
  */
 export function classifyCharges(input: ReceiptInput): ClassifiedCharge[] {
   assertUniqueRowIds(input.rows);
-  const covers = chargeCovers(input.rows);
+  const { items, covers } = itemizeWithCovers(input.rows);
   const onReceipt = new Map(
     input.activeReceiptEntries.map((e) => [e.ledgerEntryId, e.receiptNumber] as const),
   );
-  return itemize(input.rows)
-    .items.filter((item) => isChargeLike(item.entry))
+  return items
+    .filter((item) => isChargeLike(item.entry))
     .map((item): ClassifiedCharge => {
       const entry = item.entry;
       const cover = covers.get(entry.id);

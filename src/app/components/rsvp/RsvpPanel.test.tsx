@@ -519,6 +519,7 @@ describe("RsvpPanel — S14.4 authoritative v2 booking card", () => {
               postClosePayload({
                 rsvp: view({ status: "confirmed", tier: 2 }),
                 inFreeCancelWindow: true,
+                freeCancelReversal: { bookingSek: 85, guestSek: {} },
                 freeCancelUntil: "2027-03-12T15:00:00.000Z",
                 freeSpots: 0,
                 canDirectJoin: false,
@@ -532,6 +533,7 @@ describe("RsvpPanel — S14.4 authoritative v2 booking card", () => {
     render(<RsvpPanel event={v2Event()} viewer={viewer} />);
     fireEvent.click(await screen.findByRole("button", { name: "Cancel Free" }));
     expect(await screen.findByText(/Free cancellation is open/i)).toBeTruthy();
+    expect(screen.getByText(/85 kr will be reversed on your balance/)).toBeTruthy();
     expect(screen.queryByText(/charge stays/i)).toBeNull();
   });
 
@@ -769,6 +771,7 @@ describe("RsvpPanel — S14.4 authoritative v2 booking card", () => {
     render(<RsvpPanel event={v2Event()} viewer={viewer} />);
     const claimGuestBtn = await screen.findByRole("button", { name: "Claim spot for Ravi" });
     expect(screen.getByText("Claiming charges 85 kr to your balance.")).toBeTruthy();
+    expect(screen.getByText("First to claim gets the spot.")).toBeTruthy();
     fireEvent.click(claimGuestBtn);
     await waitFor(() => {
       const claimCall = calls.find((c) => c.method === "POST" && c.path === "/events/evt_1/claim");

@@ -1,8 +1,9 @@
 import { and, eq, inArray } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 
-import { event, guest, member, rsvp, series } from "../../../db/schema";
+import { guest, member, rsvp } from "../../../db/schema";
 import type { Roster } from "../../domain/allocation";
+import { readOptionalJson } from "../core/body";
 import type { Clock } from "../core/clock";
 import type { Tx } from "../core/db/client";
 import { idempotent, SKIP_IDEMPOTENCY_STORE_HEADER } from "../core/idempotency";
@@ -34,7 +35,8 @@ export type StaleActionReason =
   | "booking_cancelled"
   | "queue_exists"
   | "no_seat"
-  | "status_changed";
+  | "status_changed"
+  | "reversal_changed";
 
 export interface StaleActionError {
   readonly ok: false;
@@ -60,18 +62,7 @@ export interface StoredBookingSnapshot {
   readonly chargedSek?: number;
 }
 
-// Pass issuance, revocation, and captain changes lock the series for update. Share that
-// lock before taking the event lock so coverage and captaincy stay consistent in tx.
-export async function lockBookingEvent(tx: Tx, eventId: string) {
-  await tx
-    .select({ id: series.id })
-    .from(series)
-    .innerJoin(event, eq(event.seriesId, series.id))
-    .where(eq(event.id, eventId))
-    .for("share", { of: series });
-  const [locked] = await tx.select().from(event).where(eq(event.id, eventId)).for("update");
-  return locked;
-}
+export { lockBookingEvent } from "./model";
 
 export async function canBookSeat(tx: Tx, e: EventRow, memberId: string) {
   const [actor] = await tx
@@ -327,7 +318,7 @@ export function withBookingActionRecovery<P>(
 
     const eventId = c.req.param("id");
     if (!eventId) return response;
-    const raw: unknown = await c.req.json().catch(() => null);
+    const raw = await readOptionalJson(c);
     const parsed = options.parse(raw);
     if (!parsed) return response;
     const payload = options.hashPayload ? options.hashPayload(raw, parsed) : parsed;

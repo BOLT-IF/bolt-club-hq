@@ -1,12 +1,14 @@
 import { and, eq, gt, inArray, isNull, ne } from "drizzle-orm";
 
 import { event, guest, rsvp } from "../../../db/schema";
-import { FixedClock } from "../core/clock";
+import { lockMatchingDeactivation } from "../members/deactivation";
 import type { RsvpCancelPort } from "../members/rsvp-cancel";
 import { isInMaterialChangeWindow, reverseMemberEventCharges } from "./eventchange";
+import { recordLateCancellationCharge } from "./late-cancellation";
 import { cancelMemberRsvps, fillInstant } from "./model";
 import { lockBookingEvent } from "./offers";
 import { lateCancelRsvp, runPromotionAndRefill } from "./postclose";
+import { resolveEventBookingPolicy } from "./policy";
 
 export { cancelMemberRsvps };
 
@@ -29,6 +31,7 @@ export const realRsvpCancel: RsvpCancelPort = {
         eventId,
         memberId: input.memberId,
         enforceAccess: false,
+        ...(input.requireDeactivation ? { deactivatedAt: input.at } : {}),
       });
     }
 
@@ -49,11 +52,19 @@ export const realRsvpCancel: RsvpCancelPort = {
     const eventIds = [...new Set(indepRows.map((row) => row.eventId))];
     if (eventIds.length === 0) return;
 
-    const atClock = new FixedClock(input.at);
+    // One clock for every seat: promotion/refill and ledger entries happen now; only the
+    // cancellation stamps and window checks use the historical `input.at`.
+    const clock = input.clock;
     for (const eventId of eventIds) {
       await input.db.transaction(async (tx) => {
         const e = await lockBookingEvent(tx, eventId);
         if (!e || e.status === "cancelled" || e.startsAt <= input.at) return;
+        if (
+          input.requireDeactivation &&
+          !(await lockMatchingDeactivation(tx, input.memberId, input.at))
+        ) {
+          return;
+        }
 
         const activeIndep = await tx
           .select()
@@ -83,7 +94,7 @@ export const realRsvpCancel: RsvpCancelPort = {
               .where(eq(guest.id, g.id));
           }
           if (e.allocationMode === "instant" && freedInstant) {
-            await fillInstant(tx, atClock, e);
+            await fillInstant(tx, clock, e);
           }
           return;
         }
@@ -94,7 +105,7 @@ export const realRsvpCancel: RsvpCancelPort = {
           for (const g of activeIndep) {
             const wasConfirmed = g.status === "confirmed";
             if (wasConfirmed && freeWindow) {
-              await reverseMemberEventCharges(tx, atClock, {
+              await reverseMemberEventCharges(tx, clock, {
                 eventId: e.id,
                 memberId: input.memberId,
                 guestId: g.id,
@@ -102,6 +113,9 @@ export const realRsvpCancel: RsvpCancelPort = {
               });
             }
             const isLate = wasConfirmed && !freeWindow;
+            if (isLate && resolveEventBookingPolicy(e) === "v2") {
+              await recordLateCancellationCharge(tx, clock, g, input.at);
+            }
             await tx
               .update(guest)
               .set({
@@ -115,7 +129,7 @@ export const realRsvpCancel: RsvpCancelPort = {
             if (wasConfirmed) freedConfirmed = true;
           }
           if (freedConfirmed) {
-            await runPromotionAndRefill(tx, atClock, e);
+            await runPromotionAndRefill(tx, clock, e);
           }
         }
       });

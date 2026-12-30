@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 
-import { auditLog, ledgerEntry, notification, paymentClaim } from "../../../db/schema";
+import {
+  auditLog,
+  idempotencyRecord,
+  ledgerEntry,
+  notification,
+  paymentClaim,
+} from "../../../db/schema";
 import { FixedClock } from "../core/clock";
 import { configureRequestDeps } from "../core/context";
 import { TEST_IDENTITY_HEADER } from "../core/test-identity";
@@ -159,6 +165,97 @@ describe("payment claims", () => {
       );
       expect(fresh.status).toBe(201);
       expect(await t.db.select().from(paymentClaim)).toHaveLength(2);
+    });
+
+    it("hashes Idempotency-Key into a URL-safe claim id so slashes never break confirm routes", async () => {
+      const m = await makeMember(t.db);
+      const admin = await makeMember(t.db, { role: "admin" });
+      await owing(m.id, 150);
+
+      const created = await post(
+        "/me/payment-claims",
+        { amountSek: 150, paidOn: "2027-02-27", note: "Swish" },
+        m.clerkUserId,
+        "ios/2027/claim+1",
+      );
+      expect(created.status).toBe(201);
+      const body = await created.json<ClaimBody>();
+      expect(body.id).toMatch(/^clm_[0-9a-f]{24}$/);
+
+      const confirm = await post(
+        `/admin/payment-claims/${body.id}/confirm`,
+        {},
+        admin.clerkUserId,
+        "confirm-slash",
+      );
+      expect(confirm.status).toBe(200);
+    });
+
+    it("concurrent pending duplicate claims with distinct keys settle on one row and 409 duplicate_claim", async () => {
+      const m = await makeMember(t.db);
+      const [a, b] = await Promise.all([
+        post(
+          "/me/payment-claims",
+          { amountSek: 200, paidOn: "2027-02-27" },
+          m.clerkUserId,
+          "race-key-1",
+        ),
+        post(
+          "/me/payment-claims",
+          { amountSek: 200, paidOn: "2027-02-27" },
+          m.clerkUserId,
+          "race-key-2",
+        ),
+      ]);
+      expect([a.status, b.status].sort()).toEqual([201, 409]);
+      const loser = a.status === 409 ? a : b;
+      expect(await loser.json()).toMatchObject({ error: "duplicate_claim" });
+      expect(await t.db.select().from(paymentClaim)).toHaveLength(1);
+    });
+
+    it("lost idempotency_record replay returns 201 for matching payload and 409 on payload mismatch", async () => {
+      const m = await makeMember(t.db);
+      const first = await post(
+        "/me/payment-claims",
+        { amountSek: 250, paidOn: "2027-02-27" },
+        m.clerkUserId,
+        "lost-rec-key",
+      );
+      expect(first.status).toBe(201);
+      const firstBody = await first.json<ClaimBody>();
+
+      await t.db.delete(idempotencyRecord).where(eq(idempotencyRecord.key, "lost-rec-key"));
+
+      const same = await post(
+        "/me/payment-claims",
+        { amountSek: 250, paidOn: "2027-02-27" },
+        m.clerkUserId,
+        "lost-rec-key",
+      );
+      expect(same.status).toBe(201);
+      expect((await same.json<ClaimBody>()).id).toBe(firstBody.id);
+
+      await t.db.delete(idempotencyRecord).where(eq(idempotencyRecord.key, "lost-rec-key"));
+
+      const mismatchAmount = await post(
+        "/me/payment-claims",
+        { amountSek: 300, paidOn: "2027-02-27" },
+        m.clerkUserId,
+        "lost-rec-key",
+      );
+      expect(mismatchAmount.status).toBe(409);
+      expect(await mismatchAmount.json()).toEqual({ error: "idempotency_key_payload_mismatch" });
+
+      await t.db.delete(idempotencyRecord).where(eq(idempotencyRecord.key, "lost-rec-key"));
+
+      const mismatchDate = await post(
+        "/me/payment-claims",
+        { amountSek: 250, paidOn: "2027-02-26" },
+        m.clerkUserId,
+        "lost-rec-key",
+      );
+      expect(mismatchDate.status).toBe(409);
+      expect(await mismatchDate.json()).toEqual({ error: "idempotency_key_payload_mismatch" });
     });
 
     it("needs an Idempotency-Key, whole kronor above 0 and a paid-on date not in the future", async () => {

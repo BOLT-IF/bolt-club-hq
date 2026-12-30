@@ -1,5 +1,7 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
+  index,
   integer,
   jsonb,
   pgEnum,
@@ -13,19 +15,23 @@ import { member } from "./identity";
 
 export const outboundStatus = pgEnum("outbound_status", ["queued", "sent", "failed", "deferred"]);
 
-export const notification = pgTable("notification", {
-  id: text("id").primaryKey(),
-  memberId: text("member_id")
-    .notNull()
-    .references(() => member.id),
-  category: text("category").notNull(),
-  title: text("title").notNull(),
-  body: text("body").notNull(),
-  link: text("link"),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  readAt: timestamp("read_at", { withTimezone: true }),
-  idempotencyKey: text("idempotency_key").notNull().unique(),
-});
+export const notification = pgTable(
+  "notification",
+  {
+    id: text("id").primaryKey(),
+    memberId: text("member_id")
+      .notNull()
+      .references(() => member.id),
+    category: text("category").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    link: text("link"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
+  },
+  (t) => [index("notification_member_created_idx").on(t.memberId, t.createdAt.desc(), t.id.desc())],
+);
 
 export const pushSubscription = pgTable("push_subscription", {
   id: text("id").primaryKey(),
@@ -72,15 +78,23 @@ export const notificationSendLog = pgTable("notification_send_log", {
   sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const outboundPush = pgTable("outbound_push", {
-  id: text("id").primaryKey(),
-  notificationId: text("notification_id")
-    .notNull()
-    .references(() => notification.id),
-  status: outboundStatus("status").notNull().default("queued"),
-  notBefore: timestamp("not_before", { withTimezone: true }),
-  attempts: integer("attempts").notNull().default(0),
-});
+export const outboundPush = pgTable(
+  "outbound_push",
+  {
+    id: text("id").primaryKey(),
+    notificationId: text("notification_id")
+      .notNull()
+      .references(() => notification.id),
+    status: outboundStatus("status").notNull().default("queued"),
+    notBefore: timestamp("not_before", { withTimezone: true }),
+    attempts: integer("attempts").notNull().default(0),
+  },
+  (t) => [
+    index("outbound_push_due_idx")
+      .on(t.notBefore)
+      .where(sql`${t.status} in ('queued', 'deferred')`),
+  ],
+);
 
 export const schedulerState = pgTable("scheduler_state", {
   /** Singleton row: id is always 1. next_due_at is mirrored into Workers KV. */

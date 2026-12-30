@@ -54,7 +54,9 @@ export function buildEnvelope(error: unknown, dsn: ParsedDsn, options: EventOpti
 
 /** Removes email-like strings and long digit runs (possible account or card numbers) from messages. */
 export function scrubMessage(message: string): string {
-  return message.replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "[email]").replace(/\d{6,}/g, "[number]");
+  return message
+    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "[email]")
+    .replace(/\d{6,}(?:[-+]\d{4})?/g, "[number]");
 }
 
 export interface BrowserReporterOptions {

@@ -104,6 +104,47 @@ describe("join RSVP intent", () => {
     expect(peekJoinRsvpIntent()).toBeNull();
   });
 
+  it("does not submit a cleared intent or consume a new one while the old request finishes", async () => {
+    saveJoinRsvpIntent("eventslug1");
+    let resolveOldRsvp!: (response: Response) => void;
+    const oldRsvpResponse = new Promise<Response>((resolve) => {
+      resolveOldRsvp = resolve;
+    });
+    const oldRsvpRequested = vi.fn();
+    const writes: string[] = [];
+    configureApiClient({
+      fetch: async (input, init) => {
+        const path = input.replace("/api/v1", "");
+        if (path === "/me") return json(200, active);
+        if (path === "/events/by-slug/eventslug1") return json(200, eventBody);
+        if (path === "/events/by-slug/eventslug2") return json(200, { event: { id: "evt_2" } });
+        if (init?.method === "PUT") {
+          writes.push(path);
+          return json(200, {});
+        }
+        if (path === "/events/evt_1/rsvp") {
+          oldRsvpRequested();
+          return oldRsvpResponse;
+        }
+        return json(200, { rsvp: null });
+      },
+    });
+
+    const oldRun = completeJoinRsvpIntent();
+    await vi.waitFor(() => {
+      expect(oldRsvpRequested).toHaveBeenCalledOnce();
+    });
+    clearJoinRsvpIntent();
+    saveJoinRsvpIntent("eventslug2");
+    const newRun = completeJoinRsvpIntent();
+    resolveOldRsvp(json(200, { rsvp: null }));
+
+    await expect(oldRun).resolves.toEqual({ kind: "none" });
+    await expect(newRun).resolves.toEqual({ kind: "done", eventSlug: "eventslug2" });
+    expect(writes).toEqual(["/events/evt_2/rsvp"]);
+    expect(peekJoinRsvpIntent()).toBeNull();
+  });
+
   it("drops the intent when RSVPs closed or the event is gone, keeps it on a network error", async () => {
     saveJoinRsvpIntent("eventslug1");
     stub((method, path) => {

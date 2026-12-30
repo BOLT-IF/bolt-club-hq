@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 
-import { ApiError, SIGN_IN_PATH, apiFetch } from "../../../../../api/client";
+import { ApiError, SIGN_IN_PATH, apiFetch, newIdempotencyKey } from "../../../../../api/client";
 import { PeriodKindTabs } from "../../../../../components/receipts";
 import {
   Button,
@@ -47,7 +47,6 @@ import {
   PREVIEW_CONCURRENCY,
   buildBulkPeriodOptions,
   buildIssueRequestBody,
-  bulkReceiptIdempotencyKey,
   bulkZipFilename,
   classifyReviewRow,
   parsePayerCsv,
@@ -475,9 +474,9 @@ export function BulkReceiptsPage() {
     row: BulkReviewRow,
     period: BulkPeriodOption,
     shouldRefreshPreview: boolean,
+    key: string,
     signal: AbortSignal,
   ): Promise<{ outcome: BulkRunOutcome; unauthorized: boolean; freshPreview?: BulkReviewRow }> => {
-    const key = bulkReceiptIdempotencyKey(period.ref, row.memberId);
     let preview = row.preview;
     let updatedRow: BulkReviewRow | undefined;
 
@@ -595,6 +594,17 @@ export function BulkReceiptsPage() {
     setIssueProgress({ done: 0, total: targets.length });
 
     try {
+      const previousKeys = new Map(
+        previousOutcomes.map((outcome) => [outcome.memberId, outcome.idempotencyKey]),
+      );
+      const keys = new Map(
+        targets.map(({ memberId }) => [
+          memberId,
+          refreshPreviewForIds.has(memberId)
+            ? newIdempotencyKey()
+            : (previousKeys.get(memberId) ?? newIdempotencyKey()),
+        ]),
+      );
       const fresh: BulkRunOutcome[] = [];
       const updatedRows = new Map<string, BulkReviewRow>();
 
@@ -602,10 +612,12 @@ export function BulkReceiptsPage() {
         for (let j = startIdx; j < targets.length; j += 1) {
           const rest = targets[j];
           if (!rest) continue;
+          const key = keys.get(rest.memberId);
+          if (!key) throw new Error("Missing receipt attempt key");
           fresh.push({
             memberId: rest.memberId,
             memberName: rest.memberName,
-            idempotencyKey: bulkReceiptIdempotencyKey(period.ref, rest.memberId),
+            idempotencyKey: key,
             totalSek: rest.totalSek,
             status: "failed",
             snapshot: null,
@@ -626,11 +638,14 @@ export function BulkReceiptsPage() {
         }
         const target = targets[i];
         if (!target) continue;
+        const key = keys.get(target.memberId);
+        if (!key) throw new Error("Missing receipt attempt key");
 
         const { outcome, unauthorized, freshPreview } = await issueOne(
           target,
           period,
           refreshPreviewForIds.has(target.memberId),
+          key,
           controller.signal,
         );
         if (isUnmounted() || gen !== generationRef.current) return;

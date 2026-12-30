@@ -23,7 +23,6 @@ import {
   classifyCharges,
   formatCurrency,
   indexMemberLedger,
-  memberReceiptedWithinCash,
   reviewStateFromIndex,
   termLabelEnglish,
   withinCashFromIndex,
@@ -381,31 +380,6 @@ export function listItemOf(
   };
 }
 
-/**
- * Over-cash check per member (review of #234, fix 1): the member's ACTIVE receipts must never
- * state more kronor than they paid in cash. `rows` must hold every active receipt of each
- * member it covers, with its entries in `entries`.
- */
-export function cashByMember(
-  rows: readonly Pick<ReceiptRow, "id" | "memberId" | "status">[],
-  entries: ReadonlyMap<string, { ledgerEntryId: string; amountSek: number }[]>,
-  ledger: ReadonlyMap<string, LedgerRow[]>,
-): Map<string, ReceiptedWithinCash> {
-  const activeByMember = new Map<string, { amountSek: number }[]>();
-  for (const row of rows) {
-    if (row.status !== "active") continue;
-    const list = activeByMember.get(row.memberId) ?? [];
-    list.push(...(entries.get(row.id) ?? []));
-    activeByMember.set(row.memberId, list);
-  }
-  return new Map(
-    [...activeByMember].map(([memberId, active]) => [
-      memberId,
-      memberReceiptedWithinCash(ledger.get(memberId) ?? [], active),
-    ]),
-  );
-}
-
 /** Review state of one active receipt plus the member's over-cash result. */
 export interface ReceiptReview {
   state: ReviewState;
@@ -423,7 +397,7 @@ export function combineReview(state: ReviewState, cash: ReceiptedWithinCash): Re
 
 /**
  * Review of each ACTIVE receipt in `rows`, from its member's ledger rows and active entries.
- * Indexes each member's ledger (`assertUniqueRowIds`, `itemize`, `chargeCovers`) once.
+ * Indexes each member's ledger (`assertUniqueRowIds`, `itemizeWithCovers`) once.
  */
 export async function reviewStates(
   rows: readonly Pick<ReceiptRow, "id" | "memberId" | "status" | "reviewAckHash">[],

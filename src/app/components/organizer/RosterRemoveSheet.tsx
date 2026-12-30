@@ -15,7 +15,7 @@ export interface RosterRemoveTarget {
   readonly memberId: string;
   readonly guestId?: string;
   readonly label: string;
-  readonly status: "confirmed" | "requested" | "waitlisted" | "offered";
+  readonly status: "confirmed" | "requested" | "waitlisted" | "offered" | "late_cancelled";
 }
 
 export interface RosterRemoveSheetProps {
@@ -54,8 +54,9 @@ export function RosterRemoveSheet({
   const [nowMs] = useState(() => Date.now());
   const completedOrEnded =
     event.status === "completed" || new Date(event.endsAt).getTime() <= nowMs;
+  const correctionOnly = completedOrEnded || target?.status === "late_cancelled";
   const [reason, setReason] = useState<RosterRemoveReason>(
-    completedOrEnded ? "admin_correction" : "player_cancelled",
+    correctionOnly ? "admin_correction" : "player_cancelled",
   );
   const [note, setNote] = useState("");
   const [previewState, setPreviewState] = useState<{
@@ -122,7 +123,7 @@ export function RosterRemoveSheet({
     previewRosterRemove(event.id, {
       memberId: targetMemberId,
       ...(targetGuestId !== undefined ? { guestId: targetGuestId } : {}),
-      ...(completedOrEnded ? { reason: "admin_correction" as const } : {}),
+      ...(correctionOnly ? { reason: "admin_correction" as const } : {}),
     })
       .then((next) => {
         if (ref.current !== seq) return;
@@ -142,7 +143,7 @@ export function RosterRemoveSheet({
     return () => {
       ref.current++;
     };
-  }, [open, event.id, targetMemberId, targetGuestId, targetKey, completedOrEnded]);
+  }, [open, event.id, targetMemberId, targetGuestId, targetKey, correctionOnly]);
 
   const selectReason = (next: RosterRemoveReason) => {
     if (submitting || next === reason || !targetKey) return;
@@ -245,7 +246,12 @@ export function RosterRemoveSheet({
     </div>
   );
 
-  const title = target?.guestId ? "Remove Guest" : "Remove Member";
+  const title =
+    target?.status === "late_cancelled"
+      ? "Correct Cancellation"
+      : target?.guestId
+        ? "Remove Guest"
+        : "Remove Member";
 
   return (
     <BottomSheet open={open} title={title} onClose={onClose} footer={footer}>
@@ -280,9 +286,11 @@ export function RosterRemoveSheet({
           <>
             {!preview.isSimpleRemoval ? (
               <div className="bcq-roster-choices" role="group" aria-label="Removal Reason">
-                {completedOrEnded || preview.eventStatus === "completed" ? (
+                {correctionOnly || preview.eventStatus === "completed" ? (
                   <p className="bcq-rsvp__hint">
-                    Event has ended. Only Admin Correction is available.
+                    {preview.targetStatus === "late_cancelled"
+                      ? "Use Admin Correction to amend this cancellation without changing the roster."
+                      : "Event has ended. Only Admin Correction is available."}
                   </p>
                 ) : (
                   <>
@@ -329,7 +337,7 @@ export function RosterRemoveSheet({
 
                 {preview.canAdminCorrect ? (
                   <>
-                    {!(completedOrEnded || preview.eventStatus === "completed") ? (
+                    {!(correctionOnly || preview.eventStatus === "completed") ? (
                       <hr className="bcq-roster-divider" />
                     ) : null}
                     <button
@@ -414,7 +422,13 @@ export function RosterRemoveSheet({
                 </div>
                 <div className="bcq-roster-kv__row">
                   <dt>Retained</dt>
-                  <dd>{preview.retainedSek} kr</dd>
+                  <dd>
+                    {preview.targetStatus === "late_cancelled" &&
+                    preview.reviewNeededCount > 0 &&
+                    preview.retainedSek === 0
+                      ? "Pending Review"
+                      : `${String(preview.retainedSek)} kr`}
+                  </dd>
                 </div>
                 <div className="bcq-roster-kv__row">
                   <dt>Capacity</dt>
@@ -438,7 +452,9 @@ export function RosterRemoveSheet({
             {preview.reviewNeededCount > 0 ? (
               <div className="bcq-roster-card bcq-roster-card--amber" role="status">
                 <p className="bcq-roster-card__title">
-                  Partially waived charge requires admin review and will not be auto-reversed.
+                  {preview.targetStatus === "late_cancelled"
+                    ? "The charge needs manual ledger review before any reversal."
+                    : "Partially waived charge requires admin review and will not be auto-reversed."}
                 </p>
               </div>
             ) : null}

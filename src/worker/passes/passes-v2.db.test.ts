@@ -10,6 +10,8 @@ import {
   pass,
   rsvp,
   series,
+  seriesCaptain,
+  seriesInvitedMember,
   term,
 } from "../../../db/schema";
 import { FixedClock } from "../core/clock";
@@ -220,6 +222,59 @@ describe("S14.1 pass coverage boundaries, revoke-preview, overdue close-first re
       .from(notification)
       .where(eq(notification.memberId, buyer.id));
     expect(note?.body.toLowerCase()).toContain("cancel before");
+    expect(note?.body).toContain("2027-03-31 20:00");
+    expect(note?.body).toContain("Stockholm");
+  });
+
+  it("reports accessLostOnRevoke accurately for restricted series passes", async () => {
+    const evs = await seedSeriesWithDates(["2027-04-01", "2027-04-08"]);
+    expect(evs).toHaveLength(2);
+    await t.db.update(series).set({ accessMode: "restricted" }).where(eq(series.id, "ser_1"));
+
+    const uninvited = await makeMember(t.db);
+    const invited = await makeMember(t.db);
+    const captain = await makeMember(t.db);
+    await t.db.insert(seriesInvitedMember).values({ seriesId: "ser_1", memberId: invited.id });
+    await t.db.insert(seriesCaptain).values({ seriesId: "ser_1", memberId: captain.id });
+
+    const g1 = await call(admin, "POST", "/admin/passes", {
+      body: { memberId: uninvited.id, seriesId: "ser_1" },
+    });
+    const g2 = await call(admin, "POST", "/admin/passes", {
+      body: { memberId: invited.id, seriesId: "ser_1" },
+    });
+    const g3 = await call(admin, "POST", "/admin/passes", {
+      body: { memberId: captain.id, seriesId: "ser_1" },
+    });
+    const g4 = await call(admin, "POST", "/admin/passes", {
+      body: { memberId: admin.id, seriesId: "ser_1" },
+    });
+
+    const p1 = await call(
+      admin,
+      "GET",
+      `/admin/passes/${(g1.body?.pass as { id: string }).id}/revoke-preview`,
+    );
+    const p2 = await call(
+      admin,
+      "GET",
+      `/admin/passes/${(g2.body?.pass as { id: string }).id}/revoke-preview`,
+    );
+    const p3 = await call(
+      admin,
+      "GET",
+      `/admin/passes/${(g3.body?.pass as { id: string }).id}/revoke-preview`,
+    );
+    const p4 = await call(
+      admin,
+      "GET",
+      `/admin/passes/${(g4.body?.pass as { id: string }).id}/revoke-preview`,
+    );
+
+    expect(p1.body?.accessLostOnRevoke).toBe(true);
+    expect(p2.body?.accessLostOnRevoke).toBe(false);
+    expect(p3.body?.accessLostOnRevoke).toBe(false);
+    expect(p4.body?.accessLostOnRevoke).toBe(false);
   });
 
   it("Scenario 15: pass revoked while close is overdue resolves close FIRST, never downgrades overdue event to requested, never promises time to cancel after close, and never retro-charges twice", async () => {

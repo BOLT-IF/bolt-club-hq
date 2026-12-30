@@ -270,12 +270,13 @@ adminRoutes.post(
             .where(eq(ledgerEntry.id, entryId));
           if (!peek) return c.json({ error: "entry_not_found" }, 404);
 
-          // Lock order: member -> ledger_entry (matches balance waiver, pass revoke, and receipts).
+          // Serialize balance decisions without blocking the foreign-key check of a system
+          // reversal that already holds the original ledger row.
           const [owner] = await tx
             .select({ id: member.id })
             .from(member)
             .where(eq(member.id, peek.memberId))
-            .for("update");
+            .for("no key update");
           if (!owner) return c.json({ error: "member_not_found" }, 404);
 
           const [entry] = await tx

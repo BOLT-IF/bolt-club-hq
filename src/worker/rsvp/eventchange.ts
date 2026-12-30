@@ -3,7 +3,7 @@ import { Hono, type Context } from "hono";
 import { alias } from "drizzle-orm/pg-core";
 
 import { event, guest, ledgerEntry, rsvp, series, type AdhocFeeMode } from "../../../db/schema";
-import { waiverCoverSek } from "../../domain/ledger";
+import { LedgerError, waiverCoverSek } from "../../domain/ledger";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
@@ -60,7 +60,7 @@ async function reverseIfNotPartiallyWaived(
   eventId: string,
   keyPrefix: string,
   actorId?: string,
-): Promise<"reversed" | "review_needed"> {
+): Promise<"reversed" | "review_needed" | "already_reversed"> {
   let itemized = itemizedCache.get(row.memberId);
   if (!itemized) {
     itemized = await ledger.itemize(row.memberId);
@@ -92,13 +92,20 @@ async function reverseIfNotPartiallyWaived(
     );
     return "review_needed";
   }
-  await ledger.reverse({
-    entryId: row.id,
-    idempotencyKey: `${keyPrefix}:${row.id}`,
-  });
-  // The reversal shifts FIFO payment/waiver cover onto later charges, so a cached
-  // itemization is stale: the next charge for this member must be re-evaluated.
-  itemizedCache.delete(row.memberId);
+  try {
+    await ledger.reverse({
+      entryId: row.id,
+      idempotencyKey: `${keyPrefix}:${row.id}`,
+    });
+  } catch (error) {
+    if (error instanceof LedgerError && error.code === "already_reversed") {
+      return "already_reversed";
+    }
+    throw error;
+  } finally {
+    // Either reversal can shift FIFO credit onto later charges.
+    itemizedCache.delete(row.memberId);
+  }
   return "reversed";
 }
 
@@ -379,7 +386,11 @@ export async function cancelEvent(
         .where(eq(series.id, peek.seriesId))
         .for("update");
     }
-    const [e] = await tx.select().from(event).where(eq(event.id, input.eventId)).for("update");
+    const [e] = await tx
+      .select()
+      .from(event)
+      .where(eq(event.id, input.eventId))
+      .for("no key update");
     if (!e || e.seriesId !== peek.seriesId) return { ok: false, error: "not_found" };
     if (!(await canManageEventInTx(tx, input.actor, e))) return { ok: false, error: "forbidden" };
     if (e.status === "cancelled") return { ok: false, error: "event_cancelled" };
@@ -459,7 +470,7 @@ export async function cancelEvent(
       if (outcome === "reversed") {
         reversedCount += 1;
         reversedMembers.add(row.memberId);
-      } else {
+      } else if (outcome === "review_needed") {
         reviewNeededCount += 1;
         reviewMembers.add(row.memberId);
       }

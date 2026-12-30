@@ -24,7 +24,11 @@ import { createEvent } from "../events/model";
 import { createLedgerService } from "../ledger/service";
 import { requestIdMiddleware } from "../ops/logging";
 import termsRoutes from "../terms/routes";
-import { createTestDatabase, type TestDatabase } from "../test-support/database";
+import {
+  createTestDatabase,
+  waitForBlockedTransaction,
+  type TestDatabase,
+} from "../test-support/database";
 import { makeMember } from "../test-support/factories";
 import { FakePrepaid, FakePublishOg } from "../test-support/fakes";
 import type { AppEnv } from "../types";
@@ -177,6 +181,54 @@ describe("S14.1 commitment-safe edits (event + recurrence) & partially waived re
     );
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: "invalid_body" });
+  });
+
+  it("cancels the event when another admin wins the race to reverse its charge", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const payer = await makeMember(t.db);
+    const ev = await seedSeriesAndEvent(admin.id);
+    const ledger = createLedgerService({ db: t.db, clock });
+    const { entryId } = await ledger.charge({
+      memberId: payer.id,
+      eventId: ev.id,
+      amountSek: 100,
+      reason: "adhoc",
+      idempotencyKey: "event-race-charge",
+    });
+    const requests: Promise<Response>[] = [];
+
+    const [manual] = await Promise.allSettled([
+      t.db.transaction(async (tx) => {
+        await tx
+          .select({ id: ledgerEntry.id })
+          .from(ledgerEntry)
+          .where(eq(ledgerEntry.id, entryId))
+          .for("update");
+        requests.push(send("POST", `/events/${ev.id}/cancel`, admin.clerkUserId));
+        await waitForBlockedTransaction(tx);
+        return createLedgerService({ db: tx, clock }).reverse({
+          entryId,
+          actor: { ...admin, seriesIds: [] },
+          note: "Manual correction",
+          idempotencyKey: "event-race-manual",
+        });
+      }),
+    ]);
+    const [cancel] = await Promise.all(requests);
+
+    expect(manual).toMatchObject({ status: "fulfilled", value: { created: true } });
+    expect(cancel?.status).toBe(200);
+    const [updated] = await t.db
+      .select({ status: event.status })
+      .from(event)
+      .where(eq(event.id, ev.id));
+    expect(updated?.status).toBe("cancelled");
+    const reversals = await t.db
+      .select()
+      .from(ledgerEntry)
+      .where(eq(ledgerEntry.reversesEntryId, entryId));
+    expect(reversals).toHaveLength(1);
+    expect(await ledger.balance(payer.id)).toBe(0);
   });
 
   it("rechecks waiver allocation after reversing another charge for the same payer", async () => {

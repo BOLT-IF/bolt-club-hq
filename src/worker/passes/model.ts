@@ -810,10 +810,14 @@ async function lockRevocablePass(
   input: { seriesId: string; passId: string },
 ) {
   const [s] = await tx.select().from(series).where(eq(series.id, input.seriesId)).for("update");
-  const [p] = await tx.select().from(pass).where(eq(pass.id, input.passId)).for("update");
+  const [p] = await tx.select().from(pass).where(eq(pass.id, input.passId)).for("no key update");
   if (!p || !s) return fail(404, "pass_not_found");
   if (p.status === "revoked") return fail(409, "pass_already_revoked");
-  await tx.select({ id: member.id }).from(member).where(eq(member.id, p.memberId)).for("update");
+  await tx
+    .select({ id: member.id })
+    .from(member)
+    .where(eq(member.id, p.memberId))
+    .for("no key update");
 
   const ledger = createLedgerService({ db: tx, clock });
   const itemized = await ledger.itemize(p.memberId);

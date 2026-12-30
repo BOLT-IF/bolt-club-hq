@@ -104,6 +104,7 @@ function AppRootSession({
   readonly viewerLoaded: boolean;
 }) {
   const path = useCurrentPath();
+  const [reconnections, setReconnections] = useState(0);
   const [inboxUnread, setInboxUnread] = useState(0);
   const [viewer, setViewer] = useState<{
     isAdmin: boolean;
@@ -118,6 +119,12 @@ function AppRootSession({
   });
   const Page = resolveRoute(path)?.route.component;
   const { isSignedIn } = viewer;
+
+  useEffect(() => {
+    const refresh = () => setReconnections((count) => count + 1);
+    window.addEventListener("online", refresh);
+    return () => window.removeEventListener("online", refresh);
+  }, []);
 
   useEffect(() => {
     if (!canLoadViewer) return;
@@ -146,7 +153,7 @@ function AppRootSession({
     return () => {
       controller.abort();
     };
-  }, [canLoadViewer]);
+  }, [canLoadViewer, path, reconnections]);
 
   useEffect(() => {
     if (isSignedIn && peekJoinRsvpIntent()) {
@@ -157,17 +164,21 @@ function AppRootSession({
   useEffect(() => {
     if (!isSignedIn || flags.inbox !== true) return;
     const controller = new AbortController();
-    const unsubscribe = subscribeInboxUnread(setInboxUnread);
+    let updatedByInbox = false;
+    const unsubscribe = subscribeInboxUnread((count) => {
+      updatedByInbox = true;
+      setInboxUnread(count);
+    });
     fetchNotifications(controller.signal, { redirectOnUnauthorized: false })
       .then((page) => {
-        if (!controller.signal.aborted) setInboxUnread(page.unreadCount);
+        if (!controller.signal.aborted && !updatedByInbox) setInboxUnread(page.unreadCount);
       })
       .catch(() => undefined);
     return () => {
       controller.abort();
       unsubscribe();
     };
-  }, [flags.inbox, isSignedIn]);
+  }, [flags.inbox, isSignedIn, path, reconnections]);
 
   const badges =
     isSignedIn && flags.inbox === true && inboxUnread > 0 ? { inbox: inboxUnread } : {};

@@ -1,7 +1,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 
-import { event, guest, member, rsvp, series } from "../../../db/schema";
+import { guest, member, rsvp } from "../../../db/schema";
 import type { Roster } from "../../domain/allocation";
 import { readOptionalJson } from "../core/body";
 import type { Clock } from "../core/clock";
@@ -62,18 +62,7 @@ export interface StoredBookingSnapshot {
   readonly chargedSek?: number;
 }
 
-// Pass issuance, revocation, and captain changes lock the series for update. Share that
-// lock before taking the event lock so coverage and captaincy stay consistent in tx.
-export async function lockBookingEvent(tx: Tx, eventId: string) {
-  await tx
-    .select({ id: series.id })
-    .from(series)
-    .innerJoin(event, eq(event.seriesId, series.id))
-    .where(eq(event.id, eventId))
-    .for("share", { of: series });
-  const [locked] = await tx.select().from(event).where(eq(event.id, eventId)).for("update");
-  return locked;
-}
+export { lockBookingEvent } from "./model";
 
 export async function canBookSeat(tx: Tx, e: EventRow, memberId: string) {
   const [actor] = await tx

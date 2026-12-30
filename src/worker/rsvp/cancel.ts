@@ -1,6 +1,7 @@
 import { and, eq, gt, inArray, isNull, ne } from "drizzle-orm";
 
 import { event, guest, rsvp } from "../../../db/schema";
+import { lockMatchingDeactivation } from "../members/deactivation";
 import type { RsvpCancelPort } from "../members/rsvp-cancel";
 import { isInMaterialChangeWindow, reverseMemberEventCharges } from "./eventchange";
 import { recordLateCancellationCharge } from "./late-cancellation";
@@ -30,6 +31,7 @@ export const realRsvpCancel: RsvpCancelPort = {
         eventId,
         memberId: input.memberId,
         enforceAccess: false,
+        ...(input.requireDeactivation ? { deactivatedAt: input.at } : {}),
       });
     }
 
@@ -57,6 +59,12 @@ export const realRsvpCancel: RsvpCancelPort = {
       await input.db.transaction(async (tx) => {
         const e = await lockBookingEvent(tx, eventId);
         if (!e || e.status === "cancelled" || e.startsAt <= input.at) return;
+        if (
+          input.requireDeactivation &&
+          !(await lockMatchingDeactivation(tx, input.memberId, input.at))
+        ) {
+          return;
+        }
 
         const activeIndep = await tx
           .select()

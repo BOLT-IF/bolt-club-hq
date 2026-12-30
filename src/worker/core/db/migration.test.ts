@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { sql } from "drizzle-orm";
+import { getTableConfig } from "drizzle-orm/pg-core";
+
+import snapshot from "../../../../db/migrations/meta/0019_snapshot.json";
+import { bookingAction, guest, rsvp, seriesInvitedMember } from "../../../../db/schema";
 
 import { createTestDatabase, migrationFiles, type TestDatabase } from "../../test-support/database";
 
@@ -52,6 +56,27 @@ describe("migrations", () => {
     const names = rows.rows.map((row) => row.table_name);
     for (const table of PLAN_TABLES) {
       expect(names, `missing table ${table}`).toContain(table);
+    }
+  });
+
+  it("matches the foreign-key names in the backfilled snapshots to the deployed schema", async () => {
+    const rows = await t.db.execute<{ table_name: string; constraint_name: string }>(sql`
+      select table_name, constraint_name from information_schema.table_constraints
+      where constraint_schema = 'public' and constraint_type = 'FOREIGN KEY'
+        and table_name in ('booking_action', 'guest', 'rsvp', 'series_invited_member')
+    `);
+    for (const table of [bookingAction, guest, rsvp, seriesInvitedMember]) {
+      const config = getTableConfig(table);
+      const metadata =
+        snapshot.tables[
+          `public.${config.name as "booking_action" | "guest" | "rsvp" | "series_invited_member"}`
+        ];
+      const actual = rows.rows
+        .filter((row) => row.table_name === config.name)
+        .map((row) => row.constraint_name)
+        .sort();
+      expect(Object.keys(metadata.foreignKeys).sort(), config.name).toEqual(actual);
+      expect(config.foreignKeys.map((fk) => fk.getName()).sort(), config.name).toEqual(actual);
     }
   });
 

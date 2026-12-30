@@ -87,8 +87,8 @@
         }
       },
       "foreignKeys": {
-        "booking_action_actor_id_member_id_fk": {
-          "name": "booking_action_actor_id_member_id_fk",
+        "booking_action_actor_id_fkey": {
+          "name": "booking_action_actor_id_fkey",
           "tableFrom": "booking_action",
           "tableTo": "member",
           "columnsFrom": ["actor_id"],
@@ -96,8 +96,8 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
-        "booking_action_event_id_event_id_fk": {
-          "name": "booking_action_event_id_event_id_fk",
+        "booking_action_event_id_fkey": {
+          "name": "booking_action_event_id_fkey",
           "tableFrom": "booking_action",
           "tableTo": "event",
           "columnsFrom": ["event_id"],
@@ -588,8 +588,8 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
-        "guest_active_charge_entry_id_ledger_entry_id_fk": {
-          "name": "guest_active_charge_entry_id_ledger_entry_id_fk",
+        "guest_active_charge_entry_id_fkey": {
+          "name": "guest_active_charge_entry_id_fkey",
           "tableFrom": "guest",
           "tableTo": "ledger_entry",
           "columnsFrom": ["active_charge_entry_id"],
@@ -844,8 +844,8 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
-        "rsvp_active_charge_entry_id_ledger_entry_id_fk": {
-          "name": "rsvp_active_charge_entry_id_ledger_entry_id_fk",
+        "rsvp_active_charge_entry_id_fkey": {
+          "name": "rsvp_active_charge_entry_id_fkey",
           "tableFrom": "rsvp",
           "tableTo": "ledger_entry",
           "columnsFrom": ["active_charge_entry_id"],
@@ -1172,8 +1172,8 @@
         }
       },
       "foreignKeys": {
-        "series_invited_member_series_id_series_id_fk": {
-          "name": "series_invited_member_series_id_series_id_fk",
+        "series_invited_member_series_id_fkey": {
+          "name": "series_invited_member_series_id_fkey",
           "tableFrom": "series_invited_member",
           "tableTo": "series",
           "columnsFrom": ["series_id"],
@@ -1181,8 +1181,8 @@
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "series_invited_member_member_id_member_id_fk": {
-          "name": "series_invited_member_member_id_member_id_fk",
+        "series_invited_member_member_id_fkey": {
+          "name": "series_invited_member_member_id_fkey",
           "tableFrom": "series_invited_member",
           "tableTo": "member",
           "columnsFrom": ["member_id"],
@@ -1190,8 +1190,8 @@
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "series_invited_member_invited_by_member_id_fk": {
-          "name": "series_invited_member_invited_by_member_id_fk",
+        "series_invited_member_invited_by_fkey": {
+          "name": "series_invited_member_invited_by_fkey",
           "tableFrom": "series_invited_member",
           "tableTo": "member",
           "columnsFrom": ["invited_by"],

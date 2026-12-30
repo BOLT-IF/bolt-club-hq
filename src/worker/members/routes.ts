@@ -271,24 +271,15 @@ routes.patch("/members/:id/status", context, requireGuard("admin"), async (c) =>
   });
 
   if (result.ok && cancel.at) {
-    // Runs on the pool, one short transaction per event (inside the RSVP cancel port): holding
-    // `member FOR UPDATE` across several events' `series`/`event` locks could deadlock with a
-    // concurrent exit that visits the same events in another order.
-    // shortcut: a reactivation landing between the status commit and this call is not re-checked,
-    // so its future RSVPs would be cancelled; admins re-RSVP, and exit/reactivate is rare.
-    const [current] = await c.var.db
-      .select({ status: member.status })
-      .from(member)
-      .where(eq(member.id, id));
-    if (current?.status === "inactive") {
-      await getRsvpCancel().cancelFutureRsvps({
-        db: c.var.db,
-        clock: c.var.clock,
-        memberId: id,
-        at: cancel.at,
-        idempotencyKey: `member-deactivate:${id}:${cancel.at.toISOString()}`,
-      });
-    }
+    // Each event transaction takes the event lock before checking the inactive period.
+    await getRsvpCancel().cancelFutureRsvps({
+      db: c.var.db,
+      clock: c.var.clock,
+      memberId: id,
+      at: cancel.at,
+      idempotencyKey: `member-deactivate:${id}:${cancel.at.toISOString()}`,
+      requireDeactivation: true,
+    });
   }
   return result;
 });

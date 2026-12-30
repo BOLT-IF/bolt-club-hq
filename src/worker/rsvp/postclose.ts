@@ -13,6 +13,7 @@ import { canAccessEvent, canMemberAccessEvent } from "../events/audience";
 import { isEventInDraftTerm } from "../events/model";
 import { rsvpTier } from "../events/oneoff-rules";
 import { createLedgerService } from "../ledger/service";
+import { lockMatchingDeactivation } from "../members/deactivation";
 import { createNotifyPort } from "../notifications/notify";
 import type { AppEnv } from "../types";
 import { readOptionalJson } from "../core/body";
@@ -670,6 +671,7 @@ export async function lateCancelRsvp(
     expectedReversalSek?: number;
     bookingAction?: BookingActionKey;
     enforceAccess?: boolean;
+    deactivatedAt?: Date;
   },
 ): Promise<PostCloseResult> {
   if (input.enforceAccess !== false) {
@@ -685,6 +687,12 @@ export async function lateCancelRsvp(
   return db.transaction(async (tx) => {
     const e = await lockBookingEvent(tx, input.eventId);
     if (!e) return { ok: false, error: "not_found" } as const;
+    if (
+      input.deactivatedAt &&
+      !(await lockMatchingDeactivation(tx, input.memberId, input.deactivatedAt))
+    ) {
+      return { ok: false, error: "no_active_rsvp" } as const;
+    }
     const isV2 = resolveEventBookingPolicy(e) === "v2";
     if (isV2) {
       const replayed = await replayBookingAction(tx, input.bookingAction);

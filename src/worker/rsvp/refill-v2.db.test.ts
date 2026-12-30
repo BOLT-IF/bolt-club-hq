@@ -713,6 +713,71 @@ describe("S14.1 v2 financial lifecycle: cancellations, replacements, re-entry", 
     expect(notifs.some((n) => n.title === "Spot refilled")).toBe(true);
   });
 
+  it("clears the remaining fee when a grandfathered late cancellation with a partial waiver is refilled", async () => {
+    const admin = await makeMember(t.db, { role: "admin" });
+    const first = await makeMember(t.db);
+    const replacement = await makeMember(t.db);
+    const ev = await seedSeriesEvent(admin.id, {
+      capacity: 1,
+      adhocFee: 85,
+      bookingPolicy: "legacy",
+    });
+
+    expect(
+      (await send("PUT", `/events/${ev.id}/rsvp`, first.clerkUserId, { body: { guests: [] } }))
+        .status,
+    ).toBe(200);
+    clock.set(at(25));
+    expect(await closeEvent(t.db, clock, ev.id)).toBe(true);
+    clock.set(at(26));
+    expect(
+      (await send("POST", `/events/${ev.id}/rsvp/late-cancel`, first.clerkUserId, { body: {} }))
+        .status,
+    ).toBe(200);
+
+    const ledger = createLedgerService({ db: t.db, clock });
+    await ledger.adjust({
+      memberId: first.id,
+      amountSek: -30,
+      reason: "waiver",
+      note: "Partial waiver",
+      actor: { ...admin, seriesIds: [] },
+      idempotencyKey: "refill-review-waiver",
+    });
+    expect(await ledger.balance(first.id)).toBe(55);
+    clock.set(at(27));
+    expect(
+      (
+        await send("PUT", `/events/${ev.id}/rsvp/late`, replacement.clerkUserId, {
+          body: { guests: [] },
+        })
+      ).status,
+    ).toBe(200);
+
+    const [original] = await t.db
+      .select({ refilled: rsvp.refilled })
+      .from(rsvp)
+      .where(and(eq(rsvp.eventId, ev.id), eq(rsvp.memberId, first.id)));
+    expect(original?.refilled).toBe(true);
+    expect(await ledger.balance(first.id)).toBe(0);
+    const [reversal] = await t.db
+      .select()
+      .from(ledgerEntry)
+      .where(
+        and(
+          eq(ledgerEntry.eventId, ev.id),
+          eq(ledgerEntry.memberId, first.id),
+          eq(ledgerEntry.kind, "reversal"),
+        ),
+      );
+    expect(reversal?.amountSek).toBe(-55);
+    const [notice] = await t.db
+      .select()
+      .from(notification)
+      .where(and(eq(notification.memberId, first.id), eq(notification.title, "Spot refilled")));
+    expect(notice?.body).toContain("55 kr");
+  });
+
   it("Paid fixed-price v2 club one-off created inside the former 180-min promotion cutoff is immediately usable via putLateRsvp", async () => {
     const admin = await makeMember(t.db, { role: "admin" });
     const player = await makeMember(t.db);

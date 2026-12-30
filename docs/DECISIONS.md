@@ -4,6 +4,11 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2026-12-30: Audit review follow-up
+
+- The expected roster size is up to 40 players. Export the complete roster in a generator link when it fits the import contract. If it exceeds either limit, offer the complete copy list and explain why the link is unavailable.
+- A refilled legacy seat reverses the part of its fee that a balance waiver did not already forgive. Deactivation checks the matching inactive period under lock when each event is updated so old cleanup cannot cancel a reactivated member's bookings.
+
 ## 2026-12-30: Late cancellation correction and bulk receipt retries
 
 - Admin correction can amend a late-cancelled seat without changing capacity or reissuing offers. Reverse an eligible charge only when the cancellation recorded its original entry. For older or unverified entries, correct the history and flag the charge for manual ledger review, as confirmed by Ashok. Clear the first late cancellation timestamp only when it belongs to the corrected cancellation.

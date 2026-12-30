@@ -62,7 +62,7 @@ export function buildRosterImportPayload(
   event: RosterEventInput,
   players: readonly RosterPlayerInput[],
 ): RosterImportV1Payload {
-  const sorted = [...players].sort(comparePlayers).slice(0, MAX_ROSTER_PLAYERS);
+  const sorted = [...players].sort(comparePlayers);
   const format = event.format?.trim().slice(0, MAX_FIELD_LEN);
 
   return {
@@ -102,26 +102,9 @@ function fromBase64Url(encoded: string): Uint8Array {
   return bytes;
 }
 
-/** Encodes a `roster-import/v1` payload as unpadded base64url UTF-8 JSON (capped at 8,192 chars). */
+/** Encodes a `roster-import/v1` payload as unpadded base64url UTF-8 JSON. */
 export function encodeRosterImportPayload(payload: RosterImportV1Payload): string {
-  const encoded = toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
-  if (encoded.length <= MAX_ROSTER_FRAGMENT_LEN) return encoded;
-  // Trim trailing lowest-priority players so the fragment stays within contract bounds.
-  let lo = 0;
-  let hi = payload.players.length;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    const candidate = toBase64Url(
-      new TextEncoder().encode(
-        JSON.stringify({ ...payload, players: payload.players.slice(0, mid) }),
-      ),
-    );
-    if (candidate.length <= MAX_ROSTER_FRAGMENT_LEN) lo = mid;
-    else hi = mid - 1;
-  }
-  return toBase64Url(
-    new TextEncoder().encode(JSON.stringify({ ...payload, players: payload.players.slice(0, lo) })),
-  );
+  return toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
 }
 
 /** Decodes a `roster-import/v1` base64url fragment back into its JSON payload. */
@@ -130,15 +113,18 @@ export function decodeRosterImportFragment(fragment: string): RosterImportV1Payl
   return JSON.parse(json) as RosterImportV1Payload;
 }
 
-/** Builds `{ROSTER_APP_URL}/planner#import=<base64url(JSON)>` from confirmed players. */
+/** Builds a link for the complete roster. Oversized rosters use the plain-text fallback. */
 export function buildRosterImportUrl(
   rosterAppUrl: string,
   event: RosterEventInput,
   players: readonly RosterPlayerInput[],
-): string {
-  const base = rosterAppUrl.replace(/\/+$/, "");
+): string | null {
+  if (players.length > MAX_ROSTER_PLAYERS) return null;
   const payload = buildRosterImportPayload(event, players);
-  return `${base}/planner#import=${encodeRosterImportPayload(payload)}`;
+  const fragment = encodeRosterImportPayload(payload);
+  if (fragment.length > MAX_ROSTER_FRAGMENT_LEN) return null;
+  const base = rosterAppUrl.replace(/\/+$/, "");
+  return `${base}/planner#import=${fragment}`;
 }
 
 /** Plain-text fallback: one player name per line in roster order. */

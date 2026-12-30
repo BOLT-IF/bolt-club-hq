@@ -5,7 +5,11 @@ import { auditLog, ledgerEntry, paymentClaim } from "../../../db/schema";
 import { FixedClock } from "../core/clock";
 import { configureRequestDeps } from "../core/context";
 import { TEST_IDENTITY_HEADER } from "../core/test-identity";
-import { createTestDatabase, type TestDatabase } from "../test-support/database";
+import {
+  createTestDatabase,
+  waitForBlockedTransaction,
+  type TestDatabase,
+} from "../test-support/database";
 import { makeMember } from "../test-support/factories";
 import adminRoutes from "./admin-routes";
 import routes from "./routes";
@@ -491,6 +495,52 @@ describe("admin money routes", () => {
       );
       expect(ok.status).toBe(201);
       expect(await ok.json<WriteBody>()).toMatchObject({ balanceSek: 0 });
+    });
+
+    it("lets a system reversal finish while an admin adjustment waits for the same charge", async () => {
+      const admin = await makeMember(t.db, { role: "admin" });
+      const payer = await makeMember(t.db);
+      const ledger = createLedgerService({ db: t.db, clock });
+      const { entryId } = await ledger.charge({
+        memberId: payer.id,
+        amountSek: 100,
+        reason: "adhoc",
+        idempotencyKey: "charge-to-reverse",
+      });
+      const requests: PromiseLike<Response>[] = [];
+
+      const [system] = await Promise.allSettled([
+        t.db.transaction(async (tx) => {
+          await tx
+            .select({ id: ledgerEntry.id })
+            .from(ledgerEntry)
+            .where(eq(ledgerEntry.id, entryId))
+            .for("update");
+          requests.push(
+            post(
+              "/admin/adjustments",
+              {
+                type: "reversal",
+                entryId,
+                note: "Manual correction",
+              },
+              admin.clerkUserId,
+              "manual-reversal",
+            ),
+          );
+          await waitForBlockedTransaction(tx);
+          return createLedgerService({ db: tx, clock }).reverse({
+            entryId,
+            idempotencyKey: "system-reversal",
+          });
+        }),
+      ]);
+      const [manual] = await Promise.all(requests);
+
+      expect(system).toMatchObject({ status: "fulfilled", value: { created: true } });
+      expect(manual?.status).toBe(409);
+      expect(await manual?.json()).toMatchObject({ error: "already_reversed" });
+      expect(await ledger.balance(payer.id)).toBe(0);
     });
 
     it("serialises concurrent balance waivers and entry waivers under the member lock", async () => {

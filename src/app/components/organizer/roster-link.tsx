@@ -99,6 +99,11 @@ export function RosterLinkPanel({ event, viewer }: SlotProps) {
             ? `${String(data.players.length)} confirmed ${data.players.length === 1 ? "player" : "players"} so far (RSVP is still open).`
             : `${String(data.players.length)} confirmed ${data.players.length === 1 ? "player" : "players"} ready for draw.`}
       </p>
+      {data.rosterAppUrl && !data.url && data.players.length > 0 ? (
+        <p className="bcq-roster-link__note">
+          This roster is too large for a generator link. Copy the full list to import it.
+        </p>
+      ) : null}
       <div className="bcq-roster-link__actions">
         {data.url && data.players.length > 0 ? (
           <a

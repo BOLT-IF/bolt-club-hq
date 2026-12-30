@@ -101,6 +101,31 @@ describe("RosterLinkPanel (S8.3)", () => {
     expect(screen.queryByRole("button", { name: /Open in roster generator/i })).toBeNull();
   });
 
+  it("explains an oversized roster and offers Copy List", async () => {
+    configureApiClient({
+      fetch: () =>
+        Promise.resolve(
+          Response.json({
+            rosterAppUrl: "https://roster.example.se",
+            url: null,
+            textList: "Alice\nBob",
+            players: [
+              { name: "Alice", short: "Alice", guest: false },
+              { name: "Bob", short: "Bob", guest: true },
+            ],
+          }),
+        ),
+    });
+
+    render(<RosterLinkPanel event={closedEvent} viewer={managerViewer} />);
+
+    expect(await screen.findByText(/too large for a generator link/i)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /Open in roster generator/i })).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Copy list/i }).disabled).toBe(
+      false,
+    );
+  });
+
   it("shows Open in roster generator when rosterAppUrl is set", async () => {
     const deepLink = "https://roster.example.se/planner#import=abc123";
     configureApiClient({

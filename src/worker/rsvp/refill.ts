@@ -272,6 +272,11 @@ export async function afterSeatsFilled(
       await tx.update(guest).set({ refilled: true }).where(eq(guest.id, target.id));
     }
 
+    await tx
+      .select({ id: member.id })
+      .from(member)
+      .where(eq(member.id, target.memberId))
+      .for("no key update");
     const unreversedCharge = await findUnreversedCharge(
       tx,
       e.id,
@@ -279,25 +284,20 @@ export async function afterSeatsFilled(
       target.kind === "guest" ? target.id : null,
     );
 
-    let reversed = false;
+    let reversedSek = 0;
     if (unreversedCharge) {
-      await tx
-        .select({ id: member.id })
-        .from(member)
-        .where(eq(member.id, target.memberId))
-        .for("update");
       const itemized = await ledger.itemize(target.memberId);
-      if (
-        waiverCoverSek(
-          itemized.items.map((item) => item.entry),
-          unreversedCharge.id,
-        ) === 0
-      ) {
+      const forgivenSek = waiverCoverSek(
+        itemized.items.map((item) => item.entry),
+        unreversedCharge.id,
+      );
+      reversedSek = unreversedCharge.amountSek - forgivenSek;
+      if (reversedSek > 0) {
         await ledger.reverse({
           entryId: unreversedCharge.id,
           idempotencyKey: `refill:${unreversedCharge.id}`,
+          ...(forgivenSek > 0 ? { amountSek: reversedSek } : {}),
         });
-        reversed = true;
       }
     }
 
@@ -306,9 +306,11 @@ export async function afterSeatsFilled(
       category: "rsvp_status",
       title: "Spot refilled",
       body:
-        reversed && unreversedCharge
-          ? `Your cancelled spot for ${e.title} was refilled and your ${String(unreversedCharge.amountSek)} kr charge was reversed.`
-          : `Your cancelled spot for ${e.title} was refilled.`,
+        reversedSek === 0
+          ? `Your cancelled spot for ${e.title} was refilled.`
+          : reversedSek === unreversedCharge?.amountSek
+            ? `Your cancelled spot for ${e.title} was refilled and your ${String(reversedSek)} kr charge was reversed.`
+            : `Your cancelled spot for ${e.title} was refilled and ${String(reversedSek)} kr was reversed on your balance.`,
       link: `/events/${e.shareSlug}`,
       idempotencyKey: `refill-notify:${e.id}:${target.kind}:${target.id}:${String(now.getTime())}`,
     });

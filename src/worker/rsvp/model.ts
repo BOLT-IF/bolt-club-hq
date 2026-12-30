@@ -1,7 +1,7 @@
 import type { RsvpStatus } from "../../domain/rsvp-status";
 import { and, asc, eq, inArray, ne } from "drizzle-orm";
 
-import { event, guest, member, rsvp } from "../../../db/schema";
+import { event, guest, member, rsvp, series } from "../../../db/schema";
 import { fillFromWaitlist, type Candidate } from "../../domain/allocation";
 import type { Clock } from "../core/clock";
 import type { Db, Tx } from "../core/db/client";
@@ -9,6 +9,7 @@ import { publishEvent } from "../core/events";
 import type { PrepaidPort } from "../core/ports";
 import { canMemberAccessEvent } from "../events/audience";
 import { rsvpTier } from "../events/oneoff-rules";
+import { lockMatchingDeactivation } from "../members/deactivation";
 import { ACTIVE_STATUSES } from "./roster";
 
 export type EventRow = typeof event.$inferSelect;
@@ -95,8 +96,21 @@ export function toRsvpView(
 const toView = toRsvpView;
 
 async function lockEvent(tx: Tx, eventId: string): Promise<EventRow | undefined> {
-  const [row] = await tx.select().from(event).where(eq(event.id, eventId)).for("update");
+  const [row] = await tx.select().from(event).where(eq(event.id, eventId)).for("no key update");
   return row;
+}
+
+// Pass issuance, revocation, and captain changes lock the series for update. Share that
+// lock before the event lock so coverage and captaincy stay consistent. The event lock
+// still allows a ledger entry to reference the event through its foreign key.
+export async function lockBookingEvent(tx: Tx, eventId: string) {
+  await tx
+    .select({ id: series.id })
+    .from(series)
+    .innerJoin(event, eq(event.seriesId, series.id))
+    .where(eq(event.id, eventId))
+    .for("share", { of: series });
+  return lockEvent(tx, eventId);
 }
 
 async function findRsvp(db: Db | Tx, eventId: string, memberId: string) {
@@ -468,7 +482,7 @@ export async function declineRsvp(
 export async function cancelMemberRsvps(
   db: Db | Tx,
   clock: Clock,
-  input: { memberId: string; at: Date; idempotencyKey: string },
+  input: { memberId: string; at: Date; idempotencyKey: string; requireDeactivation?: true },
 ): Promise<void> {
   const rows = await db
     .select({ eventId: rsvp.eventId })
@@ -481,8 +495,14 @@ export async function cancelMemberRsvps(
     );
   for (const { eventId } of rows) {
     await db.transaction(async (tx) => {
-      const e = await lockEvent(tx, eventId);
+      const e = await lockBookingEvent(tx, eventId);
       if (!e || !isRsvpOpen(e, input.at)) return;
+      if (
+        input.requireDeactivation &&
+        !(await lockMatchingDeactivation(tx, input.memberId, input.at))
+      ) {
+        return;
+      }
       const row = await findRsvp(tx, eventId, input.memberId);
       if (row && isActive(row.status)) await cancelLocked(tx, clock, e, row, "member_exit");
     });

@@ -15,6 +15,7 @@
  * 409 `idempotency_key_payload_mismatch` and must never run the handler or replay the first
  * response. Exactly one of two concurrent different-body requests may run.
  */
+import { createHash } from "node:crypto";
 import { and, asc, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -432,13 +433,16 @@ describe("I2 race probes", () => {
         idempotencyKey: `r2b-owe-${String(i)}`,
       });
       const key = `r2b-claim-${String(i)}`;
-      const claimId = `clm_${m.id}_${key}`;
+      // Predict the durable ID before the submit response so confirmation can still race it.
+      const digest = createHash("sha256").update(JSON.stringify([m.id, key])).digest("hex");
+      const claimId = `clm_${digest.slice(0, 24)}`;
       const [ja, jb] = JITTER[i % JITTER.length]!;
       const [filed, confirmed] = await Promise.all([
         after(ja, () => fileClaim(m, FEE, key)),
         after(jb, () => confirmClaim(admin, claimId)),
       ]);
       expect(filed.status).toBe(201);
+      expect(filed.body.id).toBe(claimId);
       expect([200, 404], JSON.stringify(confirmed)).toContain(confirmed.status);
       let retried = "-";
       if (confirmed.status === 404) {

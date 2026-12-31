@@ -220,6 +220,14 @@ describe("SchedulePage", () => {
     expect(await screen.findByText(/1 event created/i)).toBeTruthy();
   });
 
+  it("excludes skipped dates from the occurrence count and keeps their switches visible", async () => {
+    stub({ "GET /series/s1/occurrences": listing() });
+    renderPage();
+    expect(await screen.findByRole("heading", { name: "Occurrences (2)" })).toBeTruthy();
+    expect(screen.getByText("Skipped")).toBeTruthy();
+    expect(screen.getByRole("switch", { name: /Skip .*4 Apr/ })).toHaveProperty("checked", true);
+  });
+
   it("saves skip-dates from the switches", async () => {
     stub({
       "GET /series/s1/occurrences": listing(),

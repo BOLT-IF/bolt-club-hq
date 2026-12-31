@@ -52,6 +52,15 @@ describe("club-fee domain helpers", () => {
     ).toEqual({ season: "spring", clubYear: 2025 });
   });
 
+  it.each(["spring", null] as const)(
+    "uses the preceding Fall year for a Spring term stored under its calendar year (%s)",
+    (season) => {
+      expect(
+        resolveTermMembershipPeriod({ startsOn: "2027-01-11", season, clubYear: 2027 }),
+      ).toEqual({ season: "spring", clubYear: 2026 });
+    },
+  );
+
   it("formats clubYear as YYYY/YYYY+1", () => {
     expect(formatClubYear(2026)).toBe("2026/2027");
   });

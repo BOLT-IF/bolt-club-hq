@@ -12,6 +12,7 @@ interface Call {
   method: string;
   path: string;
   body: unknown;
+  key: string | null;
 }
 
 /** A bare object is a 200 body; `{ status, body }` sets the status. */
@@ -79,6 +80,7 @@ function stub(routes: Record<string, Reply | Reply[]>) {
         method,
         path,
         body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+        key: new Headers(init?.headers).get("Idempotency-Key"),
       });
       const queue = queues.get(`${method} ${path}`);
       if (!queue) return Promise.resolve(new Response("no stub", { status: 500 }));
@@ -231,6 +233,36 @@ describe("SchedulePage", () => {
     });
     expect(sent("PUT", "/series/s1/skip-dates")[0]!.body).toEqual({
       skipDates: ["2027-03-28", "2027-04-04"],
+    });
+  });
+
+  it("confirms before removing a generated draft occurrence and shows it as skipped", async () => {
+    const date = "2027-03-21";
+    stub({
+      "GET /series/s1/occurrences": [
+        listing({
+          occurrences: [
+            { date, skipped: false, event: ev("e1", `${date}T18:00:00Z`), canSkipDraftEvent: true },
+          ],
+        }),
+        listing({
+          series: { skipDates: [date, "2027-04-04"] },
+          occurrences: [{ date, skipped: true, event: null }],
+        }),
+      ],
+      "PUT /series/s1/skip-dates": { skipDates: [date, "2027-04-04"] },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("switch", { name: /Skip .*21/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Skip-Dates" }));
+    const review = screen.getByRole("dialog", { name: "Remove Draft Occurrence?" });
+    expect(within(review).getByText(/21 Mar/)).toBeTruthy();
+    expect(sent("PUT", "/series/s1/skip-dates")).toHaveLength(0);
+    fireEvent.click(within(review).getByRole("button", { name: "Remove and Skip" }));
+    expect(await screen.findByText("Skipped")).toBeTruthy();
+    expect(sent("PUT", "/series/s1/skip-dates")[0]).toMatchObject({
+      key: expect.any(String),
+      body: { skipDates: [date, "2027-04-04"], removeDraftEventIds: ["e1"] },
     });
   });
 

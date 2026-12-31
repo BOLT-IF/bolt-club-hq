@@ -51,9 +51,16 @@ describe("recurrence, skip-dates, occurrence edits (S3.2)", () => {
     await t.close();
   });
 
-  async function call(as: Member | null, method: string, path: string, body?: unknown) {
+  async function call(
+    as: Member | null,
+    method: string,
+    path: string,
+    body?: unknown,
+    key?: string,
+  ) {
     const headers: Record<string, string> = {};
     if (as) headers[TEST_IDENTITY_HEADER] = as.clerkUserId;
+    if (key) headers["Idempotency-Key"] = key;
     const init: RequestInit = { method, headers };
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
@@ -269,6 +276,81 @@ describe("recurrence, skip-dates, occurrence edits (S3.2)", () => {
       expect(outside.status).toBe(422);
       const byCaptain = await call(captain, "PUT", "/series/s1/skip-dates", { skipDates: [] });
       expect(byCaptain.status).toBe(403);
+    });
+
+    it("removes a confirmed draft occurrence, retains other events, and regenerates after unskipping", async () => {
+      await seed();
+      await call(admin, "POST", "/series/s1/generate-events");
+      const [first, second] = await eventsOf();
+      await t.db.update(event).set({ capacity: 4 }).where(eq(event.id, first!.id));
+      await t.db.update(series).set({ passCap: 4 }).where(eq(series.id, "s1"));
+      const schedule = await call(admin, "GET", "/series/s1/occurrences");
+      expect(schedule.body.occurrences[0]).toMatchObject({ canSkipDraftEvent: true });
+
+      const path = "/series/s1/skip-dates";
+      const body = { skipDates: ["2027-03-07"], removeDraftEventIds: [first!.id] };
+      const result = await call(admin, "PUT", path, body, "skip-draft-occurrence");
+      expect(result.status).toBe(200);
+      expect(result.body).toMatchObject({ skipDates: ["2027-03-07"], series: { passCap: 16 } });
+      expect((await eventsOf()).map((e) => e.id)).toContain(second!.id);
+      expect((await eventsOf()).map((e) => e.id)).not.toContain(first!.id);
+      expect((await call(admin, "PUT", path, body, "skip-draft-occurrence")).body).toEqual(
+        result.body,
+      );
+      expect((await call(admin, "POST", "/series/s1/generate-events")).body.created).toBe(0);
+      expect((await call(admin, "PUT", path, { skipDates: [] })).status).toBe(200);
+      expect((await call(admin, "POST", "/series/s1/generate-events")).body.created).toBe(1);
+      expect(localParts((await eventsOf())[0]!.startsAt).date).toBe("2027-03-07");
+    });
+
+    it("preserves the draft schedule if any confirmed removal has a booking", async () => {
+      await seed();
+      await call(admin, "POST", "/series/s1/generate-events");
+      const [first, second] = await eventsOf();
+      await t.db.insert(rsvp).values({
+        id: "linked-rsvp",
+        eventId: second!.id,
+        memberId: plain.id,
+        status: "confirmed",
+        tier: 2,
+        requestedAt: clock.now(),
+      });
+      const result = await call(
+        admin,
+        "PUT",
+        "/series/s1/skip-dates",
+        {
+          skipDates: ["2027-03-07", "2027-03-14"],
+          removeDraftEventIds: [first!.id, second!.id],
+        },
+        "skip-linked-occurrence",
+      );
+      expect(result).toMatchObject({ status: 409, body: { error: "draft_occurrence_in_use" } });
+      expect(await eventsOf()).toHaveLength(8);
+      const [updated] = await t.db.select().from(series).where(eq(series.id, "s1"));
+      expect(updated?.skipDates).toEqual([]);
+    });
+
+    it("refuses removals after the term opens, even with a skip-date override", async () => {
+      await seed();
+      await call(admin, "POST", "/series/s1/generate-events");
+      const [first] = await eventsOf();
+      expect((await call(admin, "PATCH", "/terms/t1", { status: "open_for_passes" })).status).toBe(
+        200,
+      );
+      const result = await call(
+        admin,
+        "PUT",
+        "/series/s1/skip-dates",
+        {
+          skipDates: ["2027-03-07"],
+          overrideLock: true,
+          removeDraftEventIds: [first!.id],
+        },
+        "skip-open-occurrence",
+      );
+      expect(result).toMatchObject({ status: 409, body: { error: "draft_occurrence_term_open" } });
+      expect(await eventsOf()).toHaveLength(8);
     });
 
     it("refuses to skip a date that already has a live event", async () => {

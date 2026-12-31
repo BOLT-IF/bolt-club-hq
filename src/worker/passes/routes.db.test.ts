@@ -168,6 +168,137 @@ describe("passes routes (S5.3)", () => {
     await t.close();
   });
 
+  describe("bulk pass assignment", () => {
+    it("quotes discounts and club fees, issues one pass per selected member, and replays safely", async () => {
+      const returning = await makeMember(t.db);
+      const regular = await makeMember(t.db);
+      const { seriesId, events } = await seedSeriesWithDates({
+        passPrice: 1000,
+        passCap: 2,
+        eventDates: [{ date: "2027-03-04" }],
+      });
+      await t.db.insert(rsvp).values(
+        [returning, regular].map(({ id }) => ({
+          id: `bulk-rsvp-${id}`,
+          eventId: events[0]!.id,
+          memberId: id,
+          status: "requested" as const,
+          tier: 2,
+          requestedAt: clock.now(),
+        })),
+      );
+      await t.db.update(series).set({ discountedPassPrice: 700 }).where(eq(series.id, seriesId));
+      await t.db.insert(seriesDiscountEligible).values({ seriesId, memberId: returning.id });
+      expect((await call(regular, "GET", "/admin/passes/assignable")).status).toBe(403);
+      expect((await call(admin, "GET", "/admin/passes/assignable")).body.offers).toEqual([
+        expect.objectContaining({ seriesId, seatsRemaining: 2 }),
+      ]);
+      const review = await call(admin, "GET", `/admin/passes/assignable/${seriesId}`);
+      expect(review.status).toBe(200);
+      expect(review.body).toMatchObject({ remainingEvents: 4, seatsRemaining: 2 });
+      expect(review.body.members).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            memberId: returning.id,
+            passPriceSek: 700,
+            clubFeeSek: 85,
+            discounted: true,
+          }),
+          expect.objectContaining({
+            memberId: regular.id,
+            passPriceSek: 1000,
+            clubFeeSek: 85,
+            discounted: false,
+          }),
+        ]),
+      );
+      const body = {
+        seriesId,
+        eventsCovered: 4,
+        assignments: [
+          { memberId: returning.id, passPriceSek: 700, clubFeeSek: 85 },
+          { memberId: regular.id, passPriceSek: 1000, clubFeeSek: 85 },
+        ],
+      };
+      expect((await call(regular, "POST", "/admin/passes/bulk", { body })).status).toBe(403);
+      const result = await call(admin, "POST", "/admin/passes/bulk", { body, key: "bulk-first" });
+      expect(result).toMatchObject({ status: 201, body: { assigned: 2, totalChargedSek: 1870 } });
+      const replay = await call(admin, "POST", "/admin/passes/bulk", { body, key: "bulk-first" });
+      expect(replay.body).toEqual(result.body);
+      expect(await t.db.select().from(pass)).toHaveLength(2);
+      expect(await t.db.select().from(clubFee)).toHaveLength(2);
+      expect(await t.db.select().from(notification)).toHaveLength(2);
+      expect(
+        (await t.db.select().from(rsvp)).map(({ status, tier }) => ({ status, tier })),
+      ).toEqual([
+        { status: "confirmed", tier: 1 },
+        { status: "confirmed", tier: 1 },
+      ]);
+    });
+
+    it("lets only one of two competing batches take the last seats", async () => {
+      const members = await Promise.all(Array.from({ length: 4 }, () => makeMember(t.db)));
+      const { seriesId } = await seedSeriesWithDates({ passPrice: 1000, passCap: 2 });
+      const attempts = await Promise.all(
+        [members.slice(0, 2), members.slice(2)].map((group) =>
+          call(admin, "POST", "/admin/passes/bulk", {
+            body: {
+              seriesId,
+              eventsCovered: 4,
+              assignments: group.map(({ id }) => ({
+                memberId: id,
+                passPriceSek: 1000,
+                clubFeeSek: 85,
+              })),
+            },
+          }),
+        ),
+      );
+      expect(attempts.map(({ status }) => status).sort()).toEqual([201, 409]);
+      expect(attempts.find(({ status }) => status === 409)?.body).toEqual({
+        error: "pass_assignment_stale",
+      });
+      expect(await t.db.select().from(pass)).toHaveLength(2);
+      expect(await t.db.select().from(ledgerEntry)).toHaveLength(4);
+    });
+
+    it.each(["price", "club fee", "capacity", "eligibility"])(
+      "refreshes a stale %s review with zero partial writes",
+      async (change) => {
+        const first = await makeMember(t.db);
+        const second = await makeMember(t.db);
+        const { seriesId } = await seedSeriesWithDates({ passPrice: 1000, passCap: 2 });
+        const body = {
+          seriesId,
+          eventsCovered: 4,
+          assignments: [first, second].map(({ id }) => ({
+            memberId: id,
+            passPriceSek: 1000,
+            clubFeeSek: 85,
+          })),
+        };
+        if (change === "price")
+          await t.db.update(series).set({ passPrice: 1250 }).where(eq(series.id, seriesId));
+        if (change === "club fee")
+          await t.db
+            .insert(clubSettings)
+            .values({ id: 1, clubName: "BOLT IF", clubFeeSpringSek: 100 });
+        if (change === "capacity")
+          await t.db.update(series).set({ passCap: 1 }).where(eq(series.id, seriesId));
+        if (change === "eligibility")
+          await t.db
+            .update(memberTable)
+            .set({ status: "inactive" })
+            .where(eq(memberTable.id, second.id));
+        const result = await call(admin, "POST", "/admin/passes/bulk", { body });
+        expect(result).toMatchObject({ status: 409, body: { error: "pass_assignment_stale" } });
+        expect(await t.db.select().from(pass)).toHaveLength(0);
+        expect(await t.db.select().from(ledgerEntry)).toHaveLength(0);
+        expect(await t.db.select().from(notification)).toHaveLength(0);
+      },
+    );
+  });
+
   describe("offers & proration", () => {
     it("returns the live term status for owned passes after a term closes", async () => {
       const buyer = await makeMember(t.db);

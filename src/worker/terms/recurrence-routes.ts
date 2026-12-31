@@ -1,4 +1,4 @@
-import { and, count, eq, ne } from "drizzle-orm";
+import { and, count, eq, inArray, ne } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
@@ -14,6 +14,7 @@ import { audit } from "../core/audit";
 
 import { flagsFromEnv } from "../config/flags";
 import type { Db, Tx } from "../core/db/client";
+import { idempotent } from "../core/idempotency";
 import { canManageSeriesInTx, requireGuard } from "../core/permissions";
 import { eventsDeps } from "../events/deps";
 import { createEvent, type EventRow } from "../events/model";
@@ -52,6 +53,9 @@ const invalid = (c: Context<AppEnv>, detail: string) =>
   c.json({ error: "invalid_input", detail }, 422);
 
 const seriesIdParam = (c: Context) => c.req.param("id");
+const idempotentDraftSkip = idempotent("PUT /api/v1/series/:id/skip-dates", {
+  cacheClientErrors: false,
+});
 
 /** The occurrence's identity in its series: its local (Stockholm) calendar date. */
 const dateOf = (e: { startsAt: Date }) => localParts(e.startsAt).date;
@@ -199,15 +203,22 @@ export default new Hono<AppEnv>()
       const byDate = new Map(events.map((e) => [e.currentDate, e.event]));
       const occupied = occupiedOccurrenceDates(events);
       const skipped = new Set(found.series.skipDates);
-      const planned = weeklyOccurrences(ruleOf(found.series, found.term, []));
+      const planned = weeklyOccurrences(ruleOf(found.series, found.term, [])).map((o) => o.date);
+      const plannedDates = new Set(planned);
+      const canSkipDraft =
+        actorOf(c).role === "admin" &&
+        found.term.status === "draft" &&
+        !found.series.skipDatesLocked;
       const dates = new Set([
-        ...planned.map((o) => o.date).filter((date) => skipped.has(date) || !occupied.has(date)),
+        ...planned.filter((date) => skipped.has(date) || !occupied.has(date)),
         ...byDate.keys(),
       ]);
       const occurrences = [...dates].sort().map((date) => ({
         date,
         skipped: skipped.has(date),
         event: byDate.get(date) ?? null,
+        canSkipDraftEvent:
+          canSkipDraft && plannedDates.has(date) && byDate.get(date)?.status === "scheduled",
       }));
       return c.json({
         series: found.series,
@@ -218,69 +229,146 @@ export default new Hono<AppEnv>()
     },
   )
 
-  .put("/series/:id/skip-dates", requireGuard("admin"), async (c) => {
-    const body = (await jsonBody(c)) as { skipDates?: unknown; overrideLock?: unknown } | null;
-    const list = body?.skipDates;
-    if (!Array.isArray(list) || list.length > 60 || !list.every(isDate)) {
-      return invalid(c, "skipDates must be a list of YYYY-MM-DD dates");
-    }
-    const extra = Object.keys(body ?? {}).filter((k) => k !== "skipDates" && k !== "overrideLock");
-    if (extra.length > 0) return invalid(c, `unknown field: ${extra[0] ?? ""}`);
-    if (body?.overrideLock !== undefined && typeof body.overrideLock !== "boolean") {
-      return invalid(c, "invalid overrideLock");
-    }
-    const overrideLock = body?.overrideLock === true;
-    const wanted = [...new Set(list)].sort();
-    const { db, clock } = c.var;
-    const actor = actorOf(c);
-    const id = c.req.param("id");
-
-    const out = await db.transaction(async (tx): Promise<Out<SeriesRow>> => {
-      const found = await loadSeries(tx, id, true);
-      if (!found) return fail(404, "not_found");
-      const { series: s, term: t } = found;
-      if (t.status === "closed") return fail(409, "term_closed");
-      // PLAN §6.5: locked once sales open; an admin may override with a warning.
-      if (s.skipDatesLocked && !overrideLock) return fail(409, "skip_dates_locked");
-      const bad = wanted.find((d) => d < t.startsOn || d > t.endsOn || isoWeekday(d) !== s.weekday);
-      if (bad) {
-        return fail(422, "invalid_input", { detail: `${bad} is not a session date of this term` });
+  .put(
+    "/series/:id/skip-dates",
+    requireGuard("admin"),
+    (c, next) =>
+      c.req.header("Idempotency-Key") === undefined ? next() : idempotentDraftSkip(c, next),
+    async (c) => {
+      const body = (await jsonBody(c)) as {
+        skipDates?: unknown;
+        overrideLock?: unknown;
+        removeDraftEventIds?: unknown;
+      } | null;
+      const list = body?.skipDates;
+      if (!Array.isArray(list) || list.length > 60 || !list.every(isDate)) {
+        return invalid(c, "skipDates must be a list of YYYY-MM-DD dates");
       }
-      const added = wanted.filter((d) => !s.skipDates.includes(d));
-      if (added.length > 0) {
-        const events = await loadOccurrenceEvents(tx, [id]);
-        const occupied = occupiedOccurrenceDates(
-          events.filter((e) => e.event.status !== "cancelled"),
-        );
-        const clash = added.filter((date) => occupied.has(date));
-        // Cancelling a generated night is an event change (S4.4c), not a skip-date edit.
-        if (clash.length > 0) return fail(409, "skip_date_has_event", { dates: clash });
-      }
-      const [updated] = await tx
-        .update(series)
-        .set({ skipDates: wanted })
-        .where(eq(series.id, id))
-        .returning();
-      if (!updated) return fail(404, "not_found");
-      await audit(
-        tx,
-        clock,
-        {
-          actorId: actor.id,
-          action: "series.skip_dates",
-          entity: "series",
-          entityId: id,
-          before: { skipDates: s.skipDates },
-          after: { skipDates: wanted, ...(s.skipDatesLocked ? { overrideLock: true } : {}) },
-        },
-        crypto.randomUUID(),
+      const extra = Object.keys(body ?? {}).find(
+        (k) => k !== "skipDates" && k !== "overrideLock" && k !== "removeDraftEventIds",
       );
-      return ok(updated);
-    });
-    return out.ok
-      ? c.json({ skipDates: out.value.skipDates, series: out.value })
-      : c.json(out.body, out.status);
-  })
+      if (extra !== undefined) return invalid(c, `unknown field: ${extra}`);
+      if (body?.overrideLock !== undefined && typeof body.overrideLock !== "boolean") {
+        return invalid(c, "invalid overrideLock");
+      }
+      const ids = body?.removeDraftEventIds ?? [];
+      if (
+        !Array.isArray(ids) ||
+        ids.length > 60 ||
+        !ids.every((id): id is string => typeof id === "string" && id.trim().length > 0) ||
+        new Set(ids).size !== ids.length
+      ) {
+        return invalid(c, "removeDraftEventIds must be a list of distinct event IDs");
+      }
+      const removeDraftEvents = ids.length > 0;
+      if (removeDraftEvents && c.req.header("Idempotency-Key") === undefined) {
+        return c.json({ error: "idempotency_key_required", header: "Idempotency-Key" }, 400);
+      }
+      const overrideLock = body?.overrideLock === true;
+      const wanted = [...new Set(list)].sort();
+      const { db, clock } = c.var;
+      const actor = actorOf(c);
+      const id = c.req.param("id");
+
+      try {
+        const out = await db.transaction(async (tx): Promise<Out<SeriesRow>> => {
+          if (removeDraftEvents) {
+            // Term opening and draft series deletion take the parent lock before the series lock.
+            const [parent] = await tx
+              .select({ status: term.status })
+              .from(term)
+              .innerJoin(series, eq(series.termId, term.id))
+              .where(eq(series.id, id))
+              .for("update", { of: term });
+            if (!parent) return fail(404, "not_found");
+            if (parent.status !== "draft") return fail(409, "draft_occurrence_term_open");
+          }
+          const found = await loadSeries(tx, id, true);
+          if (!found) return fail(404, "not_found");
+          const { series: s, term: t } = found;
+          if (t.status === "closed") return fail(409, "term_closed");
+          if (s.skipDatesLocked && !overrideLock) return fail(409, "skip_dates_locked");
+          const bad = wanted.find(
+            (d) => d < t.startsOn || d > t.endsOn || isoWeekday(d) !== s.weekday,
+          );
+          if (bad) {
+            return fail(422, "invalid_input", {
+              detail: `${bad} is not a session date of this term`,
+            });
+          }
+          const added = wanted.filter((d) => !s.skipDates.includes(d));
+          if (removeDraftEvents) {
+            await tx
+              .select({ id: event.id })
+              .from(event)
+              .where(and(eq(event.seriesId, id), inArray(event.id, ids)))
+              .for("update");
+          }
+          if (added.length > 0 || removeDraftEvents) {
+            const events = await loadOccurrenceEvents(tx, [id]);
+            const removalIds = new Set(ids);
+            const matched = events.filter(
+              ({ event: row, currentDate }) =>
+                removalIds.has(row.id) &&
+                row.kind === "series" &&
+                row.status === "scheduled" &&
+                added.includes(currentDate),
+            );
+            if (matched.length !== ids.length) return fail(409, "draft_occurrence_changed");
+            const occupied = occupiedOccurrenceDates(
+              events.filter(
+                ({ event: row }) => row.status !== "cancelled" && !removalIds.has(row.id),
+              ),
+            );
+            const clash = added.filter((date) => occupied.has(date));
+            if (clash.length > 0) return fail(409, "skip_date_has_event", { dates: clash });
+          }
+          if (removeDraftEvents)
+            await tx.delete(event).where(and(eq(event.seriesId, id), inArray(event.id, ids)));
+          const passCap = removeDraftEvents ? await passCapFor(tx, s) : s.passCap;
+          const [updated] = await tx
+            .update(series)
+            .set({ skipDates: wanted, passCap })
+            .where(eq(series.id, id))
+            .returning();
+          if (!updated) throw new Error("skip dates: locked series disappeared");
+          await audit(
+            tx,
+            clock,
+            {
+              actorId: actor.id,
+              action: "series.skip_dates",
+              entity: "series",
+              entityId: id,
+              before: { skipDates: s.skipDates },
+              after: {
+                skipDates: wanted,
+                ...(s.skipDatesLocked ? { overrideLock: true } : {}),
+                ...(removeDraftEvents ? { removedDraftEventIds: ids, passCap } : {}),
+              },
+            },
+            crypto.randomUUID(),
+          );
+          return ok(updated);
+        });
+        return out.ok
+          ? c.json({ skipDates: out.value.skipDates, series: out.value })
+          : c.json(out.body, out.status);
+      } catch (error) {
+        // Foreign keys keep linked bookings, ledger entries, and booking history intact.
+        const cause = error instanceof Error ? (error.cause ?? error) : error;
+        if (
+          removeDraftEvents &&
+          cause instanceof Error &&
+          "code" in cause &&
+          cause.code === "23503"
+        ) {
+          return c.json({ error: "draft_occurrence_in_use" }, 409);
+        }
+        throw error;
+      }
+    },
+  )
 
   // Idempotent: creates only dates with no event yet (any status), so edits and cancels stay.
   .post("/series/:id/generate-events", requireGuard("admin"), async (c) => {

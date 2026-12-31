@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { ApiError, apiFetch } from "../../../../api/client";
+import { ApiError, apiFetch, newIdempotencyKey } from "../../../../api/client";
 import {
   BottomSheet,
   Button,
@@ -64,6 +64,7 @@ interface Occurrence {
   date: string;
   skipped: boolean;
   event: OccurrenceEvent | null;
+  canSkipDraftEvent?: boolean;
 }
 
 interface Listing {
@@ -181,6 +182,8 @@ function ScheduleBody({
   const canEditAdminFields = data.canEditAdminFields === true;
   const [skip, setSkip] = useState<ReadonlySet<string>>(() => new Set(series.skipDates));
   const [lockBlocked, setLockBlocked] = useState(false);
+  const [confirmDraftSkip, setConfirmDraftSkip] = useState(false);
+  const draftSkipKey = useRef<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<OccurrenceEvent | null>(null);
   const [selectMode, setSelectMode] = useState(false);
@@ -194,8 +197,13 @@ function ScheduleBody({
   );
 
   const hasSkipChanges = !setsEqual(skip, series.skipDates);
+  const draftRemovals = occurrences.flatMap(({ date, event, canSkipDraftEvent }) =>
+    canSkipDraftEvent && event && skip.has(date) && !series.skipDates.includes(date)
+      ? [{ date, id: event.id }]
+      : [],
+  );
   const scheduledEvents = occurrences.flatMap((o) =>
-    o.event?.status === "scheduled" ? [o.event] : [],
+    o.event?.status === "scheduled" && !skip.has(o.date) ? [o.event] : [],
   );
   const canBatchSelect = canEditAdminFields && scheduledEvents.length >= 2;
   const allSelected = scheduledEvents.length > 0 && selectedIds.size === scheduledEvents.length;
@@ -234,21 +242,57 @@ function ScheduleBody({
     }
   }
 
+  function toggleSkip(date: string, checked: boolean) {
+    draftSkipKey.current = null;
+    setSkip((current) => {
+      const next = new Set(current);
+      if (checked) next.add(date);
+      else next.delete(date);
+      return next;
+    });
+  }
+
   async function saveSkips(overrideLock: boolean) {
     setBusy(true);
     try {
+      const removeDraftEventIds = draftRemovals.map(({ id }) => id);
+      const draftOptions =
+        removeDraftEventIds.length > 0
+          ? { idempotencyKey: (draftSkipKey.current ??= newIdempotencyKey()) }
+          : {};
       await apiFetch(`${base}/skip-dates`, {
         method: "PUT",
-        body: { skipDates: [...skip].sort(), ...(overrideLock ? { overrideLock: true } : {}) },
+        body: {
+          skipDates: [...skip].sort(),
+          ...(overrideLock ? { overrideLock: true } : {}),
+          ...(removeDraftEventIds.length > 0 ? { removeDraftEventIds } : {}),
+        },
+        ...draftOptions,
       });
+      setConfirmDraftSkip(false);
       setLockBlocked(false);
       toast.show("Skip-dates saved", "success");
       reload();
     } catch (error) {
       const body = codeOf(error);
-      if (body?.error === "skip_dates_locked") setLockBlocked(true);
-      else if (body?.error === "skip_date_has_event") {
-        toast.show("A date with an event can't be skipped. Cancel the event instead.", "danger");
+      if (body?.error === "skip_dates_locked") {
+        setConfirmDraftSkip(false);
+        setLockBlocked(true);
+      } else if (
+        body?.error === "draft_occurrence_term_open" ||
+        body?.error === "draft_occurrence_changed"
+      ) {
+        toast.show("The schedule changed. Review the current dates and try again.", "danger");
+        reload();
+      } else if (body?.error === "draft_occurrence_in_use") {
+        setConfirmDraftSkip(false);
+        toast.show(
+          "A selected occurrence has bookings or payment history. Clear its skip switch to save your other changes.",
+          "danger",
+        );
+      } else if (body?.error === "skip_date_has_event") {
+        setConfirmDraftSkip(false);
+        toast.show("A date with an event can't be skipped. Review the schedule.", "danger");
       } else toast.show(errorMessage(error), "danger");
     } finally {
       setBusy(false);
@@ -341,7 +385,8 @@ function ScheduleBody({
           {occurrences.map((o) => {
             const event = o.event;
             const customTitle = event?.title && event.title !== series.name ? event.title : null;
-            const selectable = selectMode && event !== null && event.status === "scheduled";
+            const pendingDraftSkip = o.canSkipDraftEvent && skip.has(o.date);
+            const selectable = selectMode && event?.status === "scheduled" && !skip.has(o.date);
 
             if (selectable) {
               const isSelected = selectedIds.has(event.id);
@@ -381,7 +426,9 @@ function ScheduleBody({
                     {dayLabel(o.date)}
                     {event ? ` · ${localTime(event.startsAt)}` : ""}
                   </span>
-                  {event ? (
+                  {pendingDraftSkip ? (
+                    <StatusChip tone="warning">Skip Pending</StatusChip>
+                  ) : event ? (
                     <StatusChip tone={event.status === "cancelled" ? "danger" : "success"}>
                       {STATUS[event.status]}
                     </StatusChip>
@@ -395,7 +442,7 @@ function ScheduleBody({
                 {event ? (
                   <div className="bcq-card__row">
                     <OccurrenceMeta event={event} seriesAdhocFee={series.adhocFee} />
-                    {!selectMode && event.status === "scheduled" ? (
+                    {!selectMode && !pendingDraftSkip && event.status === "scheduled" ? (
                       <Button
                         variant="tonal"
                         className="bcq-btn--compact bcq-occ-edit-btn"
@@ -408,38 +455,35 @@ function ScheduleBody({
                       </Button>
                     ) : null}
                   </div>
-                ) : (
+                ) : null}
+                {canEditAdminFields && (!event || o.canSkipDraftEvent) ? (
                   <div className="bcq-occ-switch-row">
-                    <span className="bcq-occ-switch-row__label">Skip this date</span>
+                    <span className="bcq-occ-switch-row__label">Skip This Date</span>
                     <input
                       type="checkbox"
                       role="switch"
                       className="bcq-switch"
-                      disabled={selectMode}
+                      disabled={busy || selectMode}
                       checked={skip.has(o.date)}
                       aria-label={`Skip ${dayLabel(o.date)}`}
-                      onChange={(e) => {
-                        setSkip((current) => {
-                          const next = new Set(current);
-                          if (e.target.checked) next.add(o.date);
-                          else next.delete(o.date);
-                          return next;
-                        });
-                      }}
+                      onChange={(e) => toggleSkip(o.date, e.target.checked)}
                     />
                   </div>
-                )}
+                ) : null}
               </li>
             );
           })}
         </ul>
       )}
 
-      {!selectMode && (!series.skipDatesLocked || hasSkipChanges) ? (
+      {canEditAdminFields && !selectMode && (!series.skipDatesLocked || hasSkipChanges) ? (
         <Button
           variant="tonal"
           disabled={busy || !hasSkipChanges}
-          onClick={() => void saveSkips(false)}
+          onClick={() => {
+            if (draftRemovals.length > 0) setConfirmDraftSkip(true);
+            else void saveSkips(false);
+          }}
         >
           Save Skip-Dates
         </Button>
@@ -464,6 +508,19 @@ function ScheduleBody({
           </div>
         </div>
       ) : null}
+
+      <ConfirmDialog
+        open={confirmDraftSkip}
+        title={
+          draftRemovals.length === 1 ? "Remove Draft Occurrence?" : "Remove Draft Occurrences?"
+        }
+        description={`Remove the generated ${draftRemovals.length === 1 ? "occurrence" : "occurrences"} on ${draftRemovals.map(({ date }) => dayLabel(date)).join(", ")} and save ${draftRemovals.length === 1 ? "this date" : "these dates"} as skipped.`}
+        confirmLabel={busy ? "Saving…" : "Remove and Skip"}
+        destructive
+        disabled={busy}
+        onConfirm={() => void saveSkips(false)}
+        onCancel={() => setConfirmDraftSkip(false)}
+      />
 
       <ConfirmDialog
         open={lockBlocked}

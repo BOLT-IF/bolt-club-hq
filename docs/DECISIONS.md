@@ -4,6 +4,10 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2026-12-31: Skip generated draft occurrences
+
+- Admins can confirm removal of the generated occurrences they mark as skipped while the parent term is a draft. Removing the confirmed event IDs and saving the skip dates happen together. Linked bookings and financial history block removal. Clearing a skip makes a future occurrence available to generate again. Once the term opens, use event cancellation for generated occurrences.
+
 ## 2026-12-31: Closed terms in member pass history
 
 - The pass overview returns each owned pass's `termStatus`. Show unrevoked passes from closed terms under **Past Passes** with a **Term Closed** badge and omit them from Home's active-pass list. Revoked passes keep their **Revoked** badge. Term closure preserves the purchase, ledger, and booking rules.

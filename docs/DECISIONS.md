@@ -4,6 +4,10 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2026-12-31: Spring term membership year
+
+- A Spring term starting in January–June of year Y with `clubYear = Y` resolves to club year Y−1. For example, Spring 2027 is part of 2026/2027. Pass billing and assignment previews use that membership year to find Fall coverage, including external Fall payments.
+
 ## 2026-12-31: Bulk pass assignment
 
 - **Decision (Ashok, 2026-12-31):** Assign one series pass to a group of selected members in a single transaction. Admins review each member’s regular or returning rate, any new club fee, and the total. If any selection, price, club fee, session count, or available capacity changes enough to invalidate the review, stop the entire batch and require a refreshed review before confirmation.

@@ -59,14 +59,14 @@ async function loadClubFeeSettings(tx: Tx): Promise<{ fallSek: number; springSek
 }
 
 /**
- * Loads `clubFee` rows for `(memberId, clubYear)` and returns both all rows and the subset
+ * Loads `clubFee` rows for a set of members in `clubYear` and returns both all rows and the subset
  * that are currently active (non-reversed, or reversed via `"waiver"`).
  */
-async function loadMemberYearClubFees(tx: Tx, memberId: string, clubYear: number) {
+async function loadYearClubFees(tx: Tx, memberIds: readonly string[], clubYear: number) {
   const rows = await tx
     .select()
     .from(clubFee)
-    .where(and(eq(clubFee.memberId, memberId), eq(clubFee.clubYear, clubYear)))
+    .where(and(inArray(clubFee.memberId, memberIds), eq(clubFee.clubYear, clubYear)))
     .orderBy(asc(clubFee.createdAt), asc(clubFee.id));
 
   const entryIds = rows.flatMap((r) => (r.ledgerEntryId ? [r.ledgerEntryId] : []));
@@ -87,6 +87,20 @@ async function loadMemberYearClubFees(tx: Tx, memberId: string, clubYear: number
     return revReason === undefined || revReason === "waiver";
   });
   return { all: rows, active };
+}
+
+/** Quotes only the new club fee that would be added by a pass purchase or assignment. */
+export async function previewClubFeesForMembers(
+  tx: Tx,
+  memberIds: readonly string[],
+  period: { clubYear: number; season: TermSeason },
+): Promise<ReadonlyMap<string, number>> {
+  if (memberIds.length === 0) return new Map();
+  const { active } = await loadYearClubFees(tx, memberIds, period.clubYear);
+  const covered = new Set(active.map((row) => row.memberId));
+  const fees = await loadClubFeeSettings(tx);
+  const amount = Math.max(0, period.season === "fall" ? fees.fallSek : fees.springSek);
+  return new Map(memberIds.map((id) => [id, covered.has(id) ? 0 : amount]));
 }
 
 /**
@@ -115,7 +129,7 @@ export async function ensureClubFeeForMember(
     return { charged: false, skippedReason: "member_not_active" };
   }
 
-  const existing = await loadMemberYearClubFees(tx, input.memberId, input.clubYear);
+  const existing = await loadYearClubFees(tx, [input.memberId], input.clubYear);
   if (existing.active.length > 0) {
     return { charged: false, skippedReason: "already_covered" };
   }
@@ -536,7 +550,7 @@ clubFeeRoutes.post("/admin/club-fees/mark-external-fall", context, admin, idempo
         continue;
       }
 
-      const existing = await loadMemberYearClubFees(tx, memberId, clubYear);
+      const existing = await loadYearClubFees(tx, [memberId], clubYear);
       if (existing.active.length > 0) {
         skippedCount += 1;
         continue;

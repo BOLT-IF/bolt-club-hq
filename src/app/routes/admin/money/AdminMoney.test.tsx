@@ -224,6 +224,7 @@ function stub(
     m2: [offerDiscounted, offerRegular],
     m4: [offerRegular],
   },
+  bulkPrice: () => number = () => 1200,
 ) {
   const calls: Call[] = [];
   configureApiClient({
@@ -239,6 +240,38 @@ function stub(
         return Promise.resolve(json(200, { passes: [] }));
       if (method === "GET" && path === "/admin/balances/m2")
         return Promise.resolve(json(200, detail));
+      if (method === "GET" && path === "/admin/passes/assignable") {
+        return Promise.resolve(json(200, { offers: offersByMember.m2 ?? [] }));
+      }
+      if (method === "GET" && path.startsWith("/admin/passes/assignable/")) {
+        const seriesId = path.split("/").at(-1);
+        const offer = seriesId === offerDiscounted.seriesId ? offerDiscounted : offerRegular;
+        return Promise.resolve(
+          json(200, {
+            ...offer,
+            members: [
+              {
+                memberId: bo.id,
+                displayName: bo.displayName,
+                paymentRef: bo.paymentRef,
+                passPriceSek: 1000,
+                clubFeeSek: 0,
+                discounted: true,
+                reason: null,
+              },
+              {
+                memberId: di.id,
+                displayName: di.displayName,
+                paymentRef: di.paymentRef,
+                passPriceSek: bulkPrice(),
+                clubFeeSek: 85,
+                discounted: false,
+                reason: null,
+              },
+            ],
+          }),
+        );
+      }
       if (method === "GET" && path.startsWith("/admin/passes/offers")) {
         const url = new URL(path, "http://localhost");
         const memberId = url.searchParams.get("memberId") ?? "";
@@ -313,43 +346,76 @@ describe("balances page", () => {
     expect(within(list).getByText("Cy Dahl")).toBeTruthy();
   });
 
-  it("assigns a pass from the balances page after choosing an active member and series", async () => {
-    const calls = stub(() => json(201, { pass: { id: "pas_1" }, upgradedRsvps: 0 }));
+  it("lets admins pick one pass and review individual prices before assigning it to multiple members", async () => {
+    const calls = stub(() => json(201, { assigned: 2, totalChargedSek: 2285 }));
     renderWith(<AdminBalances />);
     await screen.findByText("Bo Berg");
+    fireEvent.click(screen.getByRole("button", { name: "Assign Passes" }));
+    const dialog = screen.getByRole("dialog", { name: "Assign Passes" });
+    fireEvent.change(await within(dialog).findByLabelText("Pass"), {
+      target: { value: "ser_tue" },
+    });
+    const search = await within(dialog).findByLabelText("Search Members");
+    expect(within(dialog).queryByRole("checkbox", { name: /Cy Dahl/ })).toBeNull();
+    fireEvent.change(search, { target: { value: "BC-DI" } });
+    await within(dialog).findByRole("checkbox", { name: /Di Ek/ });
+    expect(within(dialog).queryByRole("checkbox", { name: /Bo Berg/ })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /Di Ek/ }));
+    fireEvent.change(search, { target: { value: "Bo" } });
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /Bo Berg/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Review 2 Passes" }));
+    expect(await within(dialog).findByText("2 285 kr")).toBeTruthy();
+    expect(within(dialog).getByText(/club fee 85 kr/i)).toBeTruthy();
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Assign 2 Passes" }));
+    expect(await screen.findByText("2 Passes Assigned")).toBeTruthy();
+    const assignment = calls.find((c) => c.method === "POST");
+    expect(assignment?.key).toBeTruthy();
+    expect(assignment).toMatchObject({
+      path: "/admin/passes/bulk",
+      body: {
+        seriesId: "ser_tue",
+        eventsCovered: 8,
+        assignments: [
+          { memberId: "m2", passPriceSek: 1000, clubFeeSek: 0 },
+          { memberId: "m4", passPriceSek: 1200, clubFeeSek: 85 },
+        ],
+      },
+    });
+  });
 
-    fireEvent.click(screen.getByRole("button", { name: /assign pass/i }));
-    const dialog = screen.getByRole("dialog", { name: /assign pass/i });
-
-    const memberSelect = within(dialog).getByLabelText(/^member$/i);
-    // Inactive member Cy Dahl is excluded from active member options.
-    expect(within(memberSelect).queryByText(/Cy Dahl/)).toBeNull();
-    expect(within(memberSelect).getByText(/Bo Berg/)).toBeTruthy();
-    expect(within(memberSelect).getByText(/Di Ek/)).toBeTruthy();
-    // No custom price override input exists.
-    expect(within(dialog).queryByLabelText(/price|amount/i)).toBeNull();
-
-    fireEvent.change(memberSelect, { target: { value: "m4" } });
-    await within(dialog).findByText(/Thursday XD · Spring 2027/);
-    expect(within(dialog).getByText("1200 kr")).toBeTruthy();
-
-    fireEvent.click(within(dialog).getByRole("button", { name: /assign pass \(1200 kr\)/i }));
-
+  it("requires a fresh review after the server stops a stale bulk assignment", async () => {
+    let price = 1200;
+    const calls = stub(
+      () => {
+        price = 1300;
+        return json(409, { error: "pass_assignment_stale" });
+      },
+      undefined,
+      () => price,
+    );
+    renderWith(<AdminBalances />);
+    fireEvent.click(await screen.findByRole("button", { name: "Assign Passes" }));
+    const dialog = screen.getByRole("dialog", { name: "Assign Passes" });
+    fireEvent.change(await within(dialog).findByLabelText("Pass"), {
+      target: { value: "ser_thu" },
+    });
+    fireEvent.click(await within(dialog).findByRole("checkbox", { name: /Di Ek/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Review 1 Pass" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Assign 1 Pass" }));
+    expect(await within(dialog).findByText(/No passes were assigned/)).toBeTruthy();
+    const review = await within(dialog).findByRole("button", { name: "Review 1 Pass" });
     await waitFor(() => {
-      expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+      expect(review.hasAttribute("disabled")).toBe(false);
     });
-    const post = calls.find((c) => c.method === "POST");
-    expect(post).toMatchObject({
-      path: "/admin/passes",
-      body: { memberId: "m4", seriesId: "ser_thu" },
-    });
-    expect(post?.key).toBeTruthy();
-    expect(await screen.findByText("Assigned pass to Di Ek.")).toBeTruthy();
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-    expect(calls.filter((c) => c.method === "GET" && c.path === "/admin/balances")).toHaveLength(2);
-    expect(calls.filter((c) => c.method === "GET" && c.path === "/admin/passes")).toHaveLength(2);
+    expect(within(dialog).queryByRole("button", { name: "Assign 1 Pass" })).toBeNull();
+    fireEvent.click(review);
+    expect(
+      await within(
+        within(dialog).getByRole("list", { name: "Selected members and charges" }),
+      ).findByText("1 385 kr"),
+    ).toBeTruthy();
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
   });
 
   it("shows all active pass holders (paid and unpaid) under Pass Holders and only shows Revoke Pass for unpaid passes", async () => {
@@ -1467,12 +1533,12 @@ describe("receipts entry points (S12.7)", () => {
       accessMode: "restricted" as const,
     };
     stub(undefined, { m2: [restrictedOffer] });
-    renderWith(<AdminBalances />);
-    await screen.findByText("Bo Berg");
+    window.history.pushState({}, "", "/admin/money/members/m2");
+    renderWith(<AdminMemberLedger />);
+    await screen.findByRole("heading", { name: "Bo Berg" });
 
     fireEvent.click(screen.getByRole("button", { name: /assign pass/i }));
     const dialog = screen.getByRole("dialog", { name: /assign pass/i });
-    fireEvent.change(within(dialog).getByLabelText(/^member$/i), { target: { value: "m2" } });
 
     expect(await within(dialog).findByText("Invite-Only")).toBeTruthy();
     expect(

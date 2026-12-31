@@ -1,13 +1,7 @@
 import { useRef, useState } from "react";
 
 import { apiFetch, newIdempotencyKey } from "../../../api/client";
-import {
-  formatClubYear,
-  inferClubYear,
-  inferTermSeason,
-  resolveTermMembershipPeriod,
-  type TermSeason,
-} from "../../../../domain/club-fee";
+import { formatClubYear, resolveTermMembershipPeriod } from "../../../../domain/club-fee";
 import {
   ActionSheet,
   BottomSheet,
@@ -121,7 +115,7 @@ function DateRangeFields({
   readonly onSeason: (v: string) => void;
   readonly onClubYear: (v: string) => void;
 }) {
-  const parsedYear = toWhole(clubYear);
+  const period = resolveFormPeriod(starts, season, clubYear);
   return (
     <>
       <label className="bcq-terms-field">
@@ -157,7 +151,7 @@ function DateRangeFields({
             <input
               className={cx(
                 "bcq-terms-input bcq-terms-input--tabular",
-                parsedYear !== null && "bcq-input--has-affix",
+                period !== null && "bcq-input--has-affix",
               )}
               type="number"
               inputMode="numeric"
@@ -168,9 +162,9 @@ function DateRangeFields({
                 onClubYear(event.target.value);
               }}
             />
-            {parsedYear !== null ? (
+            {period !== null ? (
               <span className="bcq-input-affix__suffix" aria-hidden="true">
-                → {formatClubYear(parsedYear)}
+                → {formatClubYear(period.clubYear)}
               </span>
             ) : null}
           </span>
@@ -180,23 +174,17 @@ function DateRangeFields({
   );
 }
 
-function inferFromStartsOn(startsOn: string): { season: TermSeason; clubYear: string } | null {
+function resolveFormPeriod(startsOn: string, season = "", clubYear = "") {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(startsOn)) return null;
   try {
-    const season = inferTermSeason(startsOn);
-    const clubYear = String(inferClubYear(startsOn, season));
-    return { season, clubYear };
+    return resolveTermMembershipPeriod({
+      startsOn,
+      season: season === "fall" || season === "spring" ? season : null,
+      clubYear: toWhole(clubYear),
+    });
   } catch {
     return null;
   }
-}
-
-function buildTermPeriodBody(season: string, clubYear: string) {
-  const year = toWhole(clubYear);
-  return {
-    ...(season === "fall" || season === "spring" ? { season } : {}),
-    ...(year !== null ? { clubYear: year } : {}),
-  };
 }
 
 function CopyIcon() {
@@ -238,10 +226,10 @@ function NewTermSheet({
 
   function handleStartsOn(next: string) {
     setStartsOn(next);
-    const inferred = inferFromStartsOn(next);
+    const inferred = resolveFormPeriod(next);
     if (inferred) {
       setSeason(inferred.season);
-      setClubYear(inferred.clubYear);
+      setClubYear(String(inferred.clubYear));
     }
   }
 
@@ -251,7 +239,7 @@ function NewTermSheet({
     try {
       await apiFetch("/terms", {
         method: "POST",
-        body: { name, startsOn, endsOn, ...buildTermPeriodBody(season, clubYear) },
+        body: { name, startsOn, endsOn, ...resolveFormPeriod(startsOn, season, clubYear) },
       });
       setName("");
       setStartsOn("");
@@ -331,10 +319,10 @@ function CloneSheet({
 
   function handleStartsOn(next: string) {
     setStartsOn(next);
-    const inferred = inferFromStartsOn(next);
+    const inferred = resolveFormPeriod(next);
     if (inferred) {
       setSeason(inferred.season);
-      setClubYear(inferred.clubYear);
+      setClubYear(String(inferred.clubYear));
     }
   }
 
@@ -343,7 +331,7 @@ function CloneSheet({
     if (formRef.current?.reportValidity() === false) return;
     setBusy(true);
     try {
-      const period = buildTermPeriodBody(season, clubYear);
+      const period = resolveFormPeriod(startsOn, season, clubYear);
       const body = name.trim()
         ? { name, startsOn, endsOn, ...period }
         : { startsOn, endsOn, ...period };

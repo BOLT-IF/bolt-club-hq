@@ -286,6 +286,38 @@ describe("TermPage", () => {
     expect(screen.queryByRole("button", { name: /^Move to/ })).toBeNull();
   });
 
+  it("deletes an empty draft term only after confirmation and returns to Terms & Series", async () => {
+    stub({ "GET /terms/t1": { term: term(), series: [] }, "DELETE /terms/t1": null });
+    renderPage(<TermPage />);
+    const trigger = await screen.findByRole("button", { name: "Delete Draft Term" });
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "Delete draft term?" });
+    expect(within(dialog).getByText(/Spring 2027/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+
+    fireEvent.click(trigger);
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Delete Term" }),
+    );
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/admin/terms");
+    });
+    const deletions = calls.filter((c) => c.method === "DELETE");
+    expect(deletions.map((c) => c.path)).toEqual(["/terms/t1"]);
+    expect(deletions[0]?.headers.get("Idempotency-Key")).toBeTruthy();
+  });
+
+  it.each([
+    { status: "draft", series: [seriesRow()] },
+    { status: "open_for_passes", series: [] },
+  ])("has no delete action for an ineligible term", async ({ status, series }) => {
+    stub({ "GET /terms/t1": { term: term({ status }), series } });
+    renderPage(<TermPage />);
+    await screen.findByRole("heading", { name: "Spring 2027" });
+    expect(screen.queryByRole("button", { name: "Delete Draft Term" })).toBeNull();
+  });
+
   it("adds a series with whole-kronor prices via bottom sheet", async () => {
     const user = userEvent.setup();
     stub({
@@ -352,6 +384,35 @@ describe("SeriesPage", () => {
       ],
     },
   };
+
+  it("warns about generated sessions before deleting a draft series", async () => {
+    stub({
+      ...base,
+      "GET /series/s1": { series: seriesRow({ canEditAdminFields: true, termStatus: "draft" }) },
+      "DELETE /series/s1": null,
+    });
+    renderPage(<SeriesPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Delete Draft Series" }));
+    const dialog = screen.getByRole("dialog", { name: "Delete draft series?" });
+    expect(within(dialog).getByText(/Thursday XD.*generated sessions/)).toBeTruthy();
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete Series" }));
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/admin/terms/t1");
+    });
+    expect(calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual(["/series/s1"]);
+  });
+
+  it.each([
+    { canEditAdminFields: true, termStatus: "open_for_passes" },
+    { canEditAdminFields: false, termStatus: "draft" },
+  ])("has no delete action for an ineligible series", async (fields) => {
+    stub({ ...base, "GET /series/s1": { series: seriesRow(fields) } });
+    renderPage(<SeriesPage />);
+    await screen.findByRole("heading", { name: "Thursday XD" });
+    expect(screen.queryByRole("button", { name: "Delete Draft Series" })).toBeNull();
+  });
 
   it("shows the pass cap, schedule link and current captains summary", async () => {
     const user = userEvent.setup();

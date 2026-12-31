@@ -14,6 +14,7 @@ import { cx } from "../../../lib/cx";
 import { navigate } from "../../../lib/navigate";
 import { useBackTarget } from "../../../shell/AppShell";
 import { useRouteParams } from "../../registry";
+import { DeleteDraftAction } from "./DeleteDraftAction";
 import { InvitedPlayersSheet } from "./InvitedPlayersSheet";
 import { SeriesFormSheet } from "./SeriesForm";
 import {
@@ -374,6 +375,16 @@ function SeriesDetail() {
                     onSaved={load.reload}
                   />
                 </>
+              ) : null}
+
+              {isAdminSeries && series.termStatus === "draft" ? (
+                <DeleteDraftAction
+                  kind="Series"
+                  name={series.name}
+                  path={path}
+                  returnTo={`/admin/terms/${encodeURIComponent(series.termId)}`}
+                  onConflict={load.reload}
+                />
               ) : null}
 
               <InvitedPlayersSheet

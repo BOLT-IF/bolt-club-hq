@@ -1,5 +1,5 @@
 import { and, asc, count, desc, eq, gt, inArray, isNull, ne, sql } from "drizzle-orm";
-import { Hono, type Context } from "hono";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
 import {
@@ -61,6 +61,16 @@ const actorOf = (c: Context<AppEnv>) => {
 
 const jsonBody = async (c: Context<AppEnv>): Promise<unknown> =>
   c.req.json().catch(() => null) as Promise<unknown>;
+
+function idempotentDraftDelete(route: string): MiddlewareHandler<AppEnv> {
+  const replay = idempotent(route, {
+    cacheClientErrors: false,
+    replayResponse: (_c, _body, status) =>
+      Promise.resolve(status === 204 ? new Response(null, { status }) : null),
+  });
+  // Keep the existing DELETE endpoints compatible with clients that omit the header.
+  return (c, next) => (c.req.header("Idempotency-Key") === undefined ? next() : replay(c, next));
+}
 
 function uniqueSeriesSlug(tx: Tx, reserved?: ReadonlySet<string>): Promise<string> {
   return uniqueSlug(async (candidate) => {
@@ -387,29 +397,34 @@ export default new Hono<AppEnv>()
     return c.json({ term: out.value });
   })
 
-  .delete("/terms/:id", requireGuard("admin"), async (c) => {
-    const { db, clock } = c.var;
-    const actor = actorOf(c);
-    const id = c.req.param("id");
-    const out = await db.transaction(async (tx): Promise<Out<null>> => {
-      const [row] = await tx.select().from(term).where(eq(term.id, id)).for("update");
-      if (!row) return fail(404, "not_found");
-      const [{ n } = { n: 0 }] = await tx
-        .select({ n: count() })
-        .from(series)
-        .where(eq(series.termId, id));
-      if (row.status !== "draft" || n > 0) return fail(409, "term_not_deletable");
-      await tx.delete(term).where(eq(term.id, id));
-      await audit(
-        tx,
-        clock,
-        { actorId: actor.id, action: "term.delete", entity: "term", entityId: id, before: row },
-        crypto.randomUUID(),
-      );
-      return ok(null);
-    });
-    return out.ok ? c.body(null, 204) : c.json(out.body, out.status);
-  })
+  .delete(
+    "/terms/:id",
+    requireGuard("admin"),
+    idempotentDraftDelete("DELETE /api/v1/terms/:id"),
+    async (c) => {
+      const { db, clock } = c.var;
+      const actor = actorOf(c);
+      const id = c.req.param("id");
+      const out = await db.transaction(async (tx): Promise<Out<null>> => {
+        const [row] = await tx.select().from(term).where(eq(term.id, id)).for("update");
+        if (!row) return fail(404, "not_found");
+        const [{ n } = { n: 0 }] = await tx
+          .select({ n: count() })
+          .from(series)
+          .where(eq(series.termId, id));
+        if (row.status !== "draft" || n > 0) return fail(409, "term_not_deletable");
+        await tx.delete(term).where(eq(term.id, id));
+        await audit(
+          tx,
+          clock,
+          { actorId: actor.id, action: "term.delete", entity: "term", entityId: id, before: row },
+          crypto.randomUUID(),
+        );
+        return ok(null);
+      });
+      return out.ok ? c.body(null, 204) : c.json(out.body, out.status);
+    },
+  )
 
   .post(
     "/terms/:id/clone",
@@ -663,7 +678,7 @@ export default new Hono<AppEnv>()
       const actor = requireActor(c);
       const includeRef = actor.role === "admin";
       const now = c.var.clock.now();
-      const [passHolders, inviteCountRow, upcomingGuestRows] = await Promise.all([
+      const [passHolders, inviteCountRow, upcomingGuestRows, [parent]] = await Promise.all([
         c.var.db
           .select({
             id: pass.id,
@@ -692,6 +707,7 @@ export default new Hono<AppEnv>()
               gt(event.maxGuestsPerMember, 0),
             ),
           ),
+        c.var.db.select({ status: term.status }).from(term).where(eq(term.id, found.termId)),
       ]);
       const invitedCount = inviteCountRow[0]?.n ?? 0;
       const upcomingGuestLimits = {
@@ -701,6 +717,7 @@ export default new Hono<AppEnv>()
       return c.json({
         series: {
           ...found,
+          termStatus: parent?.status,
           passHolders,
           invitedCount,
           canEditAdminFields: includeRef,
@@ -881,36 +898,57 @@ export default new Hono<AppEnv>()
     },
   )
 
-  .delete("/series/:id", requireGuard("admin"), async (c) => {
-    const { db, clock } = c.var;
-    const actor = actorOf(c);
-    const id = c.req.param("id");
-    const out = await db.transaction(async (tx): Promise<Out<null>> => {
-      const [row] = await tx.select().from(series).where(eq(series.id, id)).for("update");
-      if (!row) return fail(404, "not_found");
-      const [{ events } = { events: 0 }] = await tx
-        .select({ events: count() })
-        .from(event)
-        .where(eq(event.seriesId, id));
-      const [{ passes } = { passes: 0 }] = await tx
-        .select({ passes: count() })
-        .from(pass)
-        .where(eq(pass.seriesId, id));
-      if (events > 0 || passes > 0) return fail(409, "series_in_use", { events, passes });
-      await tx.delete(seriesCaptain).where(eq(seriesCaptain.seriesId, id));
-      await tx.delete(seriesDiscountEligible).where(eq(seriesDiscountEligible.seriesId, id));
-      await tx.delete(seriesInvitedMember).where(eq(seriesInvitedMember.seriesId, id));
-      await tx.delete(series).where(eq(series.id, id));
-      await audit(
-        tx,
-        clock,
-        { actorId: actor.id, action: "series.delete", entity: "series", entityId: id, before: row },
-        crypto.randomUUID(),
-      );
-      return ok(null);
-    });
-    return out.ok ? c.body(null, 204) : c.json(out.body, out.status);
-  })
+  .delete(
+    "/series/:id",
+    requireGuard("admin"),
+    idempotentDraftDelete("DELETE /api/v1/series/:id"),
+    async (c) => {
+      const { db, clock } = c.var;
+      const actor = actorOf(c);
+      const id = c.req.param("id");
+      try {
+        const out = await db.transaction(async (tx): Promise<Out<null>> => {
+          // Match the term-opening lock order so only one operation can win.
+          const [parent] = await tx
+            .select({ status: term.status })
+            .from(term)
+            .innerJoin(series, eq(series.termId, term.id))
+            .where(eq(series.id, id))
+            .for("update", { of: term });
+          if (!parent) return fail(404, "not_found");
+          if (parent.status !== "draft") return fail(409, "series_not_deletable");
+
+          const [row] = await tx.select().from(series).where(eq(series.id, id)).for("update");
+          if (!row) return fail(404, "not_found");
+          await tx.delete(event).where(and(eq(event.seriesId, id), eq(event.kind, "series")));
+          await tx.delete(seriesCaptain).where(eq(seriesCaptain.seriesId, id));
+          await tx.delete(seriesDiscountEligible).where(eq(seriesDiscountEligible.seriesId, id));
+          await tx.delete(series).where(eq(series.id, id));
+          await audit(
+            tx,
+            clock,
+            {
+              actorId: actor.id,
+              action: "series.delete",
+              entity: "series",
+              entityId: id,
+              before: row,
+            },
+            crypto.randomUUID(),
+          );
+          return ok(null);
+        });
+        return out.ok ? c.body(null, 204) : c.json(out.body, out.status);
+      } catch (error) {
+        // Foreign keys protect bookings, passes, ledger entries, and other events using the series.
+        const cause = error instanceof Error ? (error.cause ?? error) : error;
+        if (cause instanceof Error && "code" in cause && cause.code === "23503") {
+          return c.json({ error: "series_in_use" }, 409);
+        }
+        throw error;
+      }
+    },
+  )
 
   // Admin only: a captain cannot appoint captains, even for their own series.
   .put("/series/:id/captains", requireGuard("admin"), async (c) => {

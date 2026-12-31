@@ -31,14 +31,19 @@ export function inferClubYearFromDate(now: Date): { clubYear: number; season: Te
   return { clubYear: inferClubYear(date, season), season };
 }
 
-/** Resolves a term's season and clubYear, falling back to `startsOn` when nullable columns are unset. */
+/** Resolves a term's membership period, including Spring terms stored under their calendar year. */
 export function resolveTermMembershipPeriod(t: {
   startsOn: string;
   season: TermSeason | null;
   clubYear: number | null;
 }): { season: TermSeason; clubYear: number } {
-  const season = t.season ?? inferTermSeason(t.startsOn);
-  const clubYear = t.clubYear ?? inferClubYear(t.startsOn, season);
+  const dateSeason = inferTermSeason(t.startsOn);
+  const season = t.season ?? dateSeason;
+  const inferredYear = inferClubYear(t.startsOn, season);
+  // Spring 2027 may be stored as 2027, the second year of the 2026/2027 membership year.
+  const usesSpringCalendarYear =
+    season === "spring" && dateSeason === "spring" && t.clubYear === inferredYear + 1;
+  const clubYear = usesSpringCalendarYear ? inferredYear : (t.clubYear ?? inferredYear);
   return { season, clubYear };
 }
 

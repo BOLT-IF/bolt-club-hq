@@ -21,6 +21,7 @@ import { FixedClock } from "../core/clock";
 import { configureRequestDeps } from "../core/context";
 import { TEST_IDENTITY_HEADER } from "../core/test-identity";
 import { createEvent } from "../events/model";
+import ledgerRoutes from "../ledger/routes";
 import { createLedgerService } from "../ledger/service";
 import { requestIdMiddleware } from "../ops/logging";
 import { configureRsvpDeps } from "../rsvp/deps";
@@ -48,6 +49,7 @@ describe("passes routes (S5.3)", () => {
     new Hono<AppEnv>()
       .use("*", requestIdMiddleware({ now: () => clock.now().getTime() }))
       .route("/", passesRoutes)
+      .route("/", ledgerRoutes)
       .route("/", rsvpRoutes)
       .route("/", termsRoutes);
 
@@ -1152,6 +1154,71 @@ describe("passes routes (S5.3)", () => {
   });
 
   describe("club fee auto-charge on pass", () => {
+    it("uses Fall coverage for Spring passes when the term stores the Spring calendar year", async () => {
+      const fallPaid = await makeMember(t.db);
+      const externalFallPaid = await makeMember(t.db);
+      const springJoiner = await makeMember(t.db);
+      clock.set("2026-09-01T10:00:00Z");
+
+      expect(
+        await call(admin, "POST", "/admin/club-fees/charge", {
+          body: { clubYear: 2026, season: "fall", memberIds: [fallPaid.id] },
+        }),
+      ).toMatchObject({ status: 200, body: { chargedCount: 1 } });
+      expect(
+        await call(admin, "POST", "/admin/payments", {
+          body: { memberId: fallPaid.id, amountSek: 160 },
+        }),
+      ).toMatchObject({ status: 201, body: { balanceSek: 0 } });
+      expect(
+        await call(admin, "POST", "/admin/club-fees/mark-external-fall", {
+          body: { clubYear: 2026, memberIds: [externalFallPaid.id] },
+        }),
+      ).toMatchObject({ status: 200, body: { markedCount: 1 } });
+
+      clock.set("2027-01-05T10:00:00Z");
+      const { termId, seriesId } = await seedSeriesWithDates({
+        startsOn: "2027-01-14",
+        endsOn: "2027-01-21",
+        passPrice: 900,
+      });
+      await t.db.update(term).set({ season: "spring", clubYear: 2027 }).where(eq(term.id, termId));
+
+      const review = await call(admin, "GET", `/admin/passes/assignable/${seriesId}`);
+      expect(review.status).toBe(200);
+      expect(review.body.members).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ memberId: fallPaid.id, clubFeeSek: 0 }),
+          expect.objectContaining({ memberId: externalFallPaid.id, clubFeeSek: 0 }),
+          expect.objectContaining({ memberId: springJoiner.id, clubFeeSek: 85 }),
+        ]),
+      );
+
+      expect(await call(fallPaid, "POST", "/passes", { body: { seriesId } })).toMatchObject({
+        status: 201,
+      });
+      expect(
+        await call(admin, "POST", "/admin/passes/bulk", {
+          body: {
+            seriesId,
+            eventsCovered: 2,
+            assignments: [
+              { memberId: externalFallPaid.id, passPriceSek: 900, clubFeeSek: 0 },
+              { memberId: springJoiner.id, passPriceSek: 900, clubFeeSek: 85 },
+            ],
+          },
+        }),
+      ).toMatchObject({ status: 201, body: { totalChargedSek: 1885 } });
+
+      const ledger = createLedgerService({ db: t.db, clock });
+      expect(await ledger.balance(fallPaid.id)).toBe(900);
+      expect(await ledger.balance(externalFallPaid.id)).toBe(900);
+      expect(await ledger.balance(springJoiner.id)).toBe(985);
+      expect(await t.db.select().from(clubFee).where(eq(clubFee.season, "spring"))).toEqual([
+        expect.objectContaining({ memberId: springJoiner.id, clubYear: 2026, amountSek: 85 }),
+      ]);
+    });
+
     it("charges Fall fee (160) once on first Fall pass and exempts second Fall pass and Spring pass in same clubYear", async () => {
       const m = await makeMember(t.db, { displayName: "Fall Buyer" });
       clock.set("2026-09-01T10:00:00Z");

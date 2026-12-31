@@ -11,11 +11,10 @@ import {
   SearchIcon,
   Skeleton,
   StatusChip,
-  useToast,
 } from "../../../components/ui";
 import { useFeatureFlag, useFeatureFlagsLoaded } from "../../../lib/flags";
 import { navigate } from "../../../lib/navigate";
-import { AssignPassSheet } from "./AssignPassSheet";
+import { BulkAssignPassSheet } from "./BulkAssignPassSheet";
 import { RevokePassDialog } from "./RevokePassDialog";
 import { balanceTone, describeBalance, type AdminPassRow, type BalanceRow } from "./moneyApi";
 import "../../members/members.css";
@@ -158,7 +157,6 @@ export function AdminBalances() {
   const flagsLoaded = useFeatureFlagsLoaded();
   const moneyOn = useFeatureFlag("money");
   const receiptsOn = useFeatureFlag("receipts");
-  const toast = useToast();
   const [state, setState] = useState<State>({ kind: "loading" });
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
@@ -302,7 +300,7 @@ export function AdminBalances() {
           <span className="bcq-money-action-pill__icon" aria-hidden="true">
             <TicketIcon />
           </span>
-          <span>Assign Pass</span>
+          <span>Assign Passes</span>
           <span className="bcq-money-action-pill__chevron" aria-hidden="true">
             <ChevronRightIcon />
           </span>
@@ -544,16 +542,11 @@ export function AdminBalances() {
       />
 
       {assignOpen ? (
-        <AssignPassSheet
-          members={state.rows}
+        <BulkAssignPassSheet
           onClose={() => {
             setAssignOpen(false);
           }}
-          onAssigned={({ displayName }) => {
-            toast.show(`Assigned pass to ${displayName}.`, "success");
-            setAssignOpen(false);
-            load();
-          }}
+          onAssigned={load}
         />
       ) : null}
     </section>

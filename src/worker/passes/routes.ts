@@ -2,11 +2,13 @@ import { Hono, type Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
 import { LedgerError, MAX_AMOUNT_SEK } from "../../domain/ledger";
+import type { BulkPassAssignment, PassAssignmentCharge } from "../../domain/pass-assignment";
 import { contextMiddleware } from "../core/context";
 import { idempotent as createIdempotent } from "../core/idempotency";
 import { requireActor, requireGuard } from "../core/permissions";
 import { LEDGER_ERROR_STATUS } from "../ledger/admin-routes";
 import type { AppEnv } from "../types";
+import { assignPassesInBulk, listAssignablePasses, previewBulkPassAssignment } from "./bulk";
 import {
   issuePass,
   listAdminPasses,
@@ -106,6 +108,62 @@ function parseAdminGrantBody(
   return { ok: true, memberId: raw.memberId.trim(), seriesId: raw.seriesId.trim() };
 }
 
+function parseBulkAssignment(raw: Record<string, unknown> | null): BulkPassAssignment | null {
+  if (
+    !raw ||
+    Object.keys(raw).some(
+      (key) => key !== "seriesId" && key !== "eventsCovered" && key !== "assignments",
+    )
+  )
+    return null;
+  const { seriesId, eventsCovered, assignments } = raw;
+  if (
+    typeof seriesId !== "string" ||
+    !seriesId.trim() ||
+    typeof eventsCovered !== "number" ||
+    !Number.isSafeInteger(eventsCovered) ||
+    eventsCovered < 1 ||
+    !Array.isArray(assignments) ||
+    assignments.length < 1 ||
+    assignments.length > 1000
+  )
+    return null;
+  const charges: PassAssignmentCharge[] = [];
+  const ids = new Set<string>();
+  for (const assignment of assignments as unknown[]) {
+    if (
+      !assignment ||
+      typeof assignment !== "object" ||
+      Array.isArray(assignment) ||
+      Object.keys(assignment).some(
+        (key) => key !== "memberId" && key !== "passPriceSek" && key !== "clubFeeSek",
+      )
+    )
+      return null;
+    const { memberId, passPriceSek, clubFeeSek } = assignment as Record<string, unknown>;
+    if (
+      typeof memberId !== "string" ||
+      !memberId.trim() ||
+      ids.has(memberId.trim()) ||
+      !isQuotedAmount(passPriceSek) ||
+      !isQuotedAmount(clubFeeSek)
+    )
+      return null;
+    ids.add(memberId.trim());
+    charges.push({ memberId: memberId.trim(), passPriceSek, clubFeeSek });
+  }
+  return { seriesId: seriesId.trim(), eventsCovered, assignments: charges };
+}
+
+function isQuotedAmount(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value <= MAX_AMOUNT_SEK
+  );
+}
+
 function parseRevokeBody(
   raw: Record<string, unknown> | null,
 ): { ok: true; note?: string } | { ok: false; error: string } {
@@ -154,6 +212,24 @@ export default new Hono<AppEnv>()
       includeRestricted: true,
     });
     return c.json(data);
+  })
+
+  .get("/admin/passes/assignable", context, requireGuard("admin"), async (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json({ offers: await listAssignablePasses(c.var.db, c.var.clock, actorOf(c)) });
+  })
+
+  .get("/admin/passes/assignable/:seriesId", context, requireGuard("admin"), async (c) => {
+    c.header("Cache-Control", "no-store");
+    return run(c, 200, () =>
+      previewBulkPassAssignment(c.var.db, c.var.clock, actorOf(c), c.req.param("seriesId")),
+    );
+  })
+
+  .post("/admin/passes/bulk", context, requireGuard("admin"), idempotent, async (c) => {
+    const input = parseBulkAssignment(await jsonObject(c));
+    if (!input) return c.json({ error: "invalid_body" }, 400);
+    return run(c, 201, () => assignPassesInBulk(c.var.db, c.var.clock, actorOf(c), input));
   })
 
   .post("/admin/passes", context, requireGuard("admin"), idempotent, async (c) => {

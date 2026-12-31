@@ -197,6 +197,7 @@ function ScheduleBody({
   );
 
   const hasSkipChanges = !setsEqual(skip, series.skipDates);
+  const occurrenceCount = occurrences.filter((occurrence) => !occurrence.skipped).length;
   const draftRemovals = occurrences.flatMap(({ date, event, canSkipDraftEvent }) =>
     canSkipDraftEvent && event && skip.has(date) && !series.skipDates.includes(date)
       ? [{ date, id: event.id }]
@@ -329,7 +330,7 @@ function ScheduleBody({
       ) : null}
 
       <div className="bcq-terms-sec-head">
-        <h2 className="bcq-terms-sec-label">Occurrences ({occurrences.length})</h2>
+        <h2 className="bcq-terms-sec-label">Occurrences ({occurrenceCount})</h2>
         {canBatchSelect ? (
           selectMode ? (
             <div className="bcq-occ-sec-actions">

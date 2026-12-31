@@ -20,9 +20,10 @@ import { useFeatureFlag, useFeatureFlagsLoaded } from "../../../lib/flags";
 import {
   describePassError,
   fetchPassOffers,
+  isCurrentPass,
   isFinalPassRefusal,
   purchasePass,
-  type MemberPass,
+  type ListedMemberPass,
   type PassOffer,
   type PassesOverview,
 } from "./passesApi";
@@ -136,10 +137,12 @@ function OwnedPassCard({
   pass,
   offer,
 }: {
-  readonly pass: MemberPass;
+  readonly pass: ListedMemberPass;
   readonly offer?: PassOffer | undefined;
 }) {
-  const isActiveWithOffer = pass.status === "active" && offer !== undefined;
+  const isRevoked = pass.status === "revoked";
+  const isTermClosed = pass.termStatus === "closed";
+  const isActiveWithOffer = isCurrentPass(pass) && offer !== undefined;
   const schedule = offer ? formatSchedule(offer) : "";
   const purchasedDate = dateFmt.format(new Date(pass.purchasedAt));
 
@@ -148,8 +151,8 @@ function OwnedPassCard({
       <div className="bcq-pass-card__header">
         <div className="bcq-pass-card__head">
           <h3 className="bcq-pass-card__title">{formatCardTitle(pass.seriesName)}</h3>
-          <StatusChip tone={pass.status === "active" ? "success" : "danger"}>
-            {pass.status === "active" ? "Active" : "Revoked"}
+          <StatusChip tone={isRevoked ? "danger" : isTermClosed ? "neutral" : "success"}>
+            {isRevoked ? "Revoked" : isTermClosed ? "Term Closed" : "Active"}
           </StatusChip>
         </div>
         <p className="bcq-pass-card__meta">
@@ -311,8 +314,9 @@ export function PassesPage() {
 
   const { offers, passes } = state.data;
   const offersBySeriesId = new Map(offers.map((o) => [o.seriesId, o]));
-  const activePasses = passes.filter((p) => p.status === "active");
-  const revokedPasses = passes.filter((p) => p.status !== "active");
+  const activePasses = passes.filter(isCurrentPass);
+  const pastPasses = passes.filter((p) => p.status === "active" && p.termStatus === "closed");
+  const revokedPasses = passes.filter((p) => p.status === "revoked");
   const unownedOffers = offers.filter((offer) => !offer.alreadyOwned);
   const availableOffers = [
     ...unownedOffers.filter((offer) => offer.seatsRemaining > 0),
@@ -358,6 +362,16 @@ export function PassesPage() {
           </ul>
         )}
       </section>
+
+      {pastPasses.length > 0 ? (
+        <DisclosureSection label={`Past Passes (${String(pastPasses.length)})`}>
+          <ul className="bcq-passes__list" aria-label="Past passes">
+            {pastPasses.map((p) => (
+              <OwnedPassCard key={p.id} pass={p} />
+            ))}
+          </ul>
+        </DisclosureSection>
+      ) : null}
 
       {revokedPasses.length > 0 ? (
         <DisclosureSection label={`Revoked Passes (${String(revokedPasses.length)})`}>

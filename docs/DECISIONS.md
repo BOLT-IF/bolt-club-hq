@@ -4,6 +4,10 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2026-12-31: Closed terms in member pass history
+
+- The pass overview returns each owned pass's `termStatus`. Show unrevoked passes from closed terms under **Past Passes** with a **Term Closed** badge and omit them from Home's active-pass list. Revoked passes keep their **Revoked** badge. Term closure preserves the purchase, ledger, and booking rules.
+
 ## 2026-12-30: Delete draft terms and series
 
 - **Decision:** Admins can delete empty draft terms and series that belong to a draft term. Series deletion removes its generated sessions in the same transaction. Linked records such as bookings, passes, and ledger entries block deletion. Deletion closes when the term opens for passes.

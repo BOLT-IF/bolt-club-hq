@@ -294,7 +294,10 @@ export async function listOffersAndPasses(
   actorOrMemberId: CurrentMember | string,
   clock: Clock,
   options: { includeRestricted?: boolean } = {},
-): Promise<{ offers: PassOfferView[]; passes: MemberPassView[] }> {
+): Promise<{
+  offers: PassOfferView[];
+  passes: (MemberPassView & { termStatus: TermRow["status"] })[];
+}> {
   const now = clock.now();
   const memberId = typeof actorOrMemberId === "string" ? actorOrMemberId : actorOrMemberId.id;
   let actor: CurrentMember | null;
@@ -348,6 +351,7 @@ export async function listOffersAndPasses(
       pass,
       seriesName: series.name,
       termName: term.name,
+      termStatus: term.status,
     })
     .from(pass)
     .innerJoin(series, eq(series.id, pass.seriesId))
@@ -419,11 +423,12 @@ export async function listOffersAndPasses(
 
   return {
     offers,
-    passes: myPasses.map(({ pass: p, seriesName, termName }) => ({
+    passes: myPasses.map(({ pass: p, seriesName, termName, termStatus }) => ({
       id: p.id,
       seriesId: p.seriesId,
       seriesName,
       termName,
+      termStatus,
       priceCharged: p.priceCharged,
       eventsCovered: p.eventsCovered,
       status: p.status,

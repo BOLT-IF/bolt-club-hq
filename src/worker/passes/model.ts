@@ -56,7 +56,7 @@ import {
 } from "../terms/occurrence-events";
 
 const DAY_MS = 86_400_000;
-const SALE_TERM_STATUSES = ["open_for_passes", "active"] as const;
+export const SALE_TERM_STATUSES = ["open_for_passes", "active"] as const;
 
 type SeriesRow = typeof series.$inferSelect;
 type TermRow = typeof term.$inferSelect;
@@ -136,7 +136,7 @@ function isOpenForPass(e: Pick<EventRow, "status" | "rsvpCloseAt" | "endsAt">, n
  * Uses concrete event rows where generated and falls back to `weeklyOccurrences` for
  * dates not yet generated (e.g. when a term opens for passes before `generate-events`).
  */
-function calculateOffer(
+export function calculateOffer(
   s: SeriesRow,
   t: TermRow,
   seriesEvents: readonly OccurrenceEvent[],
@@ -216,14 +216,25 @@ async function transitionOpenSeriesRsvps(
     .orderBy(asc(event.id))
     .for("update");
 
+  const tieredEvents = openEvents.filter((row) => row.allocationMode === "tiered");
+  if (tieredEvents.length === 0) return { changed: 0, nearestCloseAt: null };
+  const booked = await tx
+    .select()
+    .from(rsvp)
+    .where(
+      and(
+        eq(rsvp.memberId, input.memberId),
+        inArray(
+          rsvp.eventId,
+          tieredEvents.map((row) => row.id),
+        ),
+      ),
+    );
+  const rsvpByEvent = new Map(booked.map((row) => [row.eventId, row]));
   let changed = 0;
   let nearestCloseAt: Date | null = null;
-  for (const ev of openEvents) {
-    if (ev.allocationMode !== "tiered") continue;
-    const [existing] = await tx
-      .select()
-      .from(rsvp)
-      .where(and(eq(rsvp.eventId, ev.id), eq(rsvp.memberId, input.memberId)));
+  for (const ev of tieredEvents) {
+    const existing = rsvpByEvent.get(ev.id);
     if (!existing) continue;
 
     if (input.direction === "upgrade") {
@@ -438,21 +449,23 @@ export async function listOffersAndPasses(
   };
 }
 
+interface IssuePassInput {
+  seriesId: string;
+  memberId: string;
+  actorId: string;
+  grant?: { actor: CurrentMember; customPriceSek?: number };
+}
+
+interface IssuedPass {
+  pass: MemberPassView & { memberId: string; grantedBy: string | null };
+  upgradedRsvps: number;
+}
+
 export async function issuePass(
   db: Db,
   clock: Clock,
-  input: {
-    seriesId: string;
-    memberId: string;
-    actorId: string;
-    grant?: { actor: CurrentMember; customPriceSek?: number };
-  },
-): Promise<
-  ServiceOut<{
-    pass: MemberPassView & { memberId: string; grantedBy: string | null };
-    upgradedRsvps: number;
-  }>
-> {
+  input: IssuePassInput,
+): Promise<ServiceOut<IssuedPass>> {
   const now = clock.now();
   return db.transaction(async (tx) => {
     if (input.grant) {
@@ -547,99 +560,126 @@ export async function issuePass(
       selfLedgerFlagged = verdict === "allow_flagged";
     }
 
-    const passId = `pas_${crypto.randomUUID()}`;
-    const [created] = await tx
-      .insert(pass)
-      .values({
-        id: passId,
+    const { pass: issued, upgradedRsvps } = await writeIssuedPass(tx, clock, input, {
+      series: s,
+      term: t,
+      now,
+      priceCharged,
+      eventsCovered: calc.remainingEvents,
+      selfLedgerFlagged,
+    });
+    return ok({ pass: issued, upgradedRsvps });
+  });
+}
+
+/** Persists an assignment after the caller validates eligibility and holds the series lock. */
+export async function writeIssuedPass(
+  tx: Tx,
+  clock: Clock,
+  input: IssuePassInput,
+  quote: {
+    series: SeriesRow;
+    term: TermRow;
+    now: Date;
+    priceCharged: number;
+    eventsCovered: number;
+    selfLedgerFlagged: boolean;
+  },
+): Promise<IssuedPass & { clubFeeSek: number }> {
+  const { series: s, term: t, now, priceCharged, eventsCovered, selfLedgerFlagged } = quote;
+  const passId = `pas_${crypto.randomUUID()}`;
+  const [created] = await tx
+    .insert(pass)
+    .values({
+      id: passId,
+      memberId: input.memberId,
+      seriesId: s.id,
+      priceCharged,
+      eventsCovered,
+      status: "active",
+      purchasedAt: now,
+      grantedBy: input.grant ? input.grant.actor.id : null,
+    })
+    .returning();
+  if (!created) throw new Error("issuePass: insert returned no row");
+
+  if (priceCharged > 0) {
+    await createLedgerService({ db: tx, clock }).charge({
+      memberId: input.memberId,
+      amountSek: priceCharged,
+      reason: "pass",
+      passId,
+      ...(input.grant ? { actor: input.grant.actor } : {}),
+      note: `${s.name} (${String(eventsCovered)} sessions)`,
+      idempotencyKey: `pass:${passId}`,
+    });
+  }
+
+  const period = resolveTermMembershipPeriod(t);
+  const clubFee = await ensureClubFeeForMember(tx, clock, {
+    memberId: input.memberId,
+    clubYear: period.clubYear,
+    season: period.season,
+    ...(input.grant ? { actor: input.grant.actor } : {}),
+  });
+
+  const { changed: upgradedRsvps } = await transitionOpenSeriesRsvps(tx, clock, {
+    seriesId: s.id,
+    memberId: input.memberId,
+    now,
+    direction: "upgrade",
+  });
+
+  if (input.grant) {
+    const priceNote = priceCharged === 0 ? "complimentary (0 kr)" : `${String(priceCharged)} kr`;
+    await createNotifyPort({ db: tx, clock }).notify({
+      memberId: input.memberId,
+      category: "payment_status",
+      title: "Pass granted",
+      body: `You were granted a ${s.name} pass (${priceNote}). ${passTermsNotice(eventsCovered)}`,
+      link: "/money/passes",
+      idempotencyKey: `pass-grant:${passId}`,
+    });
+  }
+
+  await audit(
+    tx,
+    clock,
+    {
+      actorId: input.actorId,
+      action: input.grant ? "pass.grant" : "pass.purchase",
+      entity: "pass",
+      entityId: passId,
+      after: {
         memberId: input.memberId,
         seriesId: s.id,
         priceCharged,
-        eventsCovered: calc.remainingEvents,
-        status: "active",
-        purchasedAt: now,
-        grantedBy: input.grant ? input.grant.actor.id : null,
-      })
-      .returning();
-    if (!created) throw new Error("issuePass: insert returned no row");
-
-    if (priceCharged > 0) {
-      await createLedgerService({ db: tx, clock }).charge({
-        memberId: input.memberId,
-        amountSek: priceCharged,
-        reason: "pass",
-        passId,
-        ...(input.grant ? { actor: input.grant.actor } : {}),
-        note: `${s.name} (${String(calc.remainingEvents)} sessions)`,
-        idempotencyKey: `pass:${passId}`,
-      });
-    }
-
-    const period = resolveTermMembershipPeriod(t);
-    await ensureClubFeeForMember(tx, clock, {
-      memberId: input.memberId,
-      clubYear: period.clubYear,
-      season: period.season,
-      ...(input.grant ? { actor: input.grant.actor } : {}),
-    });
-
-    const { changed: upgradedRsvps } = await transitionOpenSeriesRsvps(tx, clock, {
-      seriesId: s.id,
-      memberId: input.memberId,
-      now,
-      direction: "upgrade",
-    });
-
-    if (input.grant) {
-      const priceNote = priceCharged === 0 ? "complimentary (0 kr)" : `${String(priceCharged)} kr`;
-      await createNotifyPort({ db: tx, clock }).notify({
-        memberId: input.memberId,
-        category: "payment_status",
-        title: "Pass granted",
-        body: `You were granted a ${s.name} pass (${priceNote}). ${passTermsNotice(calc.remainingEvents)}`,
-        link: "/money/passes",
-        idempotencyKey: `pass-grant:${passId}`,
-      });
-    }
-
-    await audit(
-      tx,
-      clock,
-      {
-        actorId: input.actorId,
-        action: input.grant ? "pass.grant" : "pass.purchase",
-        entity: "pass",
-        entityId: passId,
-        after: {
-          memberId: input.memberId,
-          seriesId: s.id,
-          priceCharged,
-          eventsCovered: calc.remainingEvents,
-          upgradedRsvps,
-          grantedBy: created.grantedBy,
-          ...(input.grant && priceCharged === 0 ? { selfLedgerFlagged } : {}),
-        },
-      },
-      crypto.randomUUID(),
-    );
-
-    return ok({
-      pass: {
-        id: created.id,
-        memberId: created.memberId,
-        seriesId: created.seriesId,
-        seriesName: s.name,
-        termName: t.name,
-        priceCharged: created.priceCharged,
-        eventsCovered: created.eventsCovered,
-        status: created.status,
-        purchasedAt: created.purchasedAt.toISOString(),
-        revokedAt: null,
+        eventsCovered,
+        upgradedRsvps,
         grantedBy: created.grantedBy,
+        ...(input.grant && priceCharged === 0 ? { selfLedgerFlagged } : {}),
       },
-      upgradedRsvps,
-    });
-  });
+    },
+    crypto.randomUUID(),
+  );
+
+  return {
+    pass: {
+      id: created.id,
+      memberId: created.memberId,
+      seriesId: created.seriesId,
+      seriesName: s.name,
+      termName: t.name,
+      priceCharged: created.priceCharged,
+      eventsCovered: created.eventsCovered,
+      status: created.status,
+      purchasedAt: created.purchasedAt.toISOString(),
+      revokedAt: null,
+      grantedBy: created.grantedBy,
+    },
+    upgradedRsvps,
+    clubFeeSek: clubFee.charged ? clubFee.amountSek : 0,
+  };
 }
 
 export async function listAdminPasses(db: Db, clock: Clock): Promise<{ passes: AdminPassView[] }> {

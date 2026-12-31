@@ -857,3 +857,46 @@
   color: var(--bcq-ink);
   font-variant-numeric: tabular-nums;
 }
+
+.bcq-bulk-pass-actions,
+.bcq-bulk-pass-capacity,
+.bcq-bulk-pass-total {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+.bcq-bulk-pass-actions > * {
+  flex: 1;
+}
+.bcq-bulk-pass-actions > span {
+  font-size: 0.875rem;
+  color: var(--bcq-muted);
+}
+.bcq-bulk-pass-member-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.bcq-pass-option input[type="checkbox"] {
+  margin-top: 0.18rem;
+  width: 1.125rem;
+  height: 1.125rem;
+  flex-shrink: 0;
+  accent-color: var(--bcq-brand);
+}
+.bcq-bulk-pass-heading {
+  margin: 0 0 0.375rem;
+  font-size: 1rem;
+}
+.bcq-bulk-pass-capacity {
+  margin: 0;
+}
+.bcq-bulk-pass-review-row {
+  cursor: default;
+}
+.bcq-bulk-pass-total {
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--bcq-line);
+}

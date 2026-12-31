@@ -21,7 +21,7 @@ Flag: `FLAG_EVENTS` (`"on"` in production `wrangler.jsonc`, `"off"` in previews)
 | `PUT /series/:id/captains` | admin | `{ memberIds }` replaces the set; active members only |
 | `PUT /series/:id/discount-eligible` | admin | `{ memberIds }` replaces returning-member discount eligibility (`0002_series_discount.sql`, `#82`) |
 | `GET /series/:id/occurrences` | admin or captain of it | term dates for the weekday, `skipped` flag, `event` once generated, `canEditAdminFields` flag (S3.2) |
-| `PUT /series/:id/skip-dates` | admin | `{ skipDates, overrideLock? }`; 409 `skip_dates_locked`, `skip_date_has_event` (S3.2) |
+| `PUT /series/:id/skip-dates` | admin | `{ skipDates, overrideLock?, removeDraftEventIds? }`. Removing generated draft occurrences requires `Idempotency-Key` and rejects stale or linked occurrences (S3.2). |
 | `POST /series/:id/generate-events` | admin | idempotent; creates missing future dates only; returns `{ created, events }` (S3.2) |
 | `PATCH /series/:id/occurrences/:eventId` | admin; captain (`location`, `maxGuestsPerMember`, `rsvpCloseOffsetMin`) | before RSVP close only; `title`/`adhocFee`/`capacity`/`startTime`/`durationMin` admin; cap-below-sold needs `overrideCapBelowSold` (S3.2) |
 
@@ -41,6 +41,7 @@ Every mutation writes an `audit_log` row in the same transaction.
 
 - Pure maths in `src/domain/recurrence.ts`: `weeklyOccurrences`, `occurrenceAt`, `zonedTimeToUtc`, `localParts` (Europe/Stockholm through `Intl`). `rsvp_close_at = starts_at − offset` in absolute minutes.
 - Routes in `src/worker/terms/recurrence-routes.ts`, mounted by `routes.ts` with `.route("/", recurrenceRoutes)` after the `/series/*` context middleware.
+- A scheduled occurrence flagged `canSkipDraftEvent` can be removed from a draft term by confirming **Save Skip-Dates**. The worker deletes only the confirmed event IDs, updates the skip list, and recalculates the pass cap in one transaction.
 - An occurrence is identified by its local date; generation never touches a date that already has an event (edited or cancelled). New events call `markDue` for their close time.
 - Admin screen: `/admin/terms/series/:id/schedule` (`src/app/routes/admin/terms/schedule/`).
 

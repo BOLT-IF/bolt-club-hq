@@ -169,6 +169,35 @@ describe("passes routes (S5.3)", () => {
   });
 
   describe("offers & proration", () => {
+    it("returns the live term status for owned passes after a term closes", async () => {
+      const buyer = await makeMember(t.db);
+      const { termId, seriesId } = await seedSeriesWithDates({ termStatus: "active" });
+      const purchase = await call(buyer, "POST", "/passes", { body: { seriesId } });
+      expect(purchase.status).toBe(201);
+
+      const before = await call(buyer, "GET", "/passes/offers");
+      expect(before.status).toBe(200);
+      expect(before.body.passes[0]).toMatchObject({
+        seriesId,
+        status: "active",
+        termStatus: "active",
+      });
+
+      expect(
+        (await call(admin, "PATCH", `/terms/${termId}`, { body: { status: "closed" } })).status,
+      ).toBe(200);
+      const after = await call(buyer, "GET", "/passes/offers");
+      expect(after.status).toBe(200);
+      expect(after.body.offers).toHaveLength(0);
+      expect(after.body.passes).toHaveLength(1);
+      expect(after.body.passes[0]).toMatchObject({
+        id: purchase.body.pass.id,
+        seriesId,
+        status: "active",
+        termStatus: "closed",
+      });
+    });
+
     it("offers active/open_for_passes series with prorated half-up price, and hides 0-remaining or draft/closed", async () => {
       const member = await makeMember(t.db);
       // 4 Thursdays in 2027-03: 04, 11, 18, 25. Advance clock so 04 and 11 are closed (2 remain).

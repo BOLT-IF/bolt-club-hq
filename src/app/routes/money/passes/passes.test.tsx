@@ -34,6 +34,7 @@ const ownedPass = {
   seriesId: "ser_2",
   seriesName: "Sunday Mixed",
   termName: "Spring 2027",
+  termStatus: "open_for_passes",
   priceCharged: 1200,
   eventsCovered: 10,
   status: "active" as const,
@@ -275,6 +276,46 @@ describe("member passes page", () => {
     expect(within(ownedList).getByText(/^Paid 850 kr · Purchased /)).toBeTruthy();
   });
 
+  it("shows a closed term's pass in Past Passes and keeps open-term passes without offers current", async () => {
+    stubApi(undefined, {
+      passesPayload: {
+        offers: [offer1],
+        passes: [
+          ownedPass,
+          {
+            ...ownedPass,
+            id: "pas_past",
+            seriesId: "ser_past",
+            seriesName: "Wednesday MD - Tournament Lab",
+            termName: "Fall 2026",
+            termStatus: "closed",
+            priceCharged: 850,
+            eventsCovered: 5,
+            purchasedAt: "2026-11-28T10:00:00.000Z",
+          },
+        ],
+      },
+    });
+    renderWith(<PassesPage />);
+
+    const ownedList = await screen.findByRole("list", { name: "Your passes" });
+    expect(within(ownedList).getByText("Sunday Mixed")).toBeTruthy();
+    expect(within(ownedList).getByText("Active")).toBeTruthy();
+    expect(within(ownedList).queryByText("Wednesday MD - Tournament Lab")).toBeNull();
+
+    const toggle = screen.getByRole("button", { name: "Past Passes (1)" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+
+    const pastList = screen.getByRole("list", { name: "Past passes" });
+    expect(within(pastList).getByText("Wednesday MD - Tournament Lab")).toBeTruthy();
+    expect(within(pastList).getByText("Fall 2026")).toBeTruthy();
+    expect(within(pastList).getByText("Term Closed")).toBeTruthy();
+    expect(
+      within(pastList).getByText("Paid 850 kr · Up to 5 sessions · Purchased 28 Nov 2026"),
+    ).toBeTruthy();
+  });
+
   it("collapses revoked passes below Available Passes and sorts sold-out offers last", async () => {
     stubApi(undefined, {
       passesPayload: {
@@ -310,6 +351,7 @@ describe("member passes page", () => {
             ...ownedPass,
             id: "pas_rev",
             seriesName: "Old Revoked Pass",
+            termStatus: "closed",
             status: "revoked" as const,
             revokedAt: "2027-02-01T10:00:00.000Z",
           },
@@ -332,6 +374,7 @@ describe("member passes page", () => {
     expect(within(items[1]!).queryByText(/no refunds/)).toBeNull();
 
     expect(screen.queryByRole("heading", { name: "Your Passes" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Past Passes/ })).toBeNull();
     const toggle = screen.getByRole("button", { name: "Revoked Passes (1)" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(toggle);

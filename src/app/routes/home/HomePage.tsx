@@ -17,7 +17,7 @@ import { useFeatureFlag } from "../../lib/flags";
 import { resolveNow } from "../../lib/time";
 import { formatRsvpAt, formatWhen } from "../events/format";
 import { groupUpcomingEvents } from "../events/grouping";
-import { fetchPassOffers, type MemberPass } from "../money/passes/passesApi";
+import { fetchPassOffers, isCurrentPass, type ListedMemberPass } from "../money/passes/passesApi";
 import { listPolls, type Poll } from "../polls/api";
 import "./home.css";
 
@@ -291,7 +291,7 @@ interface HomeData {
   readonly nowMs: number;
   readonly ledger: MyLedger | null;
   readonly pendingClaims: readonly PaymentClaimSummary[];
-  readonly activePasses: readonly MemberPass[];
+  readonly activePasses: readonly ListedMemberPass[];
   readonly offerCount: number;
   readonly openPolls: readonly Poll[];
   readonly adminTasks: {
@@ -431,9 +431,7 @@ export function HomePage() {
                 redirectOnUnauthorized: false,
               })
             : Promise.resolve({ claims: [] as PaymentClaimSummary[] }),
-          moneyOn && isActive
-            ? fetchPassOffers()
-            : Promise.resolve({ offers: [], passes: [] as MemberPass[] }),
+          moneyOn && isActive ? fetchPassOffers() : Promise.resolve({ offers: [], passes: [] }),
           pollsOn && isActive ? listPolls() : Promise.resolve([] as Poll[]),
           actor.role === "admin" && isActive
             ? apiFetch<{ requests: unknown[] }>("/admin/join-requests", {
@@ -463,7 +461,7 @@ export function HomePage() {
           nowMs: eventsData.nowMs,
           ledger: settledValue(ledgerRes, null),
           pendingClaims: claims.filter((c) => c.status === "pending"),
-          activePasses: passesData.passes.filter((p) => p.status === "active"),
+          activePasses: passesData.passes.filter(isCurrentPass),
           offerCount: passesData.offers.length,
           openPolls: polls.filter((p) => !p.closed),
           adminTasks:

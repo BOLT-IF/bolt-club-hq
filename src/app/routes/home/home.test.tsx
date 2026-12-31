@@ -263,11 +263,24 @@ describe("HomePage", () => {
               id: "pass_1",
               seriesId: "ser_1",
               seriesName: "Thu Mixed Doubles",
-              termName: "Autumn 2026",
+              termName: "Spring 2027",
+              termStatus: "active",
               priceCharged: 900,
               eventsCovered: 10,
               status: "active",
-              purchasedAt: "2026-09-01T10:00:00.000Z",
+              purchasedAt: "2027-01-10T10:00:00.000Z",
+              revokedAt: null,
+            },
+            {
+              id: "pass_past",
+              seriesId: "ser_past",
+              seriesName: "Wednesday Tournament Lab",
+              termName: "Fall 2026",
+              termStatus: "closed",
+              priceCharged: 850,
+              eventsCovered: 5,
+              status: "active",
+              purchasedAt: "2026-11-28T10:00:00.000Z",
               revokedAt: null,
             },
           ],
@@ -282,7 +295,8 @@ describe("HomePage", () => {
     expect(rsvpLink.getAttribute("href")).toBe("/events/k3f9xq2m");
     const passLink = screen.getByRole("link", { name: /Thu Mixed Doubles.*Active Pass/ });
     expect(passLink.getAttribute("href")).toBe("/money/passes");
-    expect(screen.getByText(/Autumn 2026/)).toBeTruthy();
+    expect(screen.getByText("Spring 2027")).toBeTruthy();
+    expect(screen.queryByText("Wednesday Tournament Lab")).toBeNull();
     expect(screen.queryByRole("heading", { name: "Unanswered Events" })).toBeNull();
   });
 

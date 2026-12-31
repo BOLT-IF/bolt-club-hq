@@ -36,9 +36,17 @@ export interface MemberPass {
   readonly revokedAt: string | null;
 }
 
+export interface ListedMemberPass extends MemberPass {
+  readonly termStatus: "draft" | "open_for_passes" | "active" | "closed";
+}
+
 export interface PassesOverview {
   readonly offers: readonly PassOffer[];
-  readonly passes: readonly MemberPass[];
+  readonly passes: readonly ListedMemberPass[];
+}
+
+export function isCurrentPass(pass: ListedMemberPass): boolean {
+  return pass.status === "active" && pass.termStatus !== "closed";
 }
 
 export interface PurchasePassResult {

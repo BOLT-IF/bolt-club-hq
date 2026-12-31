@@ -260,8 +260,9 @@ describe("SchedulePage", () => {
     expect(sent("PUT", "/series/s1/skip-dates")).toHaveLength(0);
     fireEvent.click(within(review).getByRole("button", { name: "Remove and Skip" }));
     expect(await screen.findByText("Skipped")).toBeTruthy();
-    expect(sent("PUT", "/series/s1/skip-dates")[0]).toMatchObject({
-      key: expect.any(String),
+    const [request] = sent("PUT", "/series/s1/skip-dates");
+    expect(request?.key).toBeTruthy();
+    expect(request).toMatchObject({
       body: { skipDates: [date, "2027-04-04"], removeDraftEventIds: ["e1"] },
     });
   });

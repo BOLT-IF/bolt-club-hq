@@ -466,7 +466,9 @@ function ScheduleBody({
                       disabled={busy || selectMode}
                       checked={skip.has(o.date)}
                       aria-label={`Skip ${dayLabel(o.date)}`}
-                      onChange={(e) => toggleSkip(o.date, e.target.checked)}
+                      onChange={(e) => {
+                        toggleSkip(o.date, e.target.checked);
+                      }}
                     />
                   </div>
                 ) : null}
@@ -519,7 +521,9 @@ function ScheduleBody({
         destructive
         disabled={busy}
         onConfirm={() => void saveSkips(false)}
-        onCancel={() => setConfirmDraftSkip(false)}
+        onCancel={() => {
+          setConfirmDraftSkip(false);
+        }}
       />
 
       <ConfirmDialog

@@ -187,8 +187,17 @@ describe("TermsPage", () => {
 
     await user.click(screen.getAllByRole("button", { name: /New Term/i })[0]!);
     const dialog = screen.getByRole("dialog", { name: "New Term" });
+    const form = within(dialog);
+    const membershipYear = form.getByLabelText("Membership Year");
+    await user.selectOptions(form.getByLabelText("Season"), "spring");
+    await user.type(membershipYear, "2027");
+    expect(form.queryByText(/2027\/2028/)).toBeNull();
+
     await user.type(within(dialog).getByLabelText("Name"), "Spring 2027");
     await user.type(within(dialog).getByLabelText("Starts On"), "2027-01-11");
+    expect(membershipYear).toHaveProperty("value", "2026");
+    await user.type(membershipYear, "2027");
+    expect(form.getByText(/2026\/2027/)).toBeTruthy();
     await user.type(within(dialog).getByLabelText("Ends On"), "2027-06-24");
     await user.click(within(dialog).getByRole("button", { name: /Create Term/i }));
 

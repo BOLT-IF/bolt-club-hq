@@ -60,6 +60,13 @@ it("fee contract keeps drafts out of bulk Kvitto options", () => {
     buildBulkPeriodOptions([{ ...TERMS[0]!, status: "draft" }], "term", new Date("2027-01-01")),
   ).toEqual([]);
 });
+it("distinguishes duplicate legacy term labels with dates in bulk Kvitto options", () => {
+  const legacy = { ...TERMS[0]!, id: "old", startsOn: "2027-09-01", endsOn: "2027-12-31" };
+  const options = buildBulkPeriodOptions([...TERMS, legacy], "term", new Date("2027-01-01"));
+  expect(options[0]?.label).toContain(legacy.startsOn);
+  expect(options[1]?.label).toContain(TERMS[0]!.startsOn);
+  expect(options[0]?.slugSource).toBe("Vårtermin 2027");
+});
 describe("parsePayerCsv", () => {
   it("treats blank input as no CSV provided", () => {
     const res = parsePayerCsv("   \n\t  ", MEMBERS, ISSUED_ON);

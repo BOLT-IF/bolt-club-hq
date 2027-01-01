@@ -749,6 +749,23 @@ describe("terms, series, captains, clone (S3.1)", () => {
       expect(res.body.term.name).toBe("Fall 2027");
     });
 
+    it("allows corrected clone dates after a 422 and still replays the success", async () => {
+      await seedTerm();
+      const clone = (startsOn: string) =>
+        call(
+          admin,
+          "POST",
+          "/terms/t1/clone",
+          { startsOn, endsOn: "2000-12-01" },
+          { "Idempotency-Key": "retry-dates" },
+        );
+      expect((await clone("2000-06-30")).status).toBe(422);
+      const corrected = await clone("2000-07-01");
+      expect(corrected.status).toBe(201);
+      expect((await clone("2000-07-01")).body.term.id).toBe(corrected.body.term.id);
+      expect((await clone("2000-07-02")).status).toBe(409);
+    });
+
     it("a replayed Idempotency-Key makes one clone; a missing key is 400", async () => {
       await seedSource();
       const first = await call(admin, "POST", "/terms/t1/clone", cloneBody, {

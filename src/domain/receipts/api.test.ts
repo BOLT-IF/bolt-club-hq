@@ -205,6 +205,24 @@ describe("listPeriodOptions", () => {
     });
   });
 
+  it("distinguishes duplicate legacy term labels with dates in individual Kvitto options", () => {
+    const data = input(multiPeriodLedger().rows);
+    const legacy = {
+      ...FALL_2026,
+      startsOn: "2027-08-20",
+      endsOn: "2027-12-10",
+      season: "spring" as const,
+    };
+    const options = listPeriodOptions({
+      ...data,
+      context: { ...data.context, terms: [SPRING_2027, legacy] },
+    });
+    expect(options.find((o) => o.ref.key === legacy.id)?.label).toContain(legacy.startsOn);
+    expect(options.find((o) => o.ref.key === SPRING_2027.id)?.label).toContain(
+      SPRING_2027.startsOn,
+    );
+  });
+
   it("minYear drops periods that ended before it", () => {
     const options = listPeriodOptions(input(multiPeriodLedger().rows), { minYear: 2027 });
     expect(options.map((o) => `${o.ref.kind}:${o.ref.key}`)).toEqual([

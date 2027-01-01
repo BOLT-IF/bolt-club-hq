@@ -189,8 +189,9 @@ describe("TermsPage", () => {
     await user.click(screen.getAllByRole("button", { name: /New Term/i })[0]!);
     const dialog = screen.getByRole("dialog", { name: "New Term" });
     const form = within(dialog);
-    await user.type(form.getByLabelText("Name"), "Spring 2027");
+    expect(form.queryByLabelText("Name")).toBeNull();
     await user.type(form.getByLabelText("Starts On"), "2027-01-11");
+    expect(form.getByText("Spring 2027")).toBeTruthy();
     expect(form.queryByLabelText("Membership Year")).toBeNull();
     expect(form.queryByLabelText("Season")).toBeNull();
     await user.type(within(dialog).getByLabelText("Ends On"), "2027-06-24");
@@ -201,7 +202,6 @@ describe("TermsPage", () => {
     });
     const post = calls.find((c) => c.method === "POST")!;
     expect(post.body).toEqual({
-      name: "Spring 2027",
       startsOn: "2027-01-11",
       endsOn: "2027-06-24",
     });
@@ -216,7 +216,7 @@ describe("TermsPage", () => {
     const user = userEvent.setup();
     stub({
       "GET /terms": { terms: [term({ status: "active" })] },
-      "POST /terms/t1/clone": { term: term({ id: "t2", name: "Autumn 2027" }), series: [] },
+      "POST /terms/t1/clone": { term: term({ id: "t2", name: "Fall 2027" }), series: [] },
     });
     renderPage(<TermsPage />);
     await user.click(await screen.findByRole("button", { name: "Actions for Spring 2027" }));
@@ -224,8 +224,9 @@ describe("TermsPage", () => {
     await user.click(within(actionSheet).getByRole("button", { name: "Clone Term" }));
 
     const dialog = screen.getByRole("dialog", { name: "Clone Spring 2027" });
-    await user.type(within(dialog).getByLabelText("Name"), "Autumn 2027");
+    expect(within(dialog).queryByLabelText("Name")).toBeNull();
     await user.type(within(dialog).getByLabelText("Starts On"), "2027-07-05");
+    expect(within(dialog).getByText("Fall 2027")).toBeTruthy();
     expect(within(dialog).queryByLabelText("Membership Year")).toBeNull();
     expect(within(dialog).queryByLabelText("Season")).toBeNull();
     await user.type(within(dialog).getByLabelText("Ends On"), "2027-12-20");
@@ -237,7 +238,6 @@ describe("TermsPage", () => {
     const clone = calls.find((c) => c.path === "/terms/t1/clone")!;
     expect(clone.headers.get("Idempotency-Key")).toBeTruthy();
     expect(clone.body).toEqual({
-      name: "Autumn 2027",
       startsOn: "2027-07-05",
       endsOn: "2027-12-20",
     });

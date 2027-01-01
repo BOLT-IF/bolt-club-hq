@@ -274,8 +274,7 @@ describe("terms, series, captains, clone (S3.1)", () => {
       expect(moved.body.term).toMatchObject({ season: "fall", clubYear: 2027 });
       const opened = await call(admin, "PATCH", path, { status: "open_for_passes" });
       expect(opened.status).toBe(200);
-      expect((await call(admin, "PATCH", path, { clubYear: 2028 })).status).toBe(409);
-      expect((await call(admin, "PATCH", path, { season: "spring" })).status).toBe(409);
+      expect((await call(admin, "PATCH", path, { startsOn: "2027-06-30" })).status).toBe(409);
     });
 
     it("lists terms with their series count; unknown id is 404", async () => {
@@ -296,7 +295,7 @@ describe("terms, series, captains, clone (S3.1)", () => {
       expect((await call(admin, "DELETE", "/terms/t3")).status).toBe(204);
     });
 
-    it("supports explicit season/clubYear on create, patch, and clone (auto-inferring when omitted)", async () => {
+    it("rejects fee overrides on drafts and uses the new start date when cloning", async () => {
       const created = await call(admin, "POST", "/terms", {
         name: "Fall 2026",
         startsOn: "2026-08-25",
@@ -309,8 +308,9 @@ describe("terms, series, captains, clone (S3.1)", () => {
         season: "spring",
         clubYear: 2025,
       });
-      expect(patched.status).toBe(200);
-      expect(patched.body.term).toMatchObject({ season: "spring", clubYear: 2025 });
+      expect(patched.status).toBe(422);
+      const source = await call(admin, "GET", `/terms/${String(created.body.term.id)}`);
+      expect(source.body.term).toMatchObject({ season: "fall", clubYear: 2026 });
 
       const cloned = await call(
         admin,

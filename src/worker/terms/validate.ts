@@ -108,13 +108,13 @@ function readNewTerm(input: unknown, required: readonly string[]): Parsed<Fields
 }
 
 export interface TermCreate {
-  name: string;
+  name?: string;
   startsOn: string;
   endsOn: string;
 }
 
 export function parseTermCreate(input: unknown): Parsed<TermCreate> {
-  const r = readNewTerm(input, ["name", "startsOn", "endsOn"]);
+  const r = readNewTerm(input, ["startsOn", "endsOn"]);
   if (!r.ok) return r;
   const order = validateDates(r.value);
   return order ? fail(order) : { ok: true, value: r.value as unknown as TermCreate };
@@ -135,18 +135,7 @@ export function parseTermPatch(input: unknown): Parsed<TermPatch> {
   return order ? fail(order) : { ok: true, value: r.value };
 }
 
-export interface CloneInput {
-  name?: string;
-  startsOn: string;
-  endsOn: string;
-}
-
-export function parseClone(input: unknown): Parsed<CloneInput> {
-  const r = readNewTerm(input, ["startsOn", "endsOn"]);
-  if (!r.ok) return r;
-  const order = validateDates(r.value);
-  return order ? fail(order) : { ok: true, value: r.value as unknown as CloneInput };
-}
+export const parseClone = parseTermCreate;
 
 const SERIES_SPECS = {
   name: text,

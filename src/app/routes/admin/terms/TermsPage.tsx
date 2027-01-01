@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 
+import { termFromStart } from "../../../../domain/club-fee";
 import { apiFetch, newIdempotencyKey } from "../../../api/client";
 import {
   ActionSheet,
@@ -68,39 +69,26 @@ function DateInputField({
 }
 
 function DateRangeFields({
-  name,
   starts,
   ends,
-  onName,
   onStarts,
   onEnds,
 }: {
-  readonly name: string;
   readonly starts: string;
   readonly ends: string;
-  readonly onName: (v: string) => void;
   readonly onStarts: (v: string) => void;
   readonly onEnds: (v: string) => void;
 }) {
+  const name = starts.length === 10 ? termFromStart(starts).name : "";
   return (
     <>
-      <label className="bcq-terms-field">
-        <span className="bcq-terms-field__label">Name</span>
-        <input
-          className="bcq-terms-input"
-          type="text"
-          placeholder="e.g. Fall 2027"
-          value={name}
-          required
-          onChange={(event) => {
-            onName(event.target.value);
-          }}
-        />
-      </label>
       <div className="bcq-form-grid-2">
         <DateInputField label="Starts On" value={starts} onChange={onStarts} required />
         <DateInputField label="Ends On" value={ends} onChange={onEnds} required />
       </div>
+      <output className="bcq-terms-field__label" aria-live="polite">
+        {name}
+      </output>
     </>
   );
 }
@@ -135,7 +123,6 @@ function NewTermSheet({
 }) {
   const toast = useToast();
   const formRef = useRef<HTMLFormElement>(null);
-  const [name, setName] = useState("");
   const [startsOn, setStartsOn] = useState("");
   const [endsOn, setEndsOn] = useState("");
   const [busy, setBusy] = useState(false);
@@ -146,9 +133,8 @@ function NewTermSheet({
     try {
       await apiFetch("/terms", {
         method: "POST",
-        body: { name, startsOn, endsOn },
+        body: { startsOn, endsOn },
       });
-      setName("");
       setStartsOn("");
       setEndsOn("");
       toast.show("Term created", "success");
@@ -188,10 +174,8 @@ function NewTermSheet({
         }}
       >
         <DateRangeFields
-          name={name}
           starts={startsOn}
           ends={endsOn}
-          onName={setName}
           onStarts={setStartsOn}
           onEnds={setEndsOn}
         />
@@ -209,7 +193,6 @@ function CloneSheet({
 }) {
   const toast = useToast();
   const formRef = useRef<HTMLFormElement>(null);
-  const [name, setName] = useState("");
   const [startsOn, setStartsOn] = useState("");
   const [endsOn, setEndsOn] = useState("");
   const [busy, setBusy] = useState(false);
@@ -221,10 +204,9 @@ function CloneSheet({
     if (formRef.current?.reportValidity() === false) return;
     setBusy(true);
     try {
-      const body = name.trim() ? { name, startsOn, endsOn } : { startsOn, endsOn };
       const res = await apiFetch<{ term: TermRow }>(`/terms/${source.id}/clone`, {
         method: "POST",
-        body,
+        body: { startsOn, endsOn },
         idempotencyKey: key,
       });
       toast.show("Term cloned", "success");
@@ -268,10 +250,8 @@ function CloneSheet({
           Copies the series only. No events, passes, captains or skip-dates come along.
         </p>
         <DateRangeFields
-          name={name}
           starts={startsOn}
           ends={endsOn}
-          onName={setName}
           onStarts={setStartsOn}
           onEnds={setEndsOn}
         />
@@ -429,6 +409,7 @@ function TermsList() {
       ) : null}
 
       <CloneSheet
+        key={cloning?.id ?? "closed"}
         source={cloning}
         onClose={() => {
           setCloning(null);

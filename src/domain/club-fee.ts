@@ -63,3 +63,9 @@ export function formatClubYear(clubYear: number): string {
 export function isClubYear(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 2000 && value <= 2100;
 }
+
+/** The shared PWA preview and persisted draft fields always use the start date. */
+export function termFromStart(startsOn: string) {
+  const period = resolveTermMembershipPeriod({ startsOn });
+  return { ...period, name: clubFeeSeasonLabel(period.clubYear, period.season) };
+}

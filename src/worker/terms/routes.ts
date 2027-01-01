@@ -13,7 +13,7 @@ import {
   seriesInvitedMember,
   term,
 } from "../../../db/schema";
-import { isClubYear, resolveTermMembershipPeriod } from "../../domain/club-fee";
+import { isClubYear, resolveTermMembershipPeriod, termFromStart } from "../../domain/club-fee";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
@@ -295,7 +295,7 @@ export default new Hono<AppEnv>()
     const row = await db.transaction(async (tx) => {
       const [created] = await tx
         .insert(term)
-        .values({ id, ...parsed.value, ...resolveTermMembershipPeriod(parsed.value) })
+        .values({ id, ...parsed.value, ...termFromStart(parsed.value.startsOn) })
         .returning();
       await audit(
         tx,
@@ -343,11 +343,38 @@ export default new Hono<AppEnv>()
         return fail(422, "invalid_input", { detail: "startsOn must be before endsOn" });
       }
 
+      if (patch.name !== undefined && (row.status === "draft" || row.season !== null)) {
+        return fail(422, "invalid_input", {
+          detail: "Term names are generated from the start date.",
+        });
+      }
       const changes = { ...patch };
       if (patch.startsOn !== undefined || patch.status === "open_for_passes") {
-        const period = resolveTermMembershipPeriod({ startsOn: patch.startsOn ?? row.startsOn });
+        const period = termFromStart(patch.startsOn ?? row.startsOn);
         if (!isClubYear(period.clubYear))
           return fail(422, "invalid_input", { detail: START_RANGE_ERROR });
+        if (patch.status === "open_for_passes") {
+          // Draft row locks alone cannot serialize admins opening different drafts.
+          await tx.execute(
+            sql`select pg_advisory_xact_lock(hashtext('term.open'),hashtext(${period.name}))`,
+          );
+          const published = await tx
+            .select({ startsOn: term.startsOn, season: term.season, clubYear: term.clubYear })
+            .from(term)
+            .where(ne(term.status, "draft"));
+          if (
+            published.some((t) => {
+              const prior = resolveTermMembershipPeriod(t);
+              return (
+                termFromStart(t.startsOn).name === period.name ||
+                (prior.season === period.season && prior.clubYear === period.clubYear)
+              );
+            })
+          )
+            return fail(409, "season_already_published", {
+              detail: `${period.name} already has a published term. Check the existing term before opening sales.`,
+            });
+        }
         Object.assign(changes, period);
       }
       const [updated] = await tx.update(term).set(changes).where(eq(term.id, id)).returning();
@@ -450,10 +477,9 @@ export default new Hono<AppEnv>()
           .insert(term)
           .values({
             id: newId,
-            name: parsed.value.name ?? `Copy of ${source.name}`,
             startsOn: parsed.value.startsOn,
             endsOn: parsed.value.endsOn,
-            ...resolveTermMembershipPeriod(parsed.value),
+            ...termFromStart(parsed.value.startsOn),
             clonedFromTermId: sourceId,
           })
           .returning();

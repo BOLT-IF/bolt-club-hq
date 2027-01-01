@@ -4,7 +4,7 @@ import {
   normalizePersonnummer,
   receiptIssueDate,
   termLabel,
-  termLabelEnglish,
+  termPickerLabel,
   validateAddress,
 } from "../../../../../../domain/receipts";
 import type {
@@ -112,21 +112,11 @@ export function buildBulkPeriodOptions(
         if (a.startsOn !== b.startsOn) return b.startsOn.localeCompare(a.startsOn);
         return a.id.localeCompare(b.id);
       });
-    return sorted.map((t) => {
-      const receiptTerm = {
-        id: t.id,
-        name: t.name,
-        startsOn: t.startsOn,
-        endsOn: t.endsOn,
-        season: t.season,
-        clubYear: t.clubYear,
-      };
-      return {
-        ref: { kind: "term", key: t.id },
-        label: termLabelEnglish(receiptTerm),
-        slugSource: termLabel(receiptTerm),
-      };
-    });
+    return sorted.map((t) => ({
+      ref: { kind: "term" as const, key: t.id },
+      label: termPickerLabel(t, sorted),
+      slugSource: termLabel(t),
+    }));
   }
 
   if (kind === "calendar_year") {

@@ -459,7 +459,7 @@ export default new Hono<AppEnv>()
   .post(
     "/terms/:id/clone",
     requireGuard("admin"),
-    idempotent("POST /api/v1/terms/:id/clone"),
+    idempotent("POST /api/v1/terms/:id/clone", { cacheClientErrors: false }),
     async (c) => {
       const parsed = parseClone(await jsonBody(c));
       if (!parsed.ok) return invalid(c, parsed.error);

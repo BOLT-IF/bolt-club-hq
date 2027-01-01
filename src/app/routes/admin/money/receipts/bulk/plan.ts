@@ -106,10 +106,12 @@ export function buildBulkPeriodOptions(
   now: Date,
 ): BulkPeriodOption[] {
   if (kind === "term") {
-    const sorted = [...terms].sort((a, b) => {
-      if (a.startsOn !== b.startsOn) return b.startsOn.localeCompare(a.startsOn);
-      return a.id.localeCompare(b.id);
-    });
+    const sorted = terms
+      .filter((t) => t.status !== "draft")
+      .sort((a, b) => {
+        if (a.startsOn !== b.startsOn) return b.startsOn.localeCompare(a.startsOn);
+        return a.id.localeCompare(b.id);
+      });
     return sorted.map((t) => {
       const receiptTerm = {
         id: t.id,

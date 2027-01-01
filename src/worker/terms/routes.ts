@@ -13,7 +13,7 @@ import {
   seriesInvitedMember,
   term,
 } from "../../../db/schema";
-import { resolveTermMembershipPeriod } from "../../domain/club-fee";
+import { isClubYear, resolveTermMembershipPeriod } from "../../domain/club-fee";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
@@ -34,6 +34,7 @@ import {
   parseMemberIds,
   parseSeriesCreate,
   parseSeriesPatch,
+  START_RANGE_ERROR,
   parseTermCreate,
   parseTermPatch,
   type SeriesPatchField,
@@ -342,10 +343,13 @@ export default new Hono<AppEnv>()
         return fail(422, "invalid_input", { detail: "startsOn must be before endsOn" });
       }
 
-      const changes =
-        patch.startsOn !== undefined && patch.startsOn !== row.startsOn
-          ? { ...patch, ...resolveTermMembershipPeriod({ startsOn: patch.startsOn }) }
-          : patch;
+      const changes = { ...patch };
+      if (patch.startsOn !== undefined || patch.status === "open_for_passes") {
+        const period = resolveTermMembershipPeriod({ startsOn: patch.startsOn ?? row.startsOn });
+        if (!isClubYear(period.clubYear))
+          return fail(422, "invalid_input", { detail: START_RANGE_ERROR });
+        Object.assign(changes, period);
+      }
       const [updated] = await tx.update(term).set(changes).where(eq(term.id, id)).returning();
       if (!updated) return fail(404, "not_found");
       // PLAN §6.5: skip-dates lock when sales open.

@@ -13,3 +13,15 @@
 ## Release checks
 
 Exercise January and July starts, supported boundaries, cached requests, stale draft opening, Fall coverage, Spring-only billing, overlapping drafts and legacy fee data. Verify mobile and desktop forms, Kvitto preview, issue and PDF download. Review historical fees before rollout.
+
+## Historical Spring review
+
+Use a restricted operator terminal with DATABASE_URL set to the intended database. After deploying the billing fix, run `node --import tsx scripts/qa/review-spring-fees.ts` without arguments. This read-only report lists unreversed Spring charges with matching ledger entries. Keep its contents private. Start with `checkYear` rows where the charge year equals the stored key. Check notes and the printed season against the membership register, including prepayments. Check any linked receipt by number. Do not infer errors from dates alone.
+
+For a confirmed Spring 2027 charge stored under 2027 instead of 2026, an authorized database operator can run the following command using the confirming admin’s ID and an evidence reference without personal data.
+
+```sh
+node --import tsx scripts/qa/review-spring-fees.ts --confirm FEE_ID MEMBER_ID 2027 ADMIN_ID TICKET_ID
+```
+
+This moves one coverage record back one year and logs the correction. Stale input, reversals, conflicting coverage in either year and inactive or non-admin reviewers block the operation. Escalate conflicts for reconciliation. Confirm coverage in Club Fees and check previews for unissued charges. Issued charges remain unavailable for duplicate issue. If a printed description needs correcting, an admin can explicitly reissue with a corrected description. The script never reissues or voids a Kvitto.

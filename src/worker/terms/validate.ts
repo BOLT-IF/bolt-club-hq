@@ -1,4 +1,5 @@
 import { SERIES_ACCESS_MODES, type SeriesAccessMode } from "../../../db/schema";
+import { inferClubYear, isClubYear, resolveTermMembershipPeriod } from "../../domain/club-fee";
 import { TERM_STATUSES, type TermStatus } from "./rules";
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -81,14 +82,30 @@ function read(
   return { ok: true, value: out };
 }
 
-function orderedDates(v: Fields): string | null {
+export const START_RANGE_ERROR = "Choose a start date from 2000-07-01 through 2101-06-30.";
+
+function validateDates(v: Fields): string | null {
   const { startsOn, endsOn } = v as { startsOn?: string; endsOn?: string };
+  if (startsOn && !isClubYear(inferClubYear(startsOn))) return START_RANGE_ERROR;
   return startsOn !== undefined && endsOn !== undefined && startsOn >= endsOn
     ? "startsOn must be before endsOn"
     : null;
 }
 
 const TERM_FIELDS = { name: text, startsOn: isoDate, endsOn: isoDate };
+
+// Cached versions of the PWA post both derived values until the user reloads.
+function readNewTerm(input: unknown, required: readonly string[]): Parsed<Fields> {
+  const obj = asObject(input);
+  if (!obj || !("season" in obj || "clubYear" in obj)) return read(input, TERM_FIELDS, required);
+  const { season, clubYear, ...fields } = obj;
+  const result = read(fields, TERM_FIELDS, required);
+  if (!result.ok) return result;
+  const period = resolveTermMembershipPeriod({ startsOn: result.value.startsOn as string });
+  return season === period.season && clubYear === period.clubYear
+    ? result
+    : fail("The fee period must match the start date. Reload the app and try again.");
+}
 
 export interface TermCreate {
   name: string;
@@ -97,9 +114,9 @@ export interface TermCreate {
 }
 
 export function parseTermCreate(input: unknown): Parsed<TermCreate> {
-  const r = read(input, TERM_FIELDS, ["name", "startsOn", "endsOn"]);
+  const r = readNewTerm(input, ["name", "startsOn", "endsOn"]);
   if (!r.ok) return r;
-  const order = orderedDates(r.value);
+  const order = validateDates(r.value);
   return order ? fail(order) : { ok: true, value: r.value as unknown as TermCreate };
 }
 
@@ -114,7 +131,7 @@ export function parseTermPatch(input: unknown): Parsed<TermPatch> {
   const r = read(input, { ...TERM_FIELDS, status: termStatus }, []);
   if (!r.ok) return r;
   if (Object.keys(r.value).length === 0) return fail("nothing to change");
-  const order = orderedDates(r.value);
+  const order = validateDates(r.value);
   return order ? fail(order) : { ok: true, value: r.value };
 }
 
@@ -125,9 +142,9 @@ export interface CloneInput {
 }
 
 export function parseClone(input: unknown): Parsed<CloneInput> {
-  const r = read(input, TERM_FIELDS, ["startsOn", "endsOn"]);
+  const r = readNewTerm(input, ["startsOn", "endsOn"]);
   if (!r.ok) return r;
-  const order = orderedDates(r.value);
+  const order = validateDates(r.value);
   return order ? fail(order) : { ok: true, value: r.value as unknown as CloneInput };
 }
 

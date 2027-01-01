@@ -59,3 +59,7 @@ export function clubFeeSeasonLabel(clubYear: number, season: TermSeason): string
 export function formatClubYear(clubYear: number): string {
   return `${String(clubYear)}/${String(clubYear + 1)}`;
 }
+
+export function isClubYear(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 2000 && value <= 2100;
+}

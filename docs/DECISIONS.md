@@ -4,6 +4,10 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2027-01-01: Review historical Spring fees before correction
+
+- Flag candidates for manual review. Only correct confirmed calendar-year errors with an audited operator action. Keep the ledger and issued Kvitton intact. Payment dates may represent advance payments.
+
 ## 2027-01-01: Protect billing and Kvitto during the PWA update
 
 - [Membership fee contract](./membership-year.md) supersedes strict rejection of redundant create and clone fields for cached clients. Recompute on opening, align supported years with Club Fees and exclude drafts from receipt attribution. Preserve issued records.

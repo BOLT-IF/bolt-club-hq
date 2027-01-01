@@ -1,5 +1,4 @@
 import { SERIES_ACCESS_MODES, type SeriesAccessMode } from "../../../db/schema";
-import type { TermSeason } from "../../domain/club-fee";
 import { TERM_STATUSES, type TermStatus } from "./rules";
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -59,8 +58,6 @@ export type SeriesFormat = (typeof FORMATS)[number];
 const format: Field<SeriesFormat> = (v) => FORMATS.find((f) => f === v);
 
 const termStatus: Field<TermStatus> = (v) => TERM_STATUSES.find((s) => s === v);
-const termSeason: Field<TermSeason> = (v) => (v === "fall" || v === "spring" ? v : undefined);
-const clubYearField = wholeNumber(2000, 2100);
 const accessModeField: Field<SeriesAccessMode> = (v) => SERIES_ACCESS_MODES.find((m) => m === v);
 
 /** Reads `specs` from `input`. Unknown keys are errors; `required` keys must be present. */
@@ -91,20 +88,16 @@ function orderedDates(v: Fields): string | null {
     : null;
 }
 
+const TERM_FIELDS = { name: text, startsOn: isoDate, endsOn: isoDate };
+
 export interface TermCreate {
   name: string;
   startsOn: string;
   endsOn: string;
-  season?: TermSeason;
-  clubYear?: number;
 }
 
 export function parseTermCreate(input: unknown): Parsed<TermCreate> {
-  const r = read(
-    input,
-    { name: text, startsOn: isoDate, endsOn: isoDate, season: termSeason, clubYear: clubYearField },
-    ["name", "startsOn", "endsOn"],
-  );
+  const r = read(input, TERM_FIELDS, ["name", "startsOn", "endsOn"]);
   if (!r.ok) return r;
   const order = orderedDates(r.value);
   return order ? fail(order) : { ok: true, value: r.value as unknown as TermCreate };
@@ -115,23 +108,10 @@ export interface TermPatch {
   startsOn?: string;
   endsOn?: string;
   status?: TermStatus;
-  season?: TermSeason;
-  clubYear?: number;
 }
 
 export function parseTermPatch(input: unknown): Parsed<TermPatch> {
-  const r = read(
-    input,
-    {
-      name: text,
-      startsOn: isoDate,
-      endsOn: isoDate,
-      status: termStatus,
-      season: termSeason,
-      clubYear: clubYearField,
-    },
-    [],
-  );
+  const r = read(input, { ...TERM_FIELDS, status: termStatus }, []);
   if (!r.ok) return r;
   if (Object.keys(r.value).length === 0) return fail("nothing to change");
   const order = orderedDates(r.value);
@@ -142,16 +122,10 @@ export interface CloneInput {
   name?: string;
   startsOn: string;
   endsOn: string;
-  season?: TermSeason;
-  clubYear?: number;
 }
 
 export function parseClone(input: unknown): Parsed<CloneInput> {
-  const r = read(
-    input,
-    { name: text, startsOn: isoDate, endsOn: isoDate, season: termSeason, clubYear: clubYearField },
-    ["startsOn", "endsOn"],
-  );
+  const r = read(input, TERM_FIELDS, ["startsOn", "endsOn"]);
   if (!r.ok) return r;
   const order = orderedDates(r.value);
   return order ? fail(order) : { ok: true, value: r.value as unknown as CloneInput };

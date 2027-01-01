@@ -6,11 +6,11 @@ Flag: `FLAG_EVENTS` (`"on"` in production `wrangler.jsonc`, `"off"` in previews)
 
 | Route | Who | Notes |
 |---|---|---|
-| `GET /terms`, `POST /terms` | admin | list has `seriesCount`; create is a draft with optional `season` (`fall\|spring`) and `clubYear` (`#86`) |
+| `GET /terms`, `POST /terms` | admin | list has `seriesCount`; create a draft with `{ name, startsOn, endsOn }` |
 | `GET /terms/:id` | admin | term plus its series with captains and discount-eligible members |
-| `PATCH /terms/:id` | admin | `name` any time; `startsOn`/`endsOn`/`season`/`clubYear` while draft; `status` one step forward |
+| `PATCH /terms/:id` | admin | `name` any time; `startsOn`/`endsOn` while draft; `status` one step forward |
 | `DELETE /terms/:id` | admin | empty draft only |
-| `POST /terms/:id/clone` | admin | `Idempotency-Key` required; body `{ name?, startsOn, endsOn, season?, clubYear? }` |
+| `POST /terms/:id/clone` | admin | `Idempotency-Key` required; body `{ name?, startsOn, endsOn }` |
 | `GET /series` | member | admin: all; captain: own; others: empty; includes `termName` and `termStatus` |
 | `GET /series/captain-candidates` | admin | active members |
 | `POST /series` | admin | not into a closed term; accepts optional `discountedPassPrice` (`#82`) and `accessMode` (`"open" \| "restricted"`, default `"open"`; restricted series default `maxGuestsDefault` to `0`) |
@@ -29,7 +29,7 @@ Every mutation writes an `audit_log` row in the same transaction.
 
 ## Rules
 
-- **Term dates and fees** — New Term and Clone Term ask for a name and dates. The worker infers Spring for January–June starts and Fall for July–December starts. Changing a draft start date recalculates both season and fee year. Older clients can still supply explicit values on create, clone or draft edits. Opening sales locks the dates and fee period.
+- **Term dates and fees** — New Term and Clone Term ask for a name and dates. The worker infers Spring for January–June starts and Fall for July–December starts. Changing a draft start date recalculates both season and fee year. The API rejects `season` and `clubYear` on create, edit and clone with `422 invalid_input`. Opening sales locks the dates and fee period.
 - **Status machine:** `draft → open_for_passes → active → closed`, forward one step at a time (`rules.ts`). Anything else is 409 `invalid_transition`.
 - **Skip-dates lock** (PLAN §6.5): moving a term to `open_for_passes` sets `skip_dates_locked` on all its series; a series created later in a non-draft term starts locked. Editing skip-dates themselves is S3.2.
 - **`pass_cap`** (A8): minimum capacity of the series' non-cancelled events, else the series capacity. Recomputed on every series edit. Lowering capacity so the cap falls below active passes sold is 409 `cap_below_passes_sold` unless an admin sends `overrideCapBelowSold: true` (recorded in the audit row).

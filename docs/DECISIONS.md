@@ -4,6 +4,10 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2027-01-01: Make the term fee period read-only
+
+- The PWA is the only client. It sends the start date, so the term API now rejects manual `season` and `clubYear` values on create, edit and clone. This supersedes draft override support below. Billing and receipts continue to read existing records. The Club Fees API still accepts the period for a manual charge.
+
 ## 2027-01-01: Derive the fee period from term dates
 
 - Keep the Fall–Spring year for fee coverage. New Term and Clone Term send only the name and dates so admins cannot accidentally select a different fee year. Changing a draft start date recalculates the fee period. Existing overrides and the draft API remain supported. Opening sales locks the fee period.

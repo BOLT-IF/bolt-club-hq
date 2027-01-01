@@ -40,6 +40,7 @@ import { describe, it } from "vitest";
 import { drizzle } from "drizzle-orm/node-postgres";
 
 import * as schema from "../../db/schema";
+import { resolveTermMembershipPeriod } from "../../src/domain/club-fee";
 import {
   auditLog,
   clubFee,
@@ -115,23 +116,23 @@ describe.skipIf(!enabled)("qa seed dataset", () => {
 
       // ---- terms ----
       // qa-term-open: passes can still be bought. qa-term-active: events live here.
+      const startsOn = "2027-03-01";
+      const spring = resolveTermMembershipPeriod({ startsOn });
       await db.insert(term).values([
         {
           id: "qa-term-open",
           name: "Spring 2027",
-          startsOn: "2027-03-01",
+          startsOn,
           endsOn: "2027-06-30",
-          season: "spring",
-          clubYear: 2027,
+          ...spring,
           status: "open_for_passes",
         },
         {
           id: "qa-term-active",
           name: "Spring 2027 Active",
-          startsOn: "2027-03-01",
+          startsOn,
           endsOn: "2027-06-30",
-          season: "spring",
-          clubYear: 2027,
+          ...spring,
           status: "active",
         },
       ]);
@@ -780,7 +781,7 @@ describe.skipIf(!enabled)("qa seed dataset", () => {
           kind: "charge",
           amountSek: SEK(-85),
           reason: "club_fee",
-          note: "Spring club fee 2027",
+          note: "Club fee — Spring 2027",
           createdBy: "qa-p5-admin",
           createdAt: at("2027-03-01T09:00:00Z"),
           idempotencyKey: "qa-led-clubfee-spring",
@@ -896,24 +897,21 @@ describe.skipIf(!enabled)("qa seed dataset", () => {
 
       // ---- club fees: Fall external-paid for many; Spring charged for qa_p3 only ----
       await db.insert(clubFee).values([
-        ...["qa-p2-member", "qa-p3-pass", "qa-p4-captain", "qa-filler-01", "qa-filler-11"].map(
-          (memberId) => ({
-            id: `qa-clubfee-fall-${memberId}`,
-            memberId,
-            clubYear: 2026,
-            season: "fall" as const,
-            kind: "external_fall_paid" as const,
-            amountSek: SEK(160),
-            note: "Paid via external Fall tracking",
-            recordedBy: "qa-p5-admin",
-            createdAt: at("2026-09-15T09:00:00Z"),
-          }),
-        ),
+        ...["qa-p2-member", "qa-p4-captain", "qa-filler-01", "qa-filler-11"].map((memberId) => ({
+          id: `qa-clubfee-fall-${memberId}`,
+          memberId,
+          clubYear: 2026,
+          season: "fall" as const,
+          kind: "external_fall_paid" as const,
+          amountSek: SEK(160),
+          note: "Paid via external Fall tracking",
+          recordedBy: "qa-p5-admin",
+          createdAt: at("2026-09-15T09:00:00Z"),
+        })),
         {
           id: "qa-clubfee-spring-p3",
           memberId: "qa-p3-pass",
-          clubYear: 2027,
-          season: "spring",
+          ...spring,
           kind: "charged",
           amountSek: SEK(85),
           ledgerEntryId: "qa-led-clubfee-spring",
@@ -924,8 +922,7 @@ describe.skipIf(!enabled)("qa seed dataset", () => {
         {
           id: "qa-clubfee-spring-admin",
           memberId: "qa-p5-admin",
-          clubYear: 2027,
-          season: "spring",
+          ...spring,
           kind: "exempt",
           amountSek: SEK(0),
           note: "Committee exempt",

@@ -336,24 +336,17 @@ export default new Hono<AppEnv>()
       if (patch.status !== undefined && !canTransition(row.status, patch.status)) {
         return fail(409, "invalid_transition", { from: row.status, to: patch.status });
       }
-      const touchesPeriod =
-        patch.startsOn !== undefined || patch.season !== undefined || patch.clubYear !== undefined;
-      if ((touchesPeriod || patch.endsOn !== undefined) && row.status !== "draft")
-        return fail(409, "dates_locked");
+      const touchesDates = patch.startsOn !== undefined || patch.endsOn !== undefined;
+      if (touchesDates && row.status !== "draft") return fail(409, "dates_locked");
       if ((patch.startsOn ?? row.startsOn) >= (patch.endsOn ?? row.endsOn)) {
         return fail(422, "invalid_input", { detail: "startsOn must be before endsOn" });
       }
 
-      const moved = patch.startsOn !== undefined && patch.startsOn !== row.startsOn;
-      if (moved || patch.season !== undefined || patch.clubYear !== undefined) {
-        const period = resolveTermMembershipPeriod({
-          startsOn: patch.startsOn ?? row.startsOn,
-          season: patch.season ?? (moved ? null : row.season),
-          clubYear: patch.clubYear ?? null,
-        });
-        Object.assign(patch, period);
-      }
-      const [updated] = await tx.update(term).set(patch).where(eq(term.id, id)).returning();
+      const changes =
+        patch.startsOn !== undefined && patch.startsOn !== row.startsOn
+          ? { ...patch, ...resolveTermMembershipPeriod({ startsOn: patch.startsOn }) }
+          : patch;
+      const [updated] = await tx.update(term).set(changes).where(eq(term.id, id)).returning();
       if (!updated) return fail(404, "not_found");
       // PLAN §6.5: skip-dates lock when sales open.
       if (patch.status === "open_for_passes") {

@@ -158,7 +158,8 @@ describe("TermsPage", () => {
     expect(link.getAttribute("href")).toBe("/admin/terms/t1");
     expect(screen.getByText("Passes Open")).toBeTruthy();
     expect(screen.getByText("Jan 11 – Jun 24, 2027")).toBeTruthy();
-    expect(screen.getByText("2026/2027 · 1 Series")).toBeTruthy();
+    expect(screen.getByText("1 Series")).toBeTruthy();
+    expect(screen.queryByText(/2026\/2027/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Past Terms \(1\)/i }));
     expect(screen.getByText("Closed")).toBeTruthy();
     expect(screen.getByText(/3 Series/)).toBeTruthy();
@@ -188,16 +189,11 @@ describe("TermsPage", () => {
     await user.click(screen.getAllByRole("button", { name: /New Term/i })[0]!);
     const dialog = screen.getByRole("dialog", { name: "New Term" });
     const form = within(dialog);
-    const membershipYear = form.getByLabelText("Membership Year");
-    await user.selectOptions(form.getByLabelText("Season"), "spring");
-    await user.type(membershipYear, "2027");
-    expect(form.queryByText(/2027\/2028/)).toBeNull();
-
-    await user.type(within(dialog).getByLabelText("Name"), "Spring 2027");
-    await user.type(within(dialog).getByLabelText("Starts On"), "2027-01-11");
-    expect(membershipYear).toHaveProperty("value", "2026");
-    await user.type(membershipYear, "2027");
-    expect(form.getByText(/2026\/2027/)).toBeTruthy();
+    expect(form.queryByLabelText("Name")).toBeNull();
+    await user.type(form.getByLabelText("Starts On"), "2027-01-11");
+    expect(form.getByText("Spring 2027")).toBeTruthy();
+    expect(form.queryByLabelText("Membership Year")).toBeNull();
+    expect(form.queryByLabelText("Season")).toBeNull();
     await user.type(within(dialog).getByLabelText("Ends On"), "2027-06-24");
     await user.click(within(dialog).getByRole("button", { name: /Create Term/i }));
 
@@ -206,11 +202,8 @@ describe("TermsPage", () => {
     });
     const post = calls.find((c) => c.method === "POST")!;
     expect(post.body).toEqual({
-      name: "Spring 2027",
       startsOn: "2027-01-11",
       endsOn: "2027-06-24",
-      season: "spring",
-      clubYear: 2026,
     });
     await waitFor(() => {
       expect(calls.filter((c) => c.method === "GET" && c.path === "/terms").length).toBeGreaterThan(
@@ -223,7 +216,7 @@ describe("TermsPage", () => {
     const user = userEvent.setup();
     stub({
       "GET /terms": { terms: [term({ status: "active" })] },
-      "POST /terms/t1/clone": { term: term({ id: "t2", name: "Autumn 2027" }), series: [] },
+      "POST /terms/t1/clone": { term: term({ id: "t2", name: "Fall 2027" }), series: [] },
     });
     renderPage(<TermsPage />);
     await user.click(await screen.findByRole("button", { name: "Actions for Spring 2027" }));
@@ -231,8 +224,11 @@ describe("TermsPage", () => {
     await user.click(within(actionSheet).getByRole("button", { name: "Clone Term" }));
 
     const dialog = screen.getByRole("dialog", { name: "Clone Spring 2027" });
-    await user.type(within(dialog).getByLabelText("Name"), "Autumn 2027");
+    expect(within(dialog).queryByLabelText("Name")).toBeNull();
     await user.type(within(dialog).getByLabelText("Starts On"), "2027-07-05");
+    expect(within(dialog).getByText("Fall 2027")).toBeTruthy();
+    expect(within(dialog).queryByLabelText("Membership Year")).toBeNull();
+    expect(within(dialog).queryByLabelText("Season")).toBeNull();
     await user.type(within(dialog).getByLabelText("Ends On"), "2027-12-20");
     await user.click(within(dialog).getByRole("button", { name: /Clone Term/i }));
 
@@ -242,11 +238,8 @@ describe("TermsPage", () => {
     const clone = calls.find((c) => c.path === "/terms/t1/clone")!;
     expect(clone.headers.get("Idempotency-Key")).toBeTruthy();
     expect(clone.body).toEqual({
-      name: "Autumn 2027",
       startsOn: "2027-07-05",
       endsOn: "2027-12-20",
-      season: "fall",
-      clubYear: 2027,
     });
     await waitFor(() => {
       expect(window.location.pathname).toBe("/admin/terms/t2");
@@ -263,7 +256,7 @@ describe("TermPage", () => {
     stub({ "GET /terms/t1": { term: term(), series: [seriesRow()] } });
     renderPage(<TermPage />);
     expect(await screen.findByRole("heading", { name: "Spring 2027" })).toBeTruthy();
-    expect(screen.getByText("Jan 11 – Jun 24, 2027 · Spring · 2026/2027")).toBeTruthy();
+    expect(screen.getByText("Jan 11 – Jun 24, 2027")).toBeTruthy();
     const link = screen.getByRole("link", { name: /Thursday XD/ });
     expect(link.getAttribute("href")).toBe("/admin/terms/series/s1");
     expect(screen.getByRole("button", { name: "Add Series" })).toBeTruthy();

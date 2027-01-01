@@ -72,7 +72,7 @@ Admin routes live in `src/worker/ledger/admin-routes.ts` (S5.4), claims in `clai
 - A Spring term starting in January–June that stores its calendar year as `clubYear` is billed in the club year that started the preceding Fall. For example, Spring 2027 looks up Fall coverage under 2026/2027.
 - Annual membership year runs Fall–Spring (e.g. `2026/27`). Default fees (`club_settings`): **160 kr** Fall, **85 kr** Spring.
 - Members who were charged for Fall (in-app or marked `external_fall_paid`) are skipped automatically when batch-charging Spring — the fee is annual, so a charged-but-unpaid Fall fee still counts as covered (the debt remains).
-- Admin UI at `/admin/money/club-fees` (`AdminClubFees.tsx`): year switcher, summary tiles, search & pill filters, batch charge (with `ConfirmDialog`), per-member actions, and `Mark Paid in Fall (Outside App)`.
+- In **Club Fees**, choose a range such as **Fall 2026 – Spring 2027**. The member menu and Bulk Actions share dated fee choices and a confirmation step for charges. Use **Fall 2026 Paid Elsewhere** to record an external Fall payment. New ledger notes use the season’s calendar year, such as **Spring 2027**. Existing entries stay unchanged.
 
 ## Passes (S5.3, `#82`, `#85`, `src/worker/passes/`)
 

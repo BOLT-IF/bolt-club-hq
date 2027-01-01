@@ -13,7 +13,7 @@ import {
   seriesInvitedMember,
   term,
 } from "../../../db/schema";
-import { resolveTermMembershipPeriod } from "../../domain/club-fee";
+import { isClubYear, resolveTermMembershipPeriod, termFromStart } from "../../domain/club-fee";
 import { audit } from "../core/audit";
 import type { Clock } from "../core/clock";
 import { contextMiddleware } from "../core/context";
@@ -34,6 +34,7 @@ import {
   parseMemberIds,
   parseSeriesCreate,
   parseSeriesPatch,
+  START_RANGE_ERROR,
   parseTermCreate,
   parseTermPatch,
   type SeriesPatchField,
@@ -291,15 +292,10 @@ export default new Hono<AppEnv>()
     const { db, clock } = c.var;
     const actor = actorOf(c);
     const id = crypto.randomUUID();
-    const period = resolveTermMembershipPeriod({
-      startsOn: parsed.value.startsOn,
-      season: parsed.value.season ?? null,
-      clubYear: parsed.value.clubYear ?? null,
-    });
     const row = await db.transaction(async (tx) => {
       const [created] = await tx
         .insert(term)
-        .values({ id, ...parsed.value, season: period.season, clubYear: period.clubYear })
+        .values({ id, ...parsed.value, ...termFromStart(parsed.value.startsOn) })
         .returning();
       await audit(
         tx,
@@ -347,7 +343,41 @@ export default new Hono<AppEnv>()
         return fail(422, "invalid_input", { detail: "startsOn must be before endsOn" });
       }
 
-      const [updated] = await tx.update(term).set(patch).where(eq(term.id, id)).returning();
+      if (patch.name !== undefined && (row.status === "draft" || row.season !== null)) {
+        return fail(422, "invalid_input", {
+          detail: "Term names are generated from the start date.",
+        });
+      }
+      const changes = { ...patch };
+      if (patch.startsOn !== undefined || patch.status === "open_for_passes") {
+        const period = termFromStart(patch.startsOn ?? row.startsOn);
+        if (!isClubYear(period.clubYear))
+          return fail(422, "invalid_input", { detail: START_RANGE_ERROR });
+        if (patch.status === "open_for_passes") {
+          // Draft row locks alone cannot serialize admins opening different drafts.
+          await tx.execute(
+            sql`select pg_advisory_xact_lock(hashtext('term.open'),hashtext(${period.name}))`,
+          );
+          const published = await tx
+            .select({ startsOn: term.startsOn, season: term.season, clubYear: term.clubYear })
+            .from(term)
+            .where(ne(term.status, "draft"));
+          if (
+            published.some((t) => {
+              const prior = resolveTermMembershipPeriod(t);
+              return (
+                termFromStart(t.startsOn).name === period.name ||
+                (prior.season === period.season && prior.clubYear === period.clubYear)
+              );
+            })
+          )
+            return fail(409, "season_already_published", {
+              detail: `${period.name} already has a published term. Check the existing term before opening sales.`,
+            });
+        }
+        Object.assign(changes, period);
+      }
+      const [updated] = await tx.update(term).set(changes).where(eq(term.id, id)).returning();
       if (!updated) return fail(404, "not_found");
       // PLAN §6.5: skip-dates lock when sales open.
       if (patch.status === "open_for_passes") {
@@ -429,7 +459,7 @@ export default new Hono<AppEnv>()
   .post(
     "/terms/:id/clone",
     requireGuard("admin"),
-    idempotent("POST /api/v1/terms/:id/clone"),
+    idempotent("POST /api/v1/terms/:id/clone", { cacheClientErrors: false }),
     async (c) => {
       const parsed = parseClone(await jsonBody(c));
       if (!parsed.ok) return invalid(c, parsed.error);
@@ -443,20 +473,13 @@ export default new Hono<AppEnv>()
         const sourceSeries = await tx.select().from(series).where(eq(series.termId, sourceId));
 
         const newId = crypto.randomUUID();
-        const period = resolveTermMembershipPeriod({
-          startsOn: parsed.value.startsOn,
-          season: parsed.value.season ?? null,
-          clubYear: parsed.value.clubYear ?? null,
-        });
         const [created] = await tx
           .insert(term)
           .values({
             id: newId,
-            name: parsed.value.name ?? `Copy of ${source.name}`,
             startsOn: parsed.value.startsOn,
             endsOn: parsed.value.endsOn,
-            season: period.season,
-            clubYear: period.clubYear,
+            ...termFromStart(parsed.value.startsOn),
             clonedFromTermId: sourceId,
           })
           .returning();

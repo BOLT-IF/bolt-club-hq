@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -28,14 +29,25 @@ const TOAST_MS = 4000;
 export function ToastProvider({ children }: { readonly children: ReactNode }) {
   const [items, setItems] = useState<readonly ToastItem[]>([]);
   const nextId = useRef(1);
+  const timers = useRef(new Set<number>());
+
+  useEffect(() => {
+    const pending = timers.current;
+    return () => {
+      for (const timer of pending) window.clearTimeout(timer);
+      pending.clear();
+    };
+  }, []);
 
   const show = useCallback((message: string, tone: ToastTone = "neutral") => {
     const id = nextId.current;
     nextId.current += 1;
     setItems((current) => [...current, { id, message, tone }]);
-    window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
+      timers.current.delete(timer);
       setItems((current) => current.filter((item) => item.id !== id));
     }, TOAST_MS);
+    timers.current.add(timer);
   }, []);
 
   const api = useMemo<ToastApi>(() => ({ show }), [show]);

@@ -4,7 +4,7 @@ import {
   normalizePersonnummer,
   receiptIssueDate,
   termLabel,
-  termLabelEnglish,
+  termPickerLabel,
   validateAddress,
 } from "../../../../../../domain/receipts";
 import type {
@@ -106,25 +106,17 @@ export function buildBulkPeriodOptions(
   now: Date,
 ): BulkPeriodOption[] {
   if (kind === "term") {
-    const sorted = [...terms].sort((a, b) => {
-      if (a.startsOn !== b.startsOn) return b.startsOn.localeCompare(a.startsOn);
-      return a.id.localeCompare(b.id);
-    });
-    return sorted.map((t) => {
-      const receiptTerm = {
-        id: t.id,
-        name: t.name,
-        startsOn: t.startsOn,
-        endsOn: t.endsOn,
-        season: t.season,
-        clubYear: t.clubYear,
-      };
-      return {
-        ref: { kind: "term", key: t.id },
-        label: termLabelEnglish(receiptTerm),
-        slugSource: termLabel(receiptTerm),
-      };
-    });
+    const sorted = terms
+      .filter((t) => t.status !== "draft")
+      .sort((a, b) => {
+        if (a.startsOn !== b.startsOn) return b.startsOn.localeCompare(a.startsOn);
+        return a.id.localeCompare(b.id);
+      });
+    return sorted.map((t) => ({
+      ref: { kind: "term" as const, key: t.id },
+      label: termPickerLabel(t, sorted),
+      slugSource: termLabel(t),
+    }));
   }
 
   if (kind === "calendar_year") {

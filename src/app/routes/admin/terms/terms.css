@@ -596,7 +596,7 @@
   flex-shrink: 0;
 }
 
-/* Distinct date picker inputs & inline suffix inputs */
+/* Distinct date picker inputs */
 .bcq-date-wrap {
   position: relative;
   display: flex;
@@ -614,22 +614,6 @@
 }
 .bcq-terms-input.bcq-date-input.is-empty {
   color: var(--bcq-muted);
-}
-.bcq-input-affix {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-.bcq-terms-input.bcq-input--has-affix {
-  padding-right: 5.75rem;
-}
-.bcq-input-affix__suffix {
-  position: absolute;
-  right: 0.75rem;
-  font: 500 0.75rem/1 var(--bcq-font);
-  font-variant-numeric: tabular-nums;
-  color: var(--bcq-muted);
-  pointer-events: none;
 }
 .bcq-terms-segmented {
   display: grid;

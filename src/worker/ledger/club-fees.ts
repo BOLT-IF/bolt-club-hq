@@ -3,7 +3,9 @@ import { Hono, type Context } from "hono";
 
 import { clubFee, clubSettings, ledgerEntry, member, term } from "../../../db/schema";
 import {
+  clubFeeSeasonLabel,
   formatClubYear,
+  isClubYear,
   inferClubYearFromDate,
   resolveTermMembershipPeriod,
   type TermSeason,
@@ -140,11 +142,24 @@ export async function ensureClubFeeForMember(
     return { charged: false, skippedReason: "zero_fee" };
   }
 
-  const version = existing.all.length > 0 ? `:v${String(existing.all.length + 1)}` : "";
-  const idempotencyKey = `club-fee:${String(input.clubYear)}:${input.memberId}${version}`;
-  const seasonLabel = input.season === "fall" ? "Fall" : "Spring";
-  const note = `Club fee — ${seasonLabel} ${formatClubYear(input.clubYear)}`;
-
+  // A corrected Spring fee retains its immutable ledger key under the original year.
+  // While holding the member lock, skip any occupied version, even after a correction.
+  const baseKey = `club-fee:${String(input.clubYear)}:${input.memberId}`;
+  let version = existing.all.length + 1;
+  let idempotencyKey = version === 1 ? baseKey : `${baseKey}:v${String(version)}`;
+  while (
+    (
+      await tx
+        .select({ id: ledgerEntry.id })
+        .from(ledgerEntry)
+        .where(eq(ledgerEntry.idempotencyKey, idempotencyKey))
+        .limit(1)
+    ).length
+  ) {
+    version++;
+    idempotencyKey = `${baseKey}:v${String(version)}`;
+  }
+  const note = `Club fee — ${clubFeeSeasonLabel(input.clubYear, input.season)}`;
   const chargeResult = await createLedgerService({ db: tx, clock }).charge({
     memberId: input.memberId,
     amountSek,
@@ -188,7 +203,7 @@ async function jsonBody(c: Context): Promise<Record<string, unknown> | null> {
 }
 
 function parseClubYearValue(v: unknown): number | null {
-  return typeof v === "number" && Number.isInteger(v) && v >= 2000 && v <= 2100 ? v : null;
+  return isClubYear(v) ? v : null;
 }
 
 function parseMemberIdsValue(v: unknown): string[] | null {
@@ -250,7 +265,7 @@ clubFeeRoutes.get("/admin/club-fees", context, admin, async (c) => {
   const yearSet = new Set<number>([currentYear, clubYear]);
   for (const row of allFeeYears) yearSet.add(row.clubYear);
   for (const t of termRows) yearSet.add(resolveTermMembershipPeriod(t).clubYear);
-  const availableYears = [...yearSet].sort((a, b) => b - a);
+  const availableYears = [...yearSet].filter(isClubYear).sort((a, b) => b - a);
 
   const memberIds = memberRows.map((m) => m.id);
   const ledgerRows =

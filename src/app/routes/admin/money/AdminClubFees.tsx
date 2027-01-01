@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, apiFetch, newIdempotencyKey } from "../../../api/client";
-import { formatClubYear, type TermSeason } from "../../../../domain/club-fee";
+import { clubFeeSeasonLabel, type TermSeason } from "../../../../domain/club-fee";
 import {
   ActionSheet,
-  BottomSheet,
   Button,
   ChevronRightIcon,
   ClearIcon,
@@ -229,16 +228,19 @@ export function AdminClubFees() {
   const [query, setQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [busy, setBusy] = useState(false);
-  const [bulkSheetOpen, setBulkSheetOpen] = useState(false);
-  const [confirmBulkSeason, setConfirmBulkSeason] = useState<TermSeason | null>(null);
-  const [memberActionRow, setMemberActionRow] = useState<ClubFeeMemberRow | null>(null);
+  const [actions, setActions] = useState<ClubFeeMemberRow | "bulk" | null>(null);
+  const [charge, setCharge] = useState<{
+    season: TermSeason;
+    memberIds: string[];
+    target: string;
+  } | null>(null);
   const [pendingClear, setPendingClear] = useState<ClubFeeMemberRow | null>(null);
 
   useBackTarget({ label: "Balances", fallback: "/admin/money" });
 
   const load = useCallback((year: number | null, isCancelled: () => boolean = () => false) => {
     const path = year === null ? "/admin/club-fees" : `/admin/club-fees?clubYear=${String(year)}`;
-    apiFetch<ClubFeesResponse>(path)
+    return apiFetch<ClubFeesResponse>(path)
       .then((data) => {
         if (!isCancelled()) {
           setState({ kind: "ready", data });
@@ -253,7 +255,7 @@ export function AdminClubFees() {
   useEffect(() => {
     if (!moneyOn) return;
     let cancelled = false;
-    load(selectedYear, () => cancelled);
+    void load(selectedYear, () => cancelled);
     return () => {
       cancelled = true;
     };
@@ -269,7 +271,7 @@ export function AdminClubFees() {
         title="Couldn't Load Club Fees"
         onRetry={() => {
           setState({ kind: "loading" });
-          load(selectedYear);
+          void load(selectedYear);
         }}
       >
         Check your connection, or that you are signed in as an admin.
@@ -278,6 +280,13 @@ export function AdminClubFees() {
   }
 
   const { data } = state;
+  const member = actions === "bulk" ? null : actions;
+  const fall = clubFeeSeasonLabel(data.clubYear, "fall");
+  const spring = clubFeeSeasonLabel(data.clubYear, "spring");
+  const fees = {
+    fall: { label: fall, amount: data.fallFeeSek },
+    spring: { label: spring, amount: data.springFeeSek },
+  };
   const visible = [...data.members]
     .filter((m) => matchesFilter(m, filter) && matchesSearch(m, query))
     .sort(compareClubFeeRows);
@@ -285,6 +294,18 @@ export function AdminClubFees() {
     (m) => m.status === "not_charged" && m.memberStatus === "active",
   );
   const selectedList = [...selectedIds];
+  const actionIds = member ? [member.memberId] : selectedList;
+  const count = `${String(selectedList.length)} ${selectedList.length === 1 ? "Member" : "Members"}`;
+
+  function confirmCharge(season: TermSeason) {
+    const target = member
+      ? `for ${member.displayName}`
+      : actionIds.length === 1
+        ? "for 1 selected member"
+        : `each for ${String(actionIds.length)} selected members`;
+    setActions(null);
+    setCharge({ season, memberIds: actionIds, target });
+  }
 
   function toggleMember(memberId: string) {
     setSelectedIds((prev) => {
@@ -299,14 +320,11 @@ export function AdminClubFees() {
     setSelectedIds(new Set(notChargedVisible.map((m) => m.memberId)));
   }
 
-  async function runCharge(season: TermSeason, memberIds?: string[]) {
-    if (busy) return;
+  async function runCharge(season: TermSeason, memberIds: string[]) {
+    if (busy || memberIds.length === 0) return;
     setBusy(true);
     try {
-      const body =
-        memberIds && memberIds.length > 0
-          ? { clubYear: data.clubYear, season, memberIds }
-          : { clubYear: data.clubYear, season };
+      const body = { clubYear: data.clubYear, season, memberIds };
       const res = await apiFetch<{ chargedCount: number; skippedCount: number }>(
         "/admin/club-fees/charge",
         {
@@ -319,13 +337,12 @@ export function AdminClubFees() {
         `Charged ${String(res.chargedCount)} member(s); skipped ${String(res.skippedCount)}.`,
         "success",
       );
-      setBulkSheetOpen(false);
-      load(data.clubYear);
+      await load(data.clubYear);
     } catch (error) {
       toast.show(describeError(error), "danger");
     } finally {
       setBusy(false);
-      setConfirmBulkSeason(null);
+      setCharge(null);
     }
   }
 
@@ -345,8 +362,7 @@ export function AdminClubFees() {
         `Marked ${String(res.markedCount)} as paid in Fall; skipped ${String(res.skippedCount)}.`,
         "success",
       );
-      setBulkSheetOpen(false);
-      load(data.clubYear);
+      await load(data.clubYear);
     } catch (error) {
       toast.show(describeError(error), "danger");
     } finally {
@@ -370,7 +386,7 @@ export function AdminClubFees() {
         "success",
       );
       setPendingClear(null);
-      load(data.clubYear);
+      await load(data.clubYear);
     } catch (error) {
       if (
         error instanceof ApiError &&
@@ -407,6 +423,7 @@ export function AdminClubFees() {
           </label>
           <select
             id="club-fees-year"
+            disabled={busy}
             className="bcq-input bcq-tabular-nums"
             value={String(data.clubYear)}
             onChange={(e) => {
@@ -417,7 +434,7 @@ export function AdminClubFees() {
           >
             {data.availableYears.map((y) => (
               <option key={y} value={String(y)}>
-                {formatClubYear(y)}
+                {clubFeeSeasonLabel(y, "fall")} – {clubFeeSeasonLabel(y, "spring")}
               </option>
             ))}
           </select>
@@ -436,7 +453,7 @@ export function AdminClubFees() {
               className="bcq-search__input"
               type="search"
               autoComplete="off"
-              placeholder="Search name or reference..."
+              placeholder="Name or reference"
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
@@ -558,54 +575,28 @@ export function AdminClubFees() {
                       <span className="bcq-money-row__meta">
                         Ref <span className="bcq-mono-code">{m.paymentRef}</span>
                       </span>
+                      <StatusChip tone={badge.tone}>{badge.label}</StatusChip>
                     </span>
                     <span className="bcq-money-row__trailing">
-                      <StatusChip tone={badge.tone}>{badge.label}</StatusChip>
                       <span className="bcq-grouped-row__chevron" aria-hidden="true">
                         <ChevronRightIcon />
                       </span>
                     </span>
                   </a>
-                  {canClearMark ? (
+                  {canClearMark || m.status === "not_charged" ? (
                     <button
                       type="button"
                       className="bcq-club-fees-overflow-btn"
                       aria-label={`More actions for ${m.displayName}`}
                       disabled={busy}
                       onClick={() => {
-                        setMemberActionRow(m);
+                        setActions(m);
                       }}
                     >
                       <MoreHorizontalIcon />
                     </button>
                   ) : null}
                 </div>
-
-                {m.status === "not_charged" ? (
-                  <div className="bcq-club-fees-card__actions">
-                    <button
-                      type="button"
-                      className="bcq-club-fees-charge-fall-btn"
-                      disabled={busy}
-                      onClick={() => {
-                        void runCharge("fall", [m.memberId]);
-                      }}
-                    >
-                      {`Charge Fall (${String(data.fallFeeSek)} kr)`}
-                    </button>
-                    <button
-                      type="button"
-                      className="bcq-club-fees-overflow-btn"
-                      aria-label={`More actions for ${m.displayName}`}
-                      disabled={busy}
-                      onClick={() => {
-                        setMemberActionRow(m);
-                      }}
-                    >
-                      <MoreHorizontalIcon />
-                    </button>
-                  </div>
-                ) : null}
               </li>
             );
           })}
@@ -624,7 +615,7 @@ export function AdminClubFees() {
               className="bcq-btn--compact"
               disabled={busy}
               onClick={() => {
-                setBulkSheetOpen(true);
+                setActions("bulk");
               }}
             >
               Bulk Actions
@@ -633,167 +624,86 @@ export function AdminClubFees() {
         </div>
       ) : null}
 
-      <BottomSheet
-        open={bulkSheetOpen && selectedList.length > 0}
-        title={`Selected (${String(selectedList.length)} ${selectedList.length === 1 ? "Member" : "Members"})`}
+      <ActionSheet.Root
+        open={actions !== null}
+        title={member ? "Member Club Fee Actions" : `Selected (${count})`}
         onClose={() => {
-          if (!busy) setBulkSheetOpen(false);
+          setActions(null);
         }}
-        footer={
-          <div className="bcq-club-fees-sheet-footer">
-            <Button
-              type="button"
-              variant="tonal"
-              block
-              disabled={busy}
-              onClick={() => {
-                if (!busy) setBulkSheetOpen(false);
-              }}
-            >
-              Cancel
-            </Button>
-          </div>
-        }
       >
-        <div className="bcq-club-fees-sheet">
-          <div className="bcq-club-fees-card__pair">
-            <Button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setBulkSheetOpen(false);
-                setConfirmBulkSeason("fall");
-              }}
-            >
-              {`Charge Fall (${String(data.fallFeeSek)} kr)`}
-            </Button>
-            <Button
-              type="button"
-              variant="tonal"
-              disabled={busy}
-              onClick={() => {
-                setBulkSheetOpen(false);
-                setConfirmBulkSeason("spring");
-              }}
-            >
-              {`Charge Spring (${String(data.springFeeSek)} kr)`}
-            </Button>
-          </div>
-          <Button
-            type="button"
-            variant="tonal"
-            block
+        {member ? (
+          <ActionSheet.Header title={member.displayName} subtitle={`Ref ${member.paymentRef}`} />
+        ) : null}
+        {member && member.status !== "not_charged" ? (
+          <ActionSheet.Item
+            icon={<TrashIcon />}
+            tone="destructive-tonal"
             disabled={busy}
             onClick={() => {
-              void runMarkExternalFall(selectedList);
+              setActions(null);
+              setPendingClear(member);
             }}
           >
-            Mark Paid in Fall (Outside App)
-          </Button>
-          <p className="bcq-club-fees-sheet__note">
-            Fall payers and already-covered members are skipped automatically when charging Spring.
-          </p>
-        </div>
-      </BottomSheet>
-
-      <ActionSheet.Root
-        open={memberActionRow !== null}
-        title="Member Club Fee Actions"
-        onClose={() => {
-          setMemberActionRow(null);
-        }}
-      >
-        {memberActionRow ? (
-          <div className="bcq-club-fees-actionsheet">
-            <ActionSheet.Header
-              title={memberActionRow.displayName}
-              subtitle={`Ref ${memberActionRow.paymentRef}`}
-            />
-            {memberActionRow.status === "not_charged" ? (
-              <ActionSheet.Group>
+            {member.status === "exempt" ? "Clear Exempt Mark" : "Clear External Mark"}
+          </ActionSheet.Item>
+        ) : (
+          <>
+            <p className="bcq-club-fees-sheet__note bcq-tabular-nums">
+              A {fall} charge also covers {spring}.
+            </p>
+            <ActionSheet.Group>
+              {(["fall", "spring"] as const).map((season) => (
                 <ActionSheet.Item
+                  key={season}
                   icon={<CoinsIcon size={18} />}
                   disabled={busy}
                   onClick={() => {
-                    const id = memberActionRow.memberId;
-                    setMemberActionRow(null);
-                    void runCharge("spring", [id]);
+                    confirmCharge(season);
                   }}
                 >
-                  {`Charge Spring (${String(data.springFeeSek)} kr)`}
+                  {`Charge ${fees[season].label} (${String(fees[season].amount)} kr)`}
                 </ActionSheet.Item>
-                <ActionSheet.Item
-                  icon={<CheckCircleIcon />}
-                  disabled={busy}
-                  onClick={() => {
-                    const id = memberActionRow.memberId;
-                    setMemberActionRow(null);
-                    void runMarkExternalFall([id]);
-                  }}
-                >
-                  Mark Fall Paid
-                </ActionSheet.Item>
-              </ActionSheet.Group>
-            ) : (
-              <ActionSheet.Group>
-                <ActionSheet.Item
-                  icon={<TrashIcon />}
-                  tone="destructive-tonal"
-                  disabled={busy}
-                  onClick={() => {
-                    const row = memberActionRow;
-                    setMemberActionRow(null);
-                    setPendingClear(row);
-                  }}
-                >
-                  {memberActionRow.status === "exempt"
-                    ? "Clear Exempt Mark"
-                    : "Clear External Mark"}
-                </ActionSheet.Item>
-              </ActionSheet.Group>
-            )}
-            <ActionSheet.Cancel
-              onClick={() => {
-                setMemberActionRow(null);
-              }}
-            />
-          </div>
-        ) : null}
+              ))}
+              <ActionSheet.Item
+                icon={<CheckCircleIcon />}
+                disabled={busy}
+                onClick={() => {
+                  setActions(null);
+                  void runMarkExternalFall(actionIds);
+                }}
+              >
+                {fall} Paid Elsewhere
+              </ActionSheet.Item>
+            </ActionSheet.Group>
+          </>
+        )}
+        <ActionSheet.Cancel
+          onClick={() => {
+            setActions(null);
+          }}
+        />
       </ActionSheet.Root>
 
-      <ConfirmDialog
-        open={confirmBulkSeason !== null && selectedList.length > 0}
-        title={
-          confirmBulkSeason === "fall"
-            ? `Charge Fall Fee (${String(data.fallFeeSek)} kr) to ${String(selectedList.length)} Selected ${selectedList.length === 1 ? "Member" : "Members"}?`
-            : `Charge Spring Fee (${String(data.springFeeSek)} kr) to ${String(selectedList.length)} Selected ${selectedList.length === 1 ? "Member" : "Members"}?`
-        }
-        description={
-          confirmBulkSeason === "spring"
-            ? `Members who already paid or were charged in Fall ${data.label} are skipped automatically.`
-            : `Already-covered members for ${data.label} are skipped automatically.`
-        }
-        confirmLabel={
-          busy
-            ? "Charging…"
-            : confirmBulkSeason === "fall"
-              ? `Confirm & Charge (${String(data.fallFeeSek)} kr)`
-              : `Confirm & Charge (${String(data.springFeeSek)} kr)`
-        }
-        onCancel={() => {
-          if (!busy) setConfirmBulkSeason(null);
-        }}
-        onConfirm={() => {
-          if (confirmBulkSeason) void runCharge(confirmBulkSeason, selectedList);
-        }}
-      />
+      {charge ? (
+        <ConfirmDialog
+          open
+          disabled={busy}
+          title={`Charge ${fees[charge.season].label} Fee?`}
+          description={`${String(fees[charge.season].amount)} kr ${charge.target}. Members already covered for ${fall} – ${spring} are skipped automatically.`}
+          confirmLabel={busy ? "Charging…" : "Confirm Charge"}
+          onCancel={() => {
+            setCharge(null);
+          }}
+          onConfirm={() => void runCharge(charge.season, charge.memberIds)}
+        />
+      ) : null}
 
       <ConfirmDialog
         open={pendingClear !== null}
         title={pendingClear?.status === "exempt" ? "Clear Exempt Mark?" : "Clear External Mark?"}
         description={
           pendingClear
-            ? `Remove the ${pendingClear.status === "exempt" ? "exempt" : "external Fall payment"} status for ${pendingClear.displayName} (${data.label})? Their club fee status will revert to Not Charged.`
+            ? `Remove the ${pendingClear.status === "exempt" ? "exempt" : "external Fall payment"} status for ${pendingClear.displayName} (${fall} – ${spring})? Their club fee status will revert to Not Charged.`
             : ""
         }
         confirmLabel={busy ? "Clearing…" : "Clear Mark"}

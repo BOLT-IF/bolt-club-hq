@@ -1308,18 +1308,33 @@ describe("club fees page", () => {
     expect(within(list).queryByText("Di Uncharged")).toBeNull();
   });
 
-  it("shows single Charge Fall button + overflow sheet without duplicate Charge Fall", async () => {
-    stub();
+  it("offers both dated fees together without a one-tap Fall charge", async () => {
+    const calls = stub(() => json(200, { chargedCount: 1, skippedCount: 0 }));
     renderWith(<AdminClubFees />);
     const list = await screen.findByRole("list", { name: /club fee members/i });
-    expect(within(list).getByRole("button", { name: "Charge Fall (160 kr)" })).toBeTruthy();
-    expect(within(list).queryByRole("button", { name: "Mark Fall Paid" })).toBeNull();
+    expect(
+      screen.getByRole("option", { name: "Fall 2026 – Spring 2027", selected: true }),
+    ).toBeTruthy();
+    expect(within(list).queryByRole("button", { name: /Charge Fall/ })).toBeNull();
+    expect(within(list).queryByRole("button", { name: "Fall 2026 Paid Elsewhere" })).toBeNull();
 
+    fireEvent.click(within(list).getByRole("checkbox", { name: "Select Ada Fall" }));
     fireEvent.click(within(list).getByRole("button", { name: "More actions for Di Uncharged" }));
     const sheet = await screen.findByRole("dialog", { name: "Member Club Fee Actions" });
-    expect(within(sheet).queryByRole("button", { name: /Charge Fall/ })).toBeNull();
-    expect(within(sheet).getByRole("button", { name: "Charge Spring (85 kr)" })).toBeTruthy();
-    expect(within(sheet).getByRole("button", { name: "Mark Fall Paid" })).toBeTruthy();
+    expect(within(sheet).getByRole("button", { name: "Charge Fall 2026 (160 kr)" })).toBeTruthy();
+    expect(within(sheet).getByRole("button", { name: "Charge Spring 2027 (85 kr)" })).toBeTruthy();
+    expect(within(sheet).getByRole("button", { name: "Fall 2026 Paid Elsewhere" })).toBeTruthy();
+    fireEvent.click(within(sheet).getByRole("button", { name: "Charge Fall 2026 (160 kr)" }));
+    const confirm = screen.getByRole("dialog", { name: "Charge Fall 2026 Fee?" });
+    expect(within(confirm).getByText(/160 kr for Di Uncharged/)).toBeTruthy();
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    fireEvent.click(within(confirm).getByRole("button", { name: "Confirm Charge" }));
+    await waitFor(() => {
+      expect(calls.find((c) => c.method === "POST")).toMatchObject({
+        path: "/admin/club-fees/charge",
+        body: { clubYear: 2026, season: "fall", memberIds: ["m4"] },
+      });
+    });
   });
 
   it("confirms bulk Spring charge via Select Not Charged -> Bulk Actions and marks selected paid externally", async () => {
@@ -1340,9 +1355,7 @@ describe("club fees page", () => {
     fireEvent.click(screen.getByRole("button", { name: /Select Not Charged/ }));
     fireEvent.click(screen.getByRole("button", { name: "Bulk Actions" }));
     const bulkSheet = await screen.findByRole("dialog", { name: /Selected \(1 Member\)/ });
-    fireEvent.click(
-      within(bulkSheet).getByRole("button", { name: "Mark Paid in Fall (Outside App)" }),
-    );
+    fireEvent.click(within(bulkSheet).getByRole("button", { name: "Fall 2026 Paid Elsewhere" }));
 
     await waitFor(() => {
       expect(calls.some((c) => c.path === "/admin/club-fees/mark-external-fall")).toBe(true);
@@ -1359,12 +1372,14 @@ describe("club fees page", () => {
     fireEvent.click(screen.getByRole("button", { name: /Select Not Charged/ }));
     fireEvent.click(screen.getByRole("button", { name: "Bulk Actions" }));
     const bulkSheet2 = await screen.findByRole("dialog", { name: /Selected \(1 Member\)/ });
-    fireEvent.click(within(bulkSheet2).getByRole("button", { name: "Charge Spring (85 kr)" }));
+    fireEvent.click(within(bulkSheet2).getByRole("button", { name: "Charge Spring 2027 (85 kr)" }));
     const confirm = await screen.findByRole("dialog", {
-      name: /Charge Spring Fee \(85 kr\) to 1 Selected Member\?/,
+      name: "Charge Spring 2027 Fee?",
     });
-    expect(within(confirm).getByText(/skipped automatically/i)).toBeTruthy();
-    fireEvent.click(within(confirm).getByRole("button", { name: "Confirm & Charge (85 kr)" }));
+    expect(
+      within(confirm).getByText(/85 kr for 1 selected member.*skipped automatically/i),
+    ).toBeTruthy();
+    fireEvent.click(within(confirm).getByRole("button", { name: "Confirm Charge" }));
 
     await waitFor(() => {
       expect(calls.some((c) => c.path === "/admin/club-fees/charge")).toBe(true);

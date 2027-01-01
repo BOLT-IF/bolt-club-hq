@@ -25,9 +25,17 @@ export function termLabelEnglish(term: ReceiptTerm): string {
   return `${term.season === "fall" ? "Fall" : "Spring"} ${startYear(term)}`;
 }
 
-/** The calendar year a club-fee season falls in: fall Y, spring Y+1. */
-export function clubFeeSeasonYear(clubYear: number, season: TermSeason): number {
-  return season === "fall" ? clubYear : clubYear + 1;
+/** Historical overrides can give different terms the same printed season. */
+export function termPickerLabel(term: ReceiptTerm, terms: readonly ReceiptTerm[]): string {
+  const label = termLabelEnglish(term);
+  const matches = terms.filter((t) => termLabelEnglish(t) === label);
+  if (matches.length < 2) return label;
+  const dated = `${label} (${term.startsOn} – ${term.endsOn})`;
+  const same = matches
+    .filter((t) => t.startsOn === term.startsOn && t.endsOn === term.endsOn)
+    .map((t) => t.id)
+    .sort();
+  return same.length < 2 ? dated : `${dated} · ${String(same.indexOf(term.id) + 1)}`;
 }
 
 const shortNextYear = (year: number): string => String((year + 1) % 100).padStart(2, "0");
@@ -54,7 +62,7 @@ export function periodLabel(ref: ReceiptPeriodRef, context: ReceiptContext): str
 export function periodLabelEnglish(ref: ReceiptPeriodRef, context: ReceiptContext): string {
   switch (ref.kind) {
     case "term":
-      return termLabelEnglish(termFor(ref, context));
+      return termPickerLabel(termFor(ref, context), context.terms);
     case "club_year":
       return `Club Year ${ref.key}/${shortNextYear(Number(ref.key))}`;
     case "calendar_year":

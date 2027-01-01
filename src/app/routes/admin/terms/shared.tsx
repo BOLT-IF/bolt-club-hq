@@ -1,11 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 
 import { ApiError, apiFetch } from "../../../api/client";
-import {
-  formatClubYear,
-  resolveTermMembershipPeriod,
-  type TermSeason,
-} from "../../../../domain/club-fee";
 export { SearchIcon } from "../../../components/ui";
 import { EmptyState, ErrorState, Skeleton } from "../../../components/ui";
 import { cx } from "../../../lib/cx";
@@ -34,8 +29,6 @@ export interface TermRow {
   name: string;
   startsOn: string;
   endsOn: string;
-  season?: TermSeason | null;
-  clubYear?: number | null;
   status: TermStatus;
   clonedFromTermId: string | null;
   seriesCount?: number;
@@ -63,15 +56,6 @@ export function formatDateRange(startsOn: string, endsOn: string): string {
     return `${sMonth} ${String(s.day)} – ${eMonth} ${String(e.day)}, ${String(e.year)}`;
   }
   return `${sMonth} ${String(s.day)}, ${String(s.year)} – ${eMonth} ${String(e.day)}, ${String(e.year)}`;
-}
-
-export function formatTermPeriod(t: Pick<TermRow, "startsOn" | "season" | "clubYear">): string {
-  const { season, clubYear } = resolveTermMembershipPeriod({
-    startsOn: t.startsOn,
-    season: t.season ?? null,
-    clubYear: t.clubYear ?? null,
-  });
-  return `${season === "fall" ? "Fall" : "Spring"} · ${formatClubYear(clubYear)}`;
 }
 
 export function PlusIcon({ size = 16 }: { readonly size?: number }) {

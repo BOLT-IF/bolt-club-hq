@@ -24,6 +24,25 @@ const validSeries = {
 };
 
 describe("term input", () => {
+  it("fee contract accepts only matching cached PWA pairs without passing them through", () => {
+    const data = { name: "Spring", startsOn: "2027-01-01", endsOn: "2027-06-30" };
+    const cached = { ...data, season: "spring", clubYear: 2026 };
+    for (const parse of [parseTermCreate, parseClone]) {
+      expect(parse(cached)).toEqual({ ok: true, value: data });
+      expect(parse({ ...cached, clubYear: 2027 }).ok).toBe(false);
+      expect(parse({ ...cached, season: "fall" }).ok).toBe(false);
+    }
+    expect(parseTermPatch(cached).ok).toBe(false);
+  });
+  it("fee contract bounds start dates on every write", () => {
+    for (const parse of [parseTermCreate, parseClone, parseTermPatch]) {
+      const data = { name: "x", endsOn: "2102-01-01" };
+      for (const startsOn of ["2000-06-30", "2101-07-01"])
+        expect(parse({ ...data, startsOn }).ok).toBe(false);
+      for (const startsOn of ["2000-07-01", "2101-06-30"])
+        expect(parse({ ...data, startsOn }).ok).toBe(true);
+    }
+  });
   it("accepts a name and a real date range", () => {
     const parsed = parseTermCreate({
       name: "Spring 2027",
@@ -46,11 +65,18 @@ describe("term input", () => {
     expect(parseTermCreate(null).ok).toBe(false);
   });
 
-  it("a patch accepts a status, season and clubYear, but rejects unknown values and unknown fields", () => {
+  it.each([{ season: "fall" }, { clubYear: 2027 }])(
+    "rejects a client-supplied fee period on create, edit and clone (%o)",
+    (override) => {
+      const term = { name: "Spring", startsOn: "2027-01-11", endsOn: "2027-06-24", ...override };
+      expect(parseTermCreate(term).ok).toBe(false);
+      expect(parseTermPatch(term).ok).toBe(false);
+      expect(parseClone(term).ok).toBe(false);
+    },
+  );
+
+  it("accepts a known status and rejects unknown values and fields", () => {
     expect(parseTermPatch({ status: "open_for_passes" }).ok).toBe(true);
-    expect(parseTermPatch({ season: "fall", clubYear: 2026 }).ok).toBe(true);
-    expect(parseTermPatch({ season: "winter" }).ok).toBe(false);
-    expect(parseTermPatch({ clubYear: 1999 }).ok).toBe(false);
     expect(parseTermPatch({ status: "archived" }).ok).toBe(false);
     expect(parseTermPatch({ nope: 1 }).ok).toBe(false);
   });

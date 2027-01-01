@@ -1273,7 +1273,7 @@ describe("passes routes (S5.3)", () => {
         .from(ledgerEntry)
         .where(and(eq(ledgerEntry.memberId, m.id), eq(ledgerEntry.reason, "club_fee")));
       expect(fees).toHaveLength(1);
-      expect(fees[0]).toMatchObject({ amountSek: 160, note: "Club fee — Fall 2026/2027" });
+      expect(fees[0]).toMatchObject({ amountSek: 160, note: "Club fee — Fall 2026" });
     });
 
     it("charges Spring fee (85) to a Spring-only joiner and skips external_fall_paid members", async () => {

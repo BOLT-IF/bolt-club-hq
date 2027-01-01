@@ -40,6 +40,7 @@ export {
   periodLabelEnglish,
   termLabel,
   termLabelEnglish,
+  termPickerLabel,
   uiPeriodLabel,
 } from "./labels";
 export { applyLineDescriptions, assertLinesTotal, buildLines, type StatementItem } from "./lines";

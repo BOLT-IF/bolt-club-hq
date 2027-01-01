@@ -4,7 +4,7 @@
  * domain then works on plain data (`ReceiptInput`); writes happen afterwards in their own
  * short transaction (`service.ts`).
  */
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, ne } from "drizzle-orm";
 
 import {
   clubFee,
@@ -206,7 +206,7 @@ async function contextFor(
 ): Promise<ReceiptContext> {
   const eventIds = [...new Set(rows.flatMap((r) => (r.eventId ? [r.eventId] : [])))];
   const passIds = [...new Set(rows.flatMap((r) => (r.passId ? [r.passId] : [])))];
-  const terms = await tx.select().from(term);
+  const terms = await tx.select().from(term).where(ne(term.status, "draft"));
   const events =
     eventIds.length === 0
       ? []

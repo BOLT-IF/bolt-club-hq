@@ -160,7 +160,6 @@ describe("terms, series, captains, clone (S3.1)", () => {
   describe("terms and the status machine", () => {
     it("creates a draft term and audits it", async () => {
       const res = await call(admin, "POST", "/terms", {
-        name: "Spring 2027",
         startsOn: "2027-01-11",
         endsOn: "2027-06-24",
       });
@@ -184,6 +183,44 @@ describe("terms, series, captains, clone (S3.1)", () => {
         endsOn: "2027-01-11",
       });
       expect(res.status).toBe(422);
+    });
+
+    it("fee contract derives a legacy draft period at opening and blocks invalid years", async () => {
+      await seedTerm();
+      await t.db.update(term).set({ season: "fall", clubYear: 2027, startsOn: "2000-01-01" });
+      const open = () => call(admin, "PATCH", "/terms/t1", { status: "open_for_passes" });
+      expect((await open()).status).toBe(422);
+      await t.db.update(term).set({ startsOn: "2027-01-11" });
+      expect((await open()).body.term).toMatchObject({
+        season: "spring",
+        clubYear: 2026,
+        status: "open_for_passes",
+      });
+    });
+    it("season publication allows one concurrent winner and preserves the other draft", async () => {
+      await seedTerm("a");
+      await seedTerm("b");
+      const open = (id: string) =>
+        call(admin, "PATCH", "/terms/" + id, { status: "open_for_passes" });
+      const results = await Promise.all([open("a"), open("b")]);
+      expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(results.find((r) => r.status === 409)?.body.detail).toContain("Spring 2027");
+      const rows = await t.db.select().from(term);
+      expect(rows.find((r) => r.status === "open_for_passes")?.name).toBe("Spring 2027");
+      expect(rows.filter((r) => r.status === "draft")).toHaveLength(1);
+    });
+    it("season publication respects closed history and allows the other half of the same fee year", async () => {
+      await seedTerm("old", "closed");
+      await seedTerm();
+      const open = { status: "open_for_passes" };
+      expect((await call(admin, "PATCH", "/terms/t1", open)).status).toBe(409);
+      const fall = await call(admin, "PATCH", "/terms/t1", {
+        ...open,
+        startsOn: "2026-07-01",
+        endsOn: "2026-12-01",
+      });
+      expect(fall.body.term).toMatchObject({ name: "Fall 2026", clubYear: 2026 });
+      expect((await call(admin, "GET", "/terms/old")).body.term.name).toBe("Term old");
     });
 
     it("walks draft → open_for_passes → active → closed", async () => {
@@ -256,10 +293,30 @@ describe("terms, series, captains, clone (S3.1)", () => {
       expect(store.get(NEXT_DUE_KEY)).toBe(String(new Date("2027-02-03T18:00:00Z").getTime()));
     });
 
-    it("dates can change only while the term is a draft; the name always can", async () => {
+    it("dates can change only while the term is a draft; seasonless legacy records retain name repairs", async () => {
       await seedTerm("t1", "open_for_passes");
       expect((await call(admin, "PATCH", "/terms/t1", { endsOn: "2027-07-01" })).status).toBe(409);
       expect((await call(admin, "PATCH", "/terms/t1", { name: "Renamed" })).status).toBe(200);
+    });
+
+    it("recalculates the fee period when a draft moves across July and locks it at opening", async () => {
+      const created = await call(admin, "POST", "/terms", {
+        name: "Training",
+        startsOn: "2027-06-30",
+        endsOn: "2027-09-10",
+      });
+      const path = `/terms/${String(created.body.term.id)}`;
+      expect(created.body.term).toMatchObject({
+        name: "Spring 2027",
+        season: "spring",
+        clubYear: 2026,
+      });
+      expect((await call(admin, "PATCH", path, { name: "Manual" })).status).toBe(422);
+      const moved = await call(admin, "PATCH", path, { startsOn: "2027-07-01" });
+      expect(moved.body.term).toMatchObject({ name: "Fall 2027", season: "fall", clubYear: 2027 });
+      const opened = await call(admin, "PATCH", path, { status: "open_for_passes" });
+      expect(opened.status).toBe(200);
+      expect((await call(admin, "PATCH", path, { startsOn: "2027-06-30" })).status).toBe(409);
     });
 
     it("lists terms with their series count; unknown id is 404", async () => {
@@ -280,7 +337,7 @@ describe("terms, series, captains, clone (S3.1)", () => {
       expect((await call(admin, "DELETE", "/terms/t3")).status).toBe(204);
     });
 
-    it("supports explicit season/clubYear on create, patch, and clone (auto-inferring when omitted)", async () => {
+    it("rejects fee overrides on drafts and uses the new start date when cloning", async () => {
       const created = await call(admin, "POST", "/terms", {
         name: "Fall 2026",
         startsOn: "2026-08-25",
@@ -293,8 +350,9 @@ describe("terms, series, captains, clone (S3.1)", () => {
         season: "spring",
         clubYear: 2025,
       });
-      expect(patched.status).toBe(200);
-      expect(patched.body.term).toMatchObject({ season: "spring", clubYear: 2025 });
+      expect(patched.status).toBe(422);
+      const source = await call(admin, "GET", `/terms/${String(created.body.term.id)}`);
+      expect(source.body.term).toMatchObject({ season: "fall", clubYear: 2026 });
 
       const cloned = await call(
         admin,
@@ -627,7 +685,7 @@ describe("terms, series, captains, clone (S3.1)", () => {
       });
       expect(res.status).toBe(201);
       expect(res.body.term).toMatchObject({
-        name: "Autumn 2027",
+        name: "Fall 2027",
         status: "draft",
         startsOn: "2027-07-05",
         endsOn: "2027-12-20",
@@ -679,7 +737,7 @@ describe("terms, series, captains, clone (S3.1)", () => {
       expect(captains).toEqual([{ seriesId: "s1", memberId: captain.id }]);
     });
 
-    it("defaults the name to 'Copy of <source>' when none is given", async () => {
+    it("uses the automatic name on a dates-only clone", async () => {
       await seedSource();
       const res = await call(
         admin,
@@ -688,7 +746,24 @@ describe("terms, series, captains, clone (S3.1)", () => {
         { startsOn: "2027-07-05", endsOn: "2027-12-20" },
         { "Idempotency-Key": "k1" },
       );
-      expect(res.body.term.name).toBe("Copy of Term t1");
+      expect(res.body.term.name).toBe("Fall 2027");
+    });
+
+    it("allows corrected clone dates after a 422 and still replays the success", async () => {
+      await seedTerm();
+      const clone = (startsOn: string) =>
+        call(
+          admin,
+          "POST",
+          "/terms/t1/clone",
+          { startsOn, endsOn: "2000-12-01" },
+          { "Idempotency-Key": "retry-dates" },
+        );
+      expect((await clone("2000-06-30")).status).toBe(422);
+      const corrected = await clone("2000-07-01");
+      expect(corrected.status).toBe(201);
+      expect((await clone("2000-07-01")).body.term.id).toBe(corrected.body.term.id);
+      expect((await clone("2000-07-02")).status).toBe(409);
     });
 
     it("a replayed Idempotency-Key makes one clone; a missing key is 400", async () => {

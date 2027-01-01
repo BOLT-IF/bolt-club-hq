@@ -4,6 +4,35 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2027-01-01: Resolve duplicate legacy Kvitto options
+
+- Show dates for colliding historical term labels in the pickers. Keep the frozen Swedish labels. Release failed clone keys so corrected dates can be submitted without reopening the sheet.
+
+## 2027-01-01: Publish only one term per season
+
+- Multiple drafts are allowed. Once sales open, the season remains occupied even after closure. Preserve existing published history.
+
+## 2027-01-01: Generate term names from dates
+
+- Create and clone take only dates in the PWA. Generate the same season and year in the preview and worker. Retain the seasonless legacy name repair path for Kvitto. Leave series names and issued receipts alone.
+
+## 2027-01-01: Review historical Spring fees before correction
+
+- Flag candidates for manual review. Only correct confirmed calendar-year errors with an audited operator action. Keep the ledger and issued Kvitton intact. Payment dates may represent advance payments.
+
+## 2027-01-01: Protect billing and Kvitto during the PWA update
+
+- [Membership fee contract](./membership-year.md) supersedes strict rejection of redundant create and clone fields for cached clients. Recompute on opening, align supported years with Club Fees and exclude drafts from receipt attribution. Preserve issued records.
+
+## 2027-01-01: Make the term fee period read-only
+
+- The PWA is the only client. It sends the start date, so the term API now rejects manual `season` and `clubYear` values on create, edit and clone. This supersedes draft override support below. Billing and receipts continue to read existing records. The Club Fees API still accepts the period for a manual charge.
+
+## 2027-01-01: Derive the fee period from term dates
+
+- Keep the Fall–Spring year for fee coverage. New Term and Clone Term send only the name and dates so admins cannot accidentally select a different fee year. Changing a draft start date recalculates the fee period. Existing overrides and the draft API remain supported. Opening sales locks the fee period.
+- Club Fees shows both dated seasons together. Charge actions and new ledger notes use the season’s calendar year, matching receipt lines. Existing ledger entries and receipts stay unchanged.
+
 ## 2026-12-31: Spring term membership year
 
 - A Spring term starting in January–June of year Y with `clubYear = Y` resolves to club year Y−1. For example, Spring 2027 is part of 2026/2027. Pass billing and assignment previews use that membership year to find Fall coverage, including external Fall payments.

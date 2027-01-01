@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 
+import { termFromStart } from "../../../../domain/club-fee";
 import { apiFetch, newIdempotencyKey } from "../../../api/client";
-import { formatClubYear, resolveTermMembershipPeriod } from "../../../../domain/club-fee";
 import {
   ActionSheet,
   BottomSheet,
@@ -21,10 +21,8 @@ import {
   CalendarIcon,
   Loaded,
   PlusIcon,
-  SelectField,
   errorMessage,
   formatDateRange,
-  toWhole,
   useLoad,
   type TermRow,
   type TermStatus,
@@ -37,28 +35,6 @@ const CARD_STATUS_LABEL: Record<TermStatus, string> = {
   active: "Active",
   closed: "Closed",
 };
-
-/** Concise second-line term metadata: omits season if already in title, Title Case Series, no orphan middot. */
-function formatTermMeta(t: TermRow): string {
-  const { season, clubYear } = resolveTermMembershipPeriod({
-    startsOn: t.startsOn,
-    season: t.season ?? null,
-    clubYear: t.clubYear ?? null,
-  });
-  const lowerName = t.name.toLowerCase();
-  const hasSeasonInTitle =
-    season === "fall"
-      ? lowerName.includes("fall") || lowerName.includes("autumn")
-      : lowerName.includes("spring");
-
-  const parts: string[] = [];
-  if (!hasSeasonInTitle) {
-    parts.push(season === "fall" ? "Fall" : "Spring");
-  }
-  parts.push(formatClubYear(clubYear));
-  parts.push(`${String(t.seriesCount ?? 0)} Series`);
-  return parts.join(" · ");
-}
 
 function DateInputField({
   label,
@@ -93,98 +69,28 @@ function DateInputField({
 }
 
 function DateRangeFields({
-  name,
   starts,
   ends,
-  season,
-  clubYear,
-  onName,
   onStarts,
   onEnds,
-  onSeason,
-  onClubYear,
 }: {
-  readonly name: string;
   readonly starts: string;
   readonly ends: string;
-  readonly season: string;
-  readonly clubYear: string;
-  readonly onName: (v: string) => void;
   readonly onStarts: (v: string) => void;
   readonly onEnds: (v: string) => void;
-  readonly onSeason: (v: string) => void;
-  readonly onClubYear: (v: string) => void;
 }) {
-  const period = resolveFormPeriod(starts, season, clubYear);
+  const name = starts.length === 10 ? termFromStart(starts).name : "";
   return (
     <>
-      <label className="bcq-terms-field">
-        <span className="bcq-terms-field__label">Name</span>
-        <input
-          className="bcq-terms-input"
-          type="text"
-          placeholder="e.g. Fall 2027"
-          value={name}
-          required
-          onChange={(event) => {
-            onName(event.target.value);
-          }}
-        />
-      </label>
       <div className="bcq-form-grid-2">
         <DateInputField label="Starts On" value={starts} onChange={onStarts} required />
         <DateInputField label="Ends On" value={ends} onChange={onEnds} required />
       </div>
-      <div className="bcq-form-grid-2">
-        <SelectField
-          label="Season"
-          value={season}
-          onChange={onSeason}
-          options={[
-            { value: "fall", label: "Fall" },
-            { value: "spring", label: "Spring" },
-          ]}
-        />
-        <label className="bcq-terms-field">
-          <span className="bcq-terms-field__label">Membership Year</span>
-          <span className="bcq-input-affix">
-            <input
-              className={cx(
-                "bcq-terms-input bcq-terms-input--tabular",
-                period !== null && "bcq-input--has-affix",
-              )}
-              type="number"
-              inputMode="numeric"
-              min={0}
-              placeholder="2026"
-              value={clubYear}
-              onChange={(event) => {
-                onClubYear(event.target.value);
-              }}
-            />
-            {period !== null ? (
-              <span className="bcq-input-affix__suffix" aria-hidden="true">
-                → {formatClubYear(period.clubYear)}
-              </span>
-            ) : null}
-          </span>
-        </label>
-      </div>
+      <output className="bcq-terms-field__label" aria-live="polite">
+        {name}
+      </output>
     </>
   );
-}
-
-function resolveFormPeriod(startsOn: string, season = "", clubYear = "") {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(startsOn)) return null;
-  try {
-    return resolveTermMembershipPeriod({
-      startsOn,
-      season: season === "fall" || season === "spring" ? season : null,
-      clubYear: toWhole(clubYear),
-    });
-  } catch {
-    return null;
-  }
 }
 
 function CopyIcon() {
@@ -217,21 +123,9 @@ function NewTermSheet({
 }) {
   const toast = useToast();
   const formRef = useRef<HTMLFormElement>(null);
-  const [name, setName] = useState("");
   const [startsOn, setStartsOn] = useState("");
   const [endsOn, setEndsOn] = useState("");
-  const [season, setSeason] = useState<string>("fall");
-  const [clubYear, setClubYear] = useState("");
   const [busy, setBusy] = useState(false);
-
-  function handleStartsOn(next: string) {
-    setStartsOn(next);
-    const inferred = resolveFormPeriod(next);
-    if (inferred) {
-      setSeason(inferred.season);
-      setClubYear(String(inferred.clubYear));
-    }
-  }
 
   async function runCreate() {
     if (formRef.current?.reportValidity() === false) return;
@@ -239,13 +133,10 @@ function NewTermSheet({
     try {
       await apiFetch("/terms", {
         method: "POST",
-        body: { name, startsOn, endsOn, ...resolveFormPeriod(startsOn, season, clubYear) },
+        body: { startsOn, endsOn },
       });
-      setName("");
       setStartsOn("");
       setEndsOn("");
-      setSeason("fall");
-      setClubYear("");
       toast.show("Term created", "success");
       onClose();
       onCreated();
@@ -283,16 +174,10 @@ function NewTermSheet({
         }}
       >
         <DateRangeFields
-          name={name}
           starts={startsOn}
           ends={endsOn}
-          season={season}
-          clubYear={clubYear}
-          onName={setName}
-          onStarts={handleStartsOn}
+          onStarts={setStartsOn}
           onEnds={setEndsOn}
-          onSeason={setSeason}
-          onClubYear={setClubYear}
         />
       </form>
     </BottomSheet>
@@ -308,36 +193,20 @@ function CloneSheet({
 }) {
   const toast = useToast();
   const formRef = useRef<HTMLFormElement>(null);
-  const [name, setName] = useState("");
   const [startsOn, setStartsOn] = useState("");
   const [endsOn, setEndsOn] = useState("");
-  const [season, setSeason] = useState<string>("fall");
-  const [clubYear, setClubYear] = useState("");
   const [busy, setBusy] = useState(false);
   // One key per sheet opening, so a double tap or a retry is one clone.
   const [key, setKey] = useState(newIdempotencyKey);
-
-  function handleStartsOn(next: string) {
-    setStartsOn(next);
-    const inferred = resolveFormPeriod(next);
-    if (inferred) {
-      setSeason(inferred.season);
-      setClubYear(String(inferred.clubYear));
-    }
-  }
 
   async function runClone() {
     if (!source) return;
     if (formRef.current?.reportValidity() === false) return;
     setBusy(true);
     try {
-      const period = resolveFormPeriod(startsOn, season, clubYear);
-      const body = name.trim()
-        ? { name, startsOn, endsOn, ...period }
-        : { startsOn, endsOn, ...period };
       const res = await apiFetch<{ term: TermRow }>(`/terms/${source.id}/clone`, {
         method: "POST",
-        body,
+        body: { startsOn, endsOn },
         idempotencyKey: key,
       });
       toast.show("Term cloned", "success");
@@ -381,16 +250,10 @@ function CloneSheet({
           Copies the series only. No events, passes, captains or skip-dates come along.
         </p>
         <DateRangeFields
-          name={name}
           starts={startsOn}
           ends={endsOn}
-          season={season}
-          clubYear={clubYear}
-          onName={setName}
-          onStarts={handleStartsOn}
+          onStarts={setStartsOn}
           onEnds={setEndsOn}
-          onSeason={setSeason}
-          onClubYear={setClubYear}
         />
       </form>
     </BottomSheet>
@@ -450,7 +313,7 @@ function TermsList() {
       </p>
 
       <div className="bcq-term-card__footer">
-        <span className="bcq-term-card__meta">{formatTermMeta(t)}</span>
+        <span className="bcq-term-card__meta">{t.seriesCount ?? 0} Series</span>
         <span className="bcq-term-card__chevron" aria-hidden="true">
           <ChevronRightIcon />
         </span>
@@ -523,7 +386,7 @@ function TermsList() {
         >
           <ActionSheet.Header
             title={formatDateRange(selectedTerm.startsOn, selectedTerm.endsOn)}
-            subtitle={formatTermMeta(selectedTerm)}
+            subtitle={`${String(selectedTerm.seriesCount ?? 0)} Series`}
           />
           <ActionSheet.Group>
             <ActionSheet.Item
@@ -546,6 +409,7 @@ function TermsList() {
       ) : null}
 
       <CloneSheet
+        key={cloning?.id ?? "closed"}
         source={cloning}
         onClose={() => {
           setCloning(null);

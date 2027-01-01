@@ -4,6 +4,10 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2027-01-01: Protect billing and Kvitto during the PWA update
+
+- [Membership fee contract](./membership-year.md) supersedes strict rejection of redundant create and clone fields for cached clients. Recompute on opening, align supported years with Club Fees and exclude drafts from receipt attribution. Preserve issued records.
+
 ## 2027-01-01: Make the term fee period read-only
 
 - The PWA is the only client. It sends the start date, so the term API now rejects manual `season` and `clubYear` values on create, edit and clone. This supersedes draft override support below. Billing and receipts continue to read existing records. The Club Fees API still accepts the period for a manual charge.

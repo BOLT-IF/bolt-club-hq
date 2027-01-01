@@ -5,6 +5,7 @@
 - A term starting July–December belongs to Fall of that year. January–June belongs to Spring of the preceding fee year. Fall 2026 covers Spring 2027. A new Spring-only member pays the configured Spring fee.
 - Admins supply only dates. Preview Spring or Fall and the calendar year as the start date changes. Derive the English term name and period on create, clone, draft start-date edits and when opening sales, using the effective start date inside the transition. Opening repairs stale draft overrides. Preserve existing open, active and closed terms.
 - Ignore valid legacy names on create and clone. Reject independent renames for dated seasons. Keep the existing API repair path for historical records without a season, where Kvitto uses the name verbatim. Keep series names editable.
+- Allow multiple drafts. Serialize openings and return 409 if another open, active or closed term already occupies the target season and year. Do not rewrite or prevent normal transitions of existing published terms.
 - Accept fee years 2000 through 2100, inclusive. Reject a start outside 2000-07-01 through 2101-06-30 with an actionable 422 before saving or opening. Never offer an unsupported year in Club Fees.
 - A cached PWA may send both season and clubYear on create or clone. Accept and discard the pair only when both exactly match the date. Reject overrides, partial pairs and period fields on PATCH.
 - Show both dated seasons in Club Fees. Use the actual season year on confirmations, new ledger notes and Swedish receipt lines.

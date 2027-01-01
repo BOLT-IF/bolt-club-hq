@@ -4,6 +4,10 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2027-01-01: Publish only one term per season
+
+- Multiple drafts are allowed. Once sales open, the season remains occupied even after closure. Preserve existing published history.
+
 ## 2027-01-01: Generate term names from dates
 
 - Create and clone take only dates in the PWA. Generate the same season and year in the preview and worker. Retain the seasonless legacy name repair path for Kvitto. Leave series names and issued receipts alone.

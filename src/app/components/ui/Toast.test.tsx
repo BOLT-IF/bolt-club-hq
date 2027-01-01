@@ -4,7 +4,15 @@ import { ToastProvider, useToast } from "./Toast";
 
 function Trigger() {
   const toast = useToast();
-  return <button onClick={() => toast.show("Term created")}>Show</button>;
+  return (
+    <button
+      onClick={() => {
+        toast.show("Term created");
+      }}
+    >
+      Show
+    </button>
+  );
 }
 
 it("cancels pending toast dismissals when the provider unmounts", () => {

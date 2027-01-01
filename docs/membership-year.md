@@ -10,6 +10,7 @@
 - A cached PWA may send both season and clubYear on create or clone. Accept and discard the pair only when both exactly match the date. Reject overrides, partial pairs and period fields on PATCH.
 - Show both dated seasons in Club Fees. Use the actual season year on confirmations, new ledger notes and Swedish receipt lines.
 - Exclude drafts from individual and bulk Kvitto periods and from charge attribution. An earlier draft cannot split an 85 kr Spring fee from a 900 kr pass. With both paid in 2027 the Spring statement and calendar statement each total 985 kr. Keep existing attribution order among published terms.
+- In individual and bulk pickers, distinguish duplicate historical season labels by dates. Keep the Swedish label and frozen receipt content unchanged. A rejected clone can retry corrected dates with the same key. A successful clone remains replayable.
 - Historical Spring fee keys may be calendar years. Review them against independent evidence before correcting coverage. A payment date alone cannot establish the intended season. Preserve ledger entries and issued receipt snapshots. Verify the corrected term and calendar previews, then use the existing receipt review and replacement flow when needed.
 
 ## Release checks
@@ -18,7 +19,7 @@ Exercise January and July starts, supported boundaries, cached requests, stale d
 
 ## Historical Spring review
 
-Use a restricted operator terminal with DATABASE_URL set to the intended database. After deploying the billing fix, run `node --import tsx scripts/qa/review-spring-fees.ts` without arguments. This read-only report lists unreversed Spring charges with matching ledger entries. Keep its contents private. Start with `checkYear` rows where the charge year equals the stored key. Check notes and the printed season against the membership register, including prepayments. Check any linked receipt by number. Do not infer errors from dates alone.
+Use a restricted operator terminal with DATABASE_URL set to the intended database. After deploying the billing fix, run `node --import tsx scripts/qa/review-spring-fees.ts` without arguments. This read-only report lists unreversed Spring charges with matching ledger entries. Keep its contents private. Start with `checkYear` rows where the charge year equals the stored key. Check notes and the printed season against the membership register, including prepayments. Check any linked receipt by number. Pause issuance for the affected member during correction and rerun the report afterward to catch any in-flight issues. Reissue can change the description but preserves the period label. Do not infer errors from dates alone.
 
 For a confirmed Spring 2027 charge stored under 2027 instead of 2026, an authorized database operator can run the following command using the confirming admin’s ID and an evidence reference without personal data.
 

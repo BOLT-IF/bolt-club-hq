@@ -4,6 +4,10 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2027-01-01: Resolve duplicate legacy Kvitto options
+
+- Show dates for colliding historical term labels in the pickers. Keep the frozen Swedish labels. Release failed clone keys so corrected dates can be submitted without reopening the sheet.
+
 ## 2027-01-01: Publish only one term per season
 
 - Multiple drafts are allowed. Once sales open, the season remains occupied even after closure. Preserve existing published history.

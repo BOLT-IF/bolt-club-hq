@@ -223,6 +223,7 @@ describe("admin club fees routes", () => {
     });
     expect(byId.get(mPaidSpring.id)).toMatchObject({
       status: "paid_spring",
+      note: "Club fee — Spring 2027",
       paidInFall: false,
       amountSek: 90,
       oweAmountSek: 0,

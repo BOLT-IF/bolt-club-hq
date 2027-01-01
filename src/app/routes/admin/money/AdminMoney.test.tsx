@@ -1308,18 +1308,21 @@ describe("club fees page", () => {
     expect(within(list).queryByText("Di Uncharged")).toBeNull();
   });
 
-  it("shows single Charge Fall button + overflow sheet without duplicate Charge Fall", async () => {
+  it("offers both dated fees together without a one-tap Fall charge", async () => {
     stub();
     renderWith(<AdminClubFees />);
     const list = await screen.findByRole("list", { name: /club fee members/i });
-    expect(within(list).getByRole("button", { name: "Charge Fall (160 kr)" })).toBeTruthy();
-    expect(within(list).queryByRole("button", { name: "Mark Fall Paid" })).toBeNull();
+    expect(
+      screen.getByRole("option", { name: "Fall 2026 – Spring 2027", selected: true }),
+    ).toBeTruthy();
+    expect(within(list).queryByRole("button", { name: /Charge Fall/ })).toBeNull();
+    expect(within(list).queryByRole("button", { name: "Mark Fall 2026 Paid" })).toBeNull();
 
     fireEvent.click(within(list).getByRole("button", { name: "More actions for Di Uncharged" }));
     const sheet = await screen.findByRole("dialog", { name: "Member Club Fee Actions" });
-    expect(within(sheet).queryByRole("button", { name: /Charge Fall/ })).toBeNull();
-    expect(within(sheet).getByRole("button", { name: "Charge Spring (85 kr)" })).toBeTruthy();
-    expect(within(sheet).getByRole("button", { name: "Mark Fall Paid" })).toBeTruthy();
+    expect(within(sheet).getByRole("button", { name: "Charge Fall 2026 (160 kr)" })).toBeTruthy();
+    expect(within(sheet).getByRole("button", { name: "Charge Spring 2027 (85 kr)" })).toBeTruthy();
+    expect(within(sheet).getByRole("button", { name: "Mark Fall 2026 Paid" })).toBeTruthy();
   });
 
   it("confirms bulk Spring charge via Select Not Charged -> Bulk Actions and marks selected paid externally", async () => {
@@ -1341,7 +1344,7 @@ describe("club fees page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Bulk Actions" }));
     const bulkSheet = await screen.findByRole("dialog", { name: /Selected \(1 Member\)/ });
     fireEvent.click(
-      within(bulkSheet).getByRole("button", { name: "Mark Paid in Fall (Outside App)" }),
+      within(bulkSheet).getByRole("button", { name: "Mark Fall 2026 Paid (Outside App)" }),
     );
 
     await waitFor(() => {
@@ -1359,9 +1362,9 @@ describe("club fees page", () => {
     fireEvent.click(screen.getByRole("button", { name: /Select Not Charged/ }));
     fireEvent.click(screen.getByRole("button", { name: "Bulk Actions" }));
     const bulkSheet2 = await screen.findByRole("dialog", { name: /Selected \(1 Member\)/ });
-    fireEvent.click(within(bulkSheet2).getByRole("button", { name: "Charge Spring (85 kr)" }));
+    fireEvent.click(within(bulkSheet2).getByRole("button", { name: "Charge Spring 2027 (85 kr)" }));
     const confirm = await screen.findByRole("dialog", {
-      name: /Charge Spring Fee \(85 kr\) to 1 Selected Member\?/,
+      name: /Charge Spring 2027 Fee \(85 kr\) to 1 Selected Member\?/,
     });
     expect(within(confirm).getByText(/skipped automatically/i)).toBeTruthy();
     fireEvent.click(within(confirm).getByRole("button", { name: "Confirm & Charge (85 kr)" }));

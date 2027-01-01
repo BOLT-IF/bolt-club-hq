@@ -262,6 +262,22 @@ describe("terms, series, captains, clone (S3.1)", () => {
       expect((await call(admin, "PATCH", "/terms/t1", { name: "Renamed" })).status).toBe(200);
     });
 
+    it("recalculates the fee period when a draft moves across July and locks it at opening", async () => {
+      const created = await call(admin, "POST", "/terms", {
+        name: "Training",
+        startsOn: "2027-06-30",
+        endsOn: "2027-09-10",
+      });
+      const path = `/terms/${String(created.body.term.id)}`;
+      expect(created.body.term).toMatchObject({ season: "spring", clubYear: 2026 });
+      const moved = await call(admin, "PATCH", path, { startsOn: "2027-07-01" });
+      expect(moved.body.term).toMatchObject({ season: "fall", clubYear: 2027 });
+      const opened = await call(admin, "PATCH", path, { status: "open_for_passes" });
+      expect(opened.status).toBe(200);
+      expect((await call(admin, "PATCH", path, { clubYear: 2028 })).status).toBe(409);
+      expect((await call(admin, "PATCH", path, { season: "spring" })).status).toBe(409);
+    });
+
     it("lists terms with their series count; unknown id is 404", async () => {
       await seedTerm("t1");
       await seedSeries("s1");

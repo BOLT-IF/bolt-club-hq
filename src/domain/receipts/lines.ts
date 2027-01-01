@@ -5,10 +5,11 @@
  * Every non-membership charge (`pass`, `adhoc`, `guest`, `manual`) in a term collapses
  * into a single `Terminsavgift för badmintonspel, {termLabel}` line (`sum × 1`).
  */
+import { clubFeeSeasonYear } from "../club-fee";
 import type { ClassifiedCharge } from "./charges";
 import { indexContext, type ReceiptContext } from "./context";
 import { ReceiptError } from "./errors";
-import { clubFeeSeasonYear, swedishSeason, termLabel } from "./labels";
+import { swedishSeason, termLabel } from "./labels";
 import { clubFeePeriod, type ChargeAttribution } from "./period";
 import { RECEIPT_TEXT } from "./strings";
 import type { ReceiptLine } from "./types";

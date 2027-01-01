@@ -29,7 +29,7 @@ Every mutation writes an `audit_log` row in the same transaction.
 
 ## Rules
 
-- **Membership year:** New Term and Clone Term show the membership year after a start date is entered. The preview and submission use the billing rule that Spring 2027 shares the 2026/2027 membership year with Fall 2026.
+- **Term dates and fees** — New Term and Clone Term ask for a name and dates. The worker infers Spring for January–June starts and Fall for July–December starts. Changing a draft start date recalculates both season and fee year. Older clients can still supply explicit values on create, clone or draft edits. Opening sales locks the dates and fee period.
 - **Status machine:** `draft → open_for_passes → active → closed`, forward one step at a time (`rules.ts`). Anything else is 409 `invalid_transition`.
 - **Skip-dates lock** (PLAN §6.5): moving a term to `open_for_passes` sets `skip_dates_locked` on all its series; a series created later in a non-draft term starts locked. Editing skip-dates themselves is S3.2.
 - **`pass_cap`** (A8): minimum capacity of the series' non-cancelled events, else the series capacity. Recomputed on every series edit. Lowering capacity so the cap falls below active passes sold is 409 `cap_below_passes_sold` unless an admin sends `overrideCapBelowSold: true` (recorded in the audit row).

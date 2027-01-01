@@ -25,7 +25,6 @@ import {
   WEEKDAYS,
   errorMessage,
   formatDateRange,
-  formatTermPeriod,
   useLoad,
   type SeriesRow,
   type TermRow,
@@ -84,7 +83,7 @@ function TermDetail() {
                   </StatusChip>
                 </div>
                 <p className="bcq-card__meta" style={{ marginTop: "0.35rem" }}>
-                  {formatDateRange(term.startsOn, term.endsOn)} · {formatTermPeriod(term)}
+                  {formatDateRange(term.startsOn, term.endsOn)}
                 </p>
               </div>
 

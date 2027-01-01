@@ -3,6 +3,7 @@ import { Hono, type Context } from "hono";
 
 import { clubFee, clubSettings, ledgerEntry, member, term } from "../../../db/schema";
 import {
+  clubFeeSeasonLabel,
   formatClubYear,
   inferClubYearFromDate,
   resolveTermMembershipPeriod,
@@ -142,9 +143,7 @@ export async function ensureClubFeeForMember(
 
   const version = existing.all.length > 0 ? `:v${String(existing.all.length + 1)}` : "";
   const idempotencyKey = `club-fee:${String(input.clubYear)}:${input.memberId}${version}`;
-  const seasonLabel = input.season === "fall" ? "Fall" : "Spring";
-  const note = `Club fee — ${seasonLabel} ${formatClubYear(input.clubYear)}`;
-
+  const note = `Club fee — ${clubFeeSeasonLabel(input.clubYear, input.season)}`;
   const chargeResult = await createLedgerService({ db: tx, clock }).charge({
     memberId: input.memberId,
     amountSek,

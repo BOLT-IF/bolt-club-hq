@@ -25,11 +25,6 @@ export function termLabelEnglish(term: ReceiptTerm): string {
   return `${term.season === "fall" ? "Fall" : "Spring"} ${startYear(term)}`;
 }
 
-/** The calendar year a club-fee season falls in: fall Y, spring Y+1. */
-export function clubFeeSeasonYear(clubYear: number, season: TermSeason): number {
-  return season === "fall" ? clubYear : clubYear + 1;
-}
-
 const shortNextYear = (year: number): string => String((year + 1) % 100).padStart(2, "0");
 
 function termFor(ref: ReceiptPeriodRef, context: ReceiptContext): ReceiptTerm {

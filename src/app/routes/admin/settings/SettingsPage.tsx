@@ -463,8 +463,8 @@ export default function SettingsPage() {
                 })}
               </div>
               <p className="bcq-settings-field__hint">
-                Fall fee is charged once per membership year (Fall–Spring); Spring fee applies only
-                to Spring joiners who did not pay in Fall.
+                The Fall fee covers the following Spring, even if payment is still due. Only members
+                without coverage are charged the Spring fee.
               </p>
             </div>
           </div>

@@ -34,8 +34,8 @@ export function inferClubYearFromDate(now: Date): { clubYear: number; season: Te
 /** Resolves a term's membership period, including Spring terms stored under their calendar year. */
 export function resolveTermMembershipPeriod(t: {
   startsOn: string;
-  season: TermSeason | null;
-  clubYear: number | null;
+  season?: TermSeason | null;
+  clubYear?: number | null;
 }): { season: TermSeason; clubYear: number } {
   const dateSeason = inferTermSeason(t.startsOn);
   const season = t.season ?? dateSeason;
@@ -45,6 +45,15 @@ export function resolveTermMembershipPeriod(t: {
     season === "spring" && dateSeason === "spring" && t.clubYear === inferredYear + 1;
   const clubYear = usesSpringCalendarYear ? inferredYear : (t.clubYear ?? inferredYear);
   return { season, clubYear };
+}
+
+/** The calendar year a club-fee season falls in: fall Y, spring Y+1. */
+export function clubFeeSeasonYear(clubYear: number, season: TermSeason): number {
+  return season === "fall" ? clubYear : clubYear + 1;
+}
+
+export function clubFeeSeasonLabel(clubYear: number, season: TermSeason): string {
+  return `${season === "fall" ? "Fall" : "Spring"} ${String(clubFeeSeasonYear(clubYear, season))}`;
 }
 
 export function formatClubYear(clubYear: number): string {

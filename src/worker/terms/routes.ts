@@ -291,15 +291,10 @@ export default new Hono<AppEnv>()
     const { db, clock } = c.var;
     const actor = actorOf(c);
     const id = crypto.randomUUID();
-    const period = resolveTermMembershipPeriod({
-      startsOn: parsed.value.startsOn,
-      season: parsed.value.season ?? null,
-      clubYear: parsed.value.clubYear ?? null,
-    });
     const row = await db.transaction(async (tx) => {
       const [created] = await tx
         .insert(term)
-        .values({ id, ...parsed.value, season: period.season, clubYear: period.clubYear })
+        .values({ id, ...parsed.value, ...resolveTermMembershipPeriod(parsed.value) })
         .returning();
       await audit(
         tx,
@@ -341,12 +336,23 @@ export default new Hono<AppEnv>()
       if (patch.status !== undefined && !canTransition(row.status, patch.status)) {
         return fail(409, "invalid_transition", { from: row.status, to: patch.status });
       }
-      const touchesDates = patch.startsOn !== undefined || patch.endsOn !== undefined;
-      if (touchesDates && row.status !== "draft") return fail(409, "dates_locked");
+      const touchesPeriod =
+        patch.startsOn !== undefined || patch.season !== undefined || patch.clubYear !== undefined;
+      if ((touchesPeriod || patch.endsOn !== undefined) && row.status !== "draft")
+        return fail(409, "dates_locked");
       if ((patch.startsOn ?? row.startsOn) >= (patch.endsOn ?? row.endsOn)) {
         return fail(422, "invalid_input", { detail: "startsOn must be before endsOn" });
       }
 
+      const moved = patch.startsOn !== undefined && patch.startsOn !== row.startsOn;
+      if (moved || patch.season !== undefined || patch.clubYear !== undefined) {
+        const period = resolveTermMembershipPeriod({
+          startsOn: patch.startsOn ?? row.startsOn,
+          season: patch.season ?? (moved ? null : row.season),
+          clubYear: patch.clubYear ?? null,
+        });
+        Object.assign(patch, period);
+      }
       const [updated] = await tx.update(term).set(patch).where(eq(term.id, id)).returning();
       if (!updated) return fail(404, "not_found");
       // PLAN §6.5: skip-dates lock when sales open.
@@ -443,11 +449,6 @@ export default new Hono<AppEnv>()
         const sourceSeries = await tx.select().from(series).where(eq(series.termId, sourceId));
 
         const newId = crypto.randomUUID();
-        const period = resolveTermMembershipPeriod({
-          startsOn: parsed.value.startsOn,
-          season: parsed.value.season ?? null,
-          clubYear: parsed.value.clubYear ?? null,
-        });
         const [created] = await tx
           .insert(term)
           .values({
@@ -455,8 +456,7 @@ export default new Hono<AppEnv>()
             name: parsed.value.name ?? `Copy of ${source.name}`,
             startsOn: parsed.value.startsOn,
             endsOn: parsed.value.endsOn,
-            season: period.season,
-            clubYear: period.clubYear,
+            ...resolveTermMembershipPeriod(parsed.value),
             clonedFromTermId: sourceId,
           })
           .returning();

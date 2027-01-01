@@ -4,6 +4,11 @@ Decisions made after `PLAN.md` (v3) was written. Newest first. Every entry gives
 
 Older entries (through 2026-12-16) live in [`docs/history/decisions-archive-2026-12.md`](./history/decisions-archive-2026-12.md).
 
+## 2027-01-01: Derive the fee period from term dates
+
+- Keep the Fall–Spring year for fee coverage. New Term and Clone Term send only the name and dates so admins cannot accidentally select a different fee year. Changing a draft start date recalculates the fee period. Existing overrides and the draft API remain supported. Opening sales locks the fee period.
+- Club Fees shows both dated seasons together. Charge actions and new ledger notes use the season’s calendar year, matching receipt lines. Existing ledger entries and receipts stay unchanged.
+
 ## 2026-12-31: Spring term membership year
 
 - A Spring term starting in January–June of year Y with `clubYear = Y` resolves to club year Y−1. For example, Spring 2027 is part of 2026/2027. Pass billing and assignment previews use that membership year to find Fall coverage, including external Fall payments.

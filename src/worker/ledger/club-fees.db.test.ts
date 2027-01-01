@@ -62,6 +62,19 @@ describe("admin club fees routes", () => {
     await t.close();
   });
 
+  it("fee contract never reuses a moved charge's ledger key", async () => {
+    const m = await makeMember(t.db);
+    const charge = () =>
+      t.db.transaction((tx) =>
+        ensureClubFeeForMember(tx, clock, { memberId: m.id, clubYear: 2027, season: "spring" }),
+      );
+    const first = await charge();
+    if (!first.charged) throw new Error("expected first charge");
+    await t.db.update(clubFee).set({ clubYear: 2026 }).where(eq(clubFee.id, first.clubFeeId));
+    const second = await charge();
+    if (!second.charged) throw new Error("expected second charge");
+    expect(second.ledgerEntryId).not.toBe(first.ledgerEntryId);
+  });
   it("enforces admin guard and Idempotency-Key", async () => {
     const plain = await makeMember(t.db, { displayName: "Plain" });
 

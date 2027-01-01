@@ -55,6 +55,11 @@ const TERMS: BulkTerm[] = [
 const ISSUED_ON = "2027-02-01";
 const VALID_PNR = "19850709-9805";
 
+it("fee contract keeps drafts out of bulk Kvitto options", () => {
+  expect(
+    buildBulkPeriodOptions([{ ...TERMS[0]!, status: "draft" }], "term", new Date("2027-01-01")),
+  ).toEqual([]);
+});
 describe("parsePayerCsv", () => {
   it("treats blank input as no CSV provided", () => {
     const res = parsePayerCsv("   \n\t  ", MEMBERS, ISSUED_ON);

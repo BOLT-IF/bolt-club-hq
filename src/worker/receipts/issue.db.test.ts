@@ -13,6 +13,8 @@ import {
   member,
   notification,
   outboundPush,
+  pass,
+  series,
   receipt,
   receiptNumberSeq,
   term,
@@ -39,6 +41,119 @@ describe("issue (S12.5 items 3, 4, 5, 13)", () => {
     await h.close();
   });
 
+  it("fee contract keeps the Spring fee with the pass despite an earlier draft", async () => {
+    const m = await h.member();
+    const common = {
+      name: "Spring",
+      endsOn: "2027-06-01",
+      season: "spring" as const,
+      clubYear: 2026,
+    };
+    await h.t.db.insert(term).values([
+      { ...common, id: "draft", startsOn: "2027-01-01", status: "draft" },
+      { ...common, id: "live", startsOn: "2027-01-10", status: "active" },
+    ]);
+    await h.t.db
+      .insert(series)
+      .values({
+        id: "s",
+        termId: "live",
+        name: "Thursday",
+        format: "Mixed Doubles",
+        weekday: 4,
+        startTime: "19:00",
+        durationMin: 90,
+        capacity: 16,
+        passPrice: 900,
+        adhocFee: 120,
+        shareSlug: "slug-s-abcdefgh",
+        passCap: 16,
+      });
+    await h.t.db
+      .insert(pass)
+      .values({ id: "p", memberId: m.id, seriesId: "s", priceCharged: 900, eventsCovered: 20 });
+    const charge = {
+      memberId: m.id,
+      kind: "charge" as const,
+      createdBy: h.admin.id,
+      createdAt: h.clock.now(),
+    };
+    await h.t.db.insert(ledgerEntry).values([
+      { ...charge, id: "fee", reason: "club_fee", amountSek: 85, idempotencyKey: "fee" },
+      {
+        ...charge,
+        id: "pass",
+        reason: "pass",
+        passId: "p",
+        amountSek: 900,
+        idempotencyKey: "pass",
+      },
+    ]);
+    await h.t.db
+      .insert(clubFee)
+      .values({
+        id: "cf",
+        memberId: m.id,
+        clubYear: 2026,
+        season: "spring",
+        kind: "charged",
+        amountSek: 85,
+        ledgerEntryId: "fee",
+      });
+    await h.paid(m, [], 985);
+    for (const preview of [await h.preview(m, { kind: "term", key: "live" }), await h.preview(m)]) {
+      expect(preview.totalSek).toBe(985);
+      expect(preview.lines.map((l) => l.description)).toContain("Medlemsavgift, Vårtermin 2027");
+    }
+    expect((await h.get("/me/receipts/preview?kind=term&key=draft", m)).status).toBe(400);
+  });
+  it("fee contract reviews and corrects only confirmed Spring errors, preserving issued Kvitton", async () => {
+    const { reviewSpringFees, correctSpringFee } = await import("../../../scripts/spring-fees");
+    const m = await h.member();
+    await h.t.db
+      .insert(ledgerEntry)
+      .values({
+        id: "old",
+        memberId: m.id,
+        kind: "charge",
+        reason: "club_fee",
+        amountSek: 85,
+        createdBy: h.admin.id,
+        createdAt: h.clock.now(),
+        idempotencyKey: "old",
+      });
+    await h.t.db
+      .insert(clubFee)
+      .values({
+        id: "old-fee",
+        memberId: m.id,
+        clubYear: 2027,
+        season: "spring",
+        kind: "charged",
+        amountSek: 85,
+        ledgerEntryId: "old",
+      });
+    await h.paid(m, [], 85);
+    const snap = await h.issueOk(m);
+    const before = await h.t.db.select().from(receipt);
+    expect(await reviewSpringFees(h.t.db)).toMatchObject([{ id: "old-fee", clubYear: 2027 }]);
+    const fix = {
+      memberId: m.id,
+      feeId: "old-fee",
+      year: 2027,
+      actorId: h.admin.id,
+      evidence: "Confirmed Spring 2027 register",
+    };
+    await expect(correctSpringFee(h.t.db, h.clock, { ...fix, actorId: m.id })).rejects.toThrow();
+    await correctSpringFee(h.t.db, h.clock, fix);
+    await expect(correctSpringFee(h.t.db, h.clock, fix)).rejects.toThrow();
+    expect(await h.t.db.select().from(receipt)).toEqual(before);
+    expect(snap.lines[0]?.description).toContain("2028");
+    expect((await h.preview(m)).lines[0]?.description).toContain("2027");
+    expect(
+      await h.t.db.select().from(auditLog).where(eq(auditLog.action, "club_fee.correct_year")),
+    ).toHaveLength(1);
+  });
   it("3: the snapshot equals the preview; entries and total are stored; numbers start at YYYY0001", async () => {
     const m = await h.member({ displayName: "Kim Ek" });
     const [a, b, c] = await h.paid(m, [120, 120, 300]);

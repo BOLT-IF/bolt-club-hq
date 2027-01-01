@@ -186,6 +186,18 @@ describe("terms, series, captains, clone (S3.1)", () => {
       expect(res.status).toBe(422);
     });
 
+    it("fee contract derives a legacy draft period at opening and blocks invalid years", async () => {
+      await seedTerm();
+      await t.db.update(term).set({ season: "fall", clubYear: 2027, startsOn: "2000-01-01" });
+      const open = () => call(admin, "PATCH", "/terms/t1", { status: "open_for_passes" });
+      expect((await open()).status).toBe(422);
+      await t.db.update(term).set({ startsOn: "2027-01-11" });
+      expect((await open()).body.term).toMatchObject({
+        season: "spring",
+        clubYear: 2026,
+        status: "open_for_passes",
+      });
+    });
     it("walks draft → open_for_passes → active → closed", async () => {
       await seedTerm();
       for (const status of ["open_for_passes", "active", "closed"]) {

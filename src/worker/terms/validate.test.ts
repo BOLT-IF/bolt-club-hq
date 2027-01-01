@@ -24,6 +24,25 @@ const validSeries = {
 };
 
 describe("term input", () => {
+  it("fee contract accepts only matching cached PWA pairs without passing them through", () => {
+    const data = { name: "Spring", startsOn: "2027-01-01", endsOn: "2027-06-30" };
+    const cached = { ...data, season: "spring", clubYear: 2026 };
+    for (const parse of [parseTermCreate, parseClone]) {
+      expect(parse(cached)).toEqual({ ok: true, value: data });
+      expect(parse({ ...cached, clubYear: 2027 }).ok).toBe(false);
+      expect(parse({ ...cached, season: "fall" }).ok).toBe(false);
+    }
+    expect(parseTermPatch(cached).ok).toBe(false);
+  });
+  it("fee contract bounds start dates on every write", () => {
+    for (const parse of [parseTermCreate, parseClone, parseTermPatch]) {
+      const data = { name: "x", endsOn: "2102-01-01" };
+      for (const startsOn of ["2000-06-30", "2101-07-01"])
+        expect(parse({ ...data, startsOn }).ok).toBe(false);
+      for (const startsOn of ["2000-07-01", "2101-06-30"])
+        expect(parse({ ...data, startsOn }).ok).toBe(true);
+    }
+  });
   it("accepts a name and a real date range", () => {
     const parsed = parseTermCreate({
       name: "Spring 2027",
